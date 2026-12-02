@@ -478,27 +478,35 @@ async fn maybe_notify_cron(
 /// Maximum body size (in UTF-8 bytes) we send to a push notifier.
 ///
 /// APNs caps a whole payload at 4 KB once JSON-escaped, so stay well below it.
-const MAX_NOTIFY_BODY_BYTES: usize = 3000;
+const MAX_NOTIFY_BODY_BYTES: usize = 3200;
+
+/// Returns the text of a markdown heading line (`#` to `######`), if any.
+fn heading_text(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let text = trimmed[hashes..].strip_prefix(' ')?.trim();
+    (!text.is_empty()).then_some(text)
+}
 
 /// Prepares a cron's raw output for a push notification.
 ///
-/// A leading level-1 markdown heading (`# …`) becomes the notification title and
-/// is removed from the body, which lets scripts control their own title. The body
-/// is clipped on a line boundary so it fits in a push payload instead of being
-/// cut mid-word by the notifier.
+/// A leading markdown heading (`# …` to `###### …`) becomes the notification
+/// title and is removed from the body, which lets scripts control their own
+/// title. The body is kept as markdown (Bark renders it) and clipped on a line
+/// boundary so it fits in a push payload instead of being cut mid-word.
 fn format_cron_notification(default_title: String, output: &str) -> (String, String) {
     let trimmed = output.trim();
     let mut title = default_title;
     let mut body = trimmed;
 
     if let Some(first_line) = trimmed.lines().next()
-        && let Some(heading) = first_line.strip_prefix("# ")
+        && let Some(heading) = heading_text(first_line)
     {
-        let heading = heading.trim();
-        if !heading.is_empty() {
-            title = heading.to_string();
-            body = trimmed[first_line.len()..].trim_start();
-        }
+        title = heading.to_string();
+        body = trimmed[first_line.len()..].trim_start();
     }
 
     (title, clip_notification_body(body))
@@ -536,6 +544,17 @@ mod tests {
         );
         assert_eq!(title, "Dealabs Top 10 — 02/12/2026");
         assert_eq!(body, "1. Foo\n2. Bar");
+    }
+
+    #[test]
+    fn level_two_heading_becomes_title() {
+        let (title, body) = format_cron_notification(
+            "Cron completed".to_string(),
+            "## Dealabs Top 10 — 02/12/2026\n\n### 1. Foo\n**9.99€** • Bar\n🔗 [Lien](https://example.com)",
+        );
+        assert_eq!(title, "Dealabs Top 10 — 02/12/2026");
+        assert!(body.starts_with("### 1. Foo"));
+        assert!(body.contains("[Lien](https://example.com)"));
     }
 
     #[test]
