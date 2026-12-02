@@ -865,6 +865,8 @@ mod tests {
                     });
 
                 if is_title_gen {
+                    // Reasoning models burn any max_tokens budget before emitting text.
+                    assert!(req.max_tokens.is_none());
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     let events = vec![
                         Ok(LlmEvent::TextDelta {

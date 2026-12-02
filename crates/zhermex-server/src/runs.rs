@@ -1152,7 +1152,9 @@ async fn generate_session_title_with_llm(
         ],
         tools: Vec::new(),
         temperature: Some(0.2),
-        max_tokens: Some(48),
+        // No max_tokens: reasoning models spend the whole budget on hidden reasoning
+        // tokens and never emit the title (visible text stays empty).
+        max_tokens: None,
         session_id: None,
     };
 
@@ -1476,7 +1478,9 @@ async fn summarize_messages_with_llm(
         ],
         tools: Vec::new(),
         temperature: Some(0.2),
-        max_tokens: Some(1500),
+        // No max_tokens: reasoning models spend the whole budget on hidden reasoning
+        // tokens and never emit the summary.
+        max_tokens: None,
         session_id: None,
     };
 
@@ -1495,7 +1499,13 @@ async fn summarize_messages_with_llm(
             }
             item = stream.next() => match item {
                 None => break,
-                Some(Ok(LlmEvent::TextDelta { delta })) => summary.push_str(&delta),
+                Some(Ok(LlmEvent::TextDelta { delta })) => {
+                    summary.push_str(&delta);
+                    // Guard against a runaway summary inflating the very context we compact.
+                    if summary.len() > 16_000 {
+                        break;
+                    }
+                }
                 Some(Ok(_)) => {}
                 Some(Err(err)) => return Err(err),
             }
