@@ -451,15 +451,18 @@ async fn maybe_notify_cron(
     };
 
     if let Ok(notifier) = build_notifier(&cfg) {
-        let title = if is_error {
+        let default_title = if is_error {
             format!("Cron failed: {}", cron.name)
         } else {
             format!("Cron {status}: {}", cron.name)
         };
-        let body = if output.trim().is_empty() {
-            format!("Cron '{}' finished with status '{status}'.", cron.name)
+        let (title, body) = if output.trim().is_empty() {
+            (
+                default_title,
+                format!("Cron '{}' finished with status '{status}'.", cron.name),
+            )
         } else {
-            output.chars().take(500).collect()
+            format_cron_notification(default_title, output)
         };
         let _ = notifier
             .send(Notification {
@@ -469,5 +472,101 @@ async fn maybe_notify_cron(
                 group: Some("Zhermex Crons".to_string()),
             })
             .await;
+    }
+}
+
+/// Maximum body size (in UTF-8 bytes) we send to a push notifier.
+///
+/// APNs caps a whole payload at 4 KB once JSON-escaped, so stay well below it.
+const MAX_NOTIFY_BODY_BYTES: usize = 3000;
+
+/// Prepares a cron's raw output for a push notification.
+///
+/// A leading level-1 markdown heading (`# …`) becomes the notification title and
+/// is removed from the body, which lets scripts control their own title. The body
+/// is clipped on a line boundary so it fits in a push payload instead of being
+/// cut mid-word by the notifier.
+fn format_cron_notification(default_title: String, output: &str) -> (String, String) {
+    let trimmed = output.trim();
+    let mut title = default_title;
+    let mut body = trimmed;
+
+    if let Some(first_line) = trimmed.lines().next()
+        && let Some(heading) = first_line.strip_prefix("# ")
+    {
+        let heading = heading.trim();
+        if !heading.is_empty() {
+            title = heading.to_string();
+            body = trimmed[first_line.len()..].trim_start();
+        }
+    }
+
+    (title, clip_notification_body(body))
+}
+
+fn clip_notification_body(body: &str) -> String {
+    if body.len() <= MAX_NOTIFY_BODY_BYTES {
+        return body.to_string();
+    }
+
+    let mut cut = MAX_NOTIFY_BODY_BYTES;
+    while cut > 0 && !body.is_char_boundary(cut) {
+        cut -= 1;
+    }
+
+    let slice = &body[..cut];
+    let end = slice.rfind('\n').unwrap_or(cut);
+    let mut clipped = body[..end].trim_end().to_string();
+    if clipped.is_empty() {
+        clipped = slice.trim_end().to_string();
+    }
+    clipped.push('…');
+    clipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_NOTIFY_BODY_BYTES, format_cron_notification};
+
+    #[test]
+    fn heading_becomes_title_and_is_stripped_from_body() {
+        let (title, body) = format_cron_notification(
+            "Cron completed".to_string(),
+            "# Dealabs Top 10 — 02/12/2026\n\n1. Foo\n2. Bar\n",
+        );
+        assert_eq!(title, "Dealabs Top 10 — 02/12/2026");
+        assert_eq!(body, "1. Foo\n2. Bar");
+    }
+
+    #[test]
+    fn without_heading_the_default_title_is_kept() {
+        let (title, body) = format_cron_notification("Cron completed".to_string(), "all good");
+        assert_eq!(title, "Cron completed");
+        assert_eq!(body, "all good");
+    }
+
+    #[test]
+    fn blank_heading_is_not_used_as_title() {
+        let (title, body) = format_cron_notification("Cron completed".to_string(), "#   \nbody");
+        assert_eq!(title, "Cron completed");
+        assert_eq!(body, "#   \nbody");
+    }
+
+    #[test]
+    fn long_output_is_clipped_on_a_line_boundary() {
+        let line = "ligne de notification assez longue\n";
+        let output = line.repeat(200);
+        let (_, body) = format_cron_notification("t".to_string(), &output);
+        assert!(body.len() <= MAX_NOTIFY_BODY_BYTES + '…'.len_utf8());
+        assert!(body.ends_with('…'));
+        assert!(body.trim_end_matches('…').ends_with("longue"));
+    }
+
+    #[test]
+    fn clipping_respects_char_boundaries() {
+        let output = "é".repeat(MAX_NOTIFY_BODY_BYTES);
+        let (_, body) = format_cron_notification("t".to_string(), &output);
+        assert!(body.ends_with('…'));
+        assert!(body.len() <= MAX_NOTIFY_BODY_BYTES + '…'.len_utf8());
     }
 }
