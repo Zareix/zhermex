@@ -267,16 +267,23 @@ impl ProfileStore {
         .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
-    pub fn list_sessions(&self, limit: i64) -> Result<Vec<SessionRecord>> {
+    pub fn list_sessions(&self, limit: i64, include_crons: bool) -> Result<Vec<SessionRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
+        let sql = if include_crons {
+            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+             FROM sessions
+             WHERE archived = 0
+             ORDER BY updated_at DESC
+             LIMIT ?1"
+        } else {
+            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+             FROM sessions
+             WHERE archived = 0 AND source != 'cron'
+             ORDER BY updated_at DESC
+             LIMIT ?1"
+        };
         let mut stmt = conn
-            .prepare(
-                "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
-                 FROM sessions
-                 WHERE archived = 0
-                 ORDER BY updated_at DESC
-                 LIMIT ?1",
-            )
+            .prepare(sql)
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let rows = stmt

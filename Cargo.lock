@@ -3491,6 +3491,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "mime_guess",
+ "regex",
  "reqwest 0.12.28",
  "rmcp",
  "serde",

@@ -378,7 +378,8 @@ export const api = {
     }),
   revokeToken: (id: string) => request<void>(`/auth/tokens/${id}`, { method: "DELETE" }),
   listProfiles: () => request<ProfileRecord[]>("/profiles"),
-  listSessions: (limit = 15) => request<SessionListItem[]>(`/sessions?limit=${limit}`),
+  listSessions: (limit = 15, includeCrons = true) =>
+    request<SessionListItem[]>(`/sessions?limit=${limit}&include_crons=${includeCrons}`),
   searchSessions: (q: string, limit = 20) =>
     request<SessionSearchResult[]>(
       `/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`,

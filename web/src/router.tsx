@@ -11,6 +11,7 @@ import {
   SunIcon,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import {
   Link,
   Outlet,
@@ -59,6 +60,15 @@ const configNavItems = [
 ];
 
 const RECENT_SESSIONS_LIMIT = 15;
+const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions";
+
+function readShowCronSessions(): boolean {
+  try {
+    return localStorage.getItem(SHOW_CRON_SESSIONS_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 function ThemeIcon({ mode }: { mode: ThemeMode }) {
   if (mode === "light") return <SunIcon className="size-4" />;
@@ -87,10 +97,23 @@ function AppSidebar({
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { setOpenMobile } = useSidebar();
   const { mode, cycleMode } = useTheme();
+  const [showCronSessions, setShowCronSessions] = useState<boolean>(readShowCronSessions);
+
+  const toggleShowCronSessions = () => {
+    setShowCronSessions((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SHOW_CRON_SESSIONS_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const sessionsQuery = useQuery({
-    queryKey: ["sessions", RECENT_SESSIONS_LIMIT],
-    queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT),
+    queryKey: ["sessions", RECENT_SESSIONS_LIMIT, showCronSessions],
+    queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions),
     refetchInterval: 10_000,
   });
 
@@ -137,7 +160,26 @@ function AppSidebar({
           </div>
           <div className="flex items-center justify-between pr-1">
             <SidebarGroupLabel>Recent sessions</SidebarGroupLabel>
-            <SessionSearchDialog onSelect={closeMobile} />
+            <div className="flex items-center gap-0.5">
+              <Button
+                type="button"
+                variant={showCronSessions ? "secondary" : "ghost"}
+                size="icon-xs"
+                aria-pressed={showCronSessions}
+                aria-label={showCronSessions ? "Hide cron sessions" : "Show cron sessions"}
+                title={
+                  showCronSessions
+                    ? "Showing cron sessions (click to hide)"
+                    : "Cron sessions hidden (click to show)"
+                }
+                onClick={toggleShowCronSessions}
+              >
+                <ClockIcon
+                  className={`size-3.5 ${showCronSessions ? "text-foreground" : "text-muted-foreground opacity-60"}`}
+                />
+              </Button>
+              <SessionSearchDialog onSelect={closeMobile} />
+            </div>
           </div>
           <SidebarGroupContent>
             <SidebarMenu>
@@ -165,6 +207,8 @@ function AppSidebar({
                       >
                         {session.is_running ? (
                           <span className="size-2 shrink-0 animate-pulse rounded-full bg-primary" />
+                        ) : session.source === "cron" ? (
+                          <ClockIcon className="size-4 shrink-0 opacity-70" />
                         ) : (
                           <ChatCircleTextIcon className="size-4 shrink-0 opacity-70" />
                         )}

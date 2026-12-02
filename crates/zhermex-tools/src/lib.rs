@@ -8,6 +8,7 @@ pub mod notify;
 pub mod sessions;
 pub mod skills;
 pub mod vision;
+pub mod web;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -103,7 +104,8 @@ pub fn build_builtin_registry(
         global_cfg.clone(),
     )));
 
-    // Vision & Notifications
+    // Vision, Web & Notifications
+    reg.register(Arc::new(web::WebFetchTool));
     reg.register(Arc::new(vision::VisionAnalyzeTool::new(
         global_cfg.clone(),
         profile_cfg.clone(),

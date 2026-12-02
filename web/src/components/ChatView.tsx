@@ -8,6 +8,7 @@ import {
   EyeIcon,
   FileTextIcon,
   GearIcon,
+  GlobeIcon,
   MagnifyingGlassIcon,
   PlugsConnectedIcon,
   StopIcon,
@@ -88,6 +89,8 @@ function toolIconFor(name: string) {
       return <GearIcon />;
     case "vision_analyze":
       return <EyeIcon />;
+    case "web_fetch":
+      return <GlobeIcon />;
     case "notify":
       return <BellIcon />;
     case "cron_manage":
@@ -135,6 +138,8 @@ function summarizeToolCall(name: string, args: unknown): string {
       return `Patch ${str("scope") || "profile"} config`;
     case "vision_analyze":
       return str("image") ? `Analyze image ${clip(str("image"), 40)}` : "Analyze image";
+    case "web_fetch":
+      return str("url") ? `Fetch ${clip(str("url"), 48)}` : "Fetch web page";
     case "notify":
       return str("title") ? `Notify "${clip(str("title"), 40)}"` : "Send notification";
     case "cron_manage":

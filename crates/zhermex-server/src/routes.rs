@@ -595,6 +595,7 @@ async fn create_profile(
 #[derive(Debug, Deserialize)]
 pub struct ListSessionsQuery {
     pub limit: Option<i64>,
+    pub include_crons: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -607,7 +608,10 @@ pub struct SessionListItem {
 #[utoipa::path(
     get,
     path = "/api/v1/sessions",
-    params(("limit" = Option<i64>, Query, description = "Max sessions to return (default 20)")),
+    params(
+        ("limit" = Option<i64>, Query, description = "Max sessions to return (default 20)"),
+        ("include_crons" = Option<bool>, Query, description = "Include cron-triggered sessions (default true)")
+    ),
     responses((status = 200, body = Vec<SessionListItem>))
 )]
 async fn list_sessions(
@@ -616,9 +620,10 @@ async fn list_sessions(
     Query(query): Query<ListSessionsQuery>,
 ) -> Result<Json<Vec<SessionListItem>>, ApiError> {
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let include_crons = query.include_crons.unwrap_or(true);
     let slug = &auth.active_profile.slug;
     let store = state.profile_store(slug).await?;
-    let sessions = store.list_sessions(limit)?;
+    let sessions = store.list_sessions(limit, include_crons)?;
     let active_ids: HashSet<String> = state
         .run_manager
         .active_session_ids(slug)
