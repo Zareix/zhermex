@@ -14,6 +14,7 @@ import {
 import { useForm } from "@tanstack/react-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
+import { ProviderModelField } from "@/components/ModelSelector";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -205,20 +206,25 @@ function ProfileSettingsForm({
                 )}
               </form.Field>
 
-              <form.Field name="modelName">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="model-name">Model ID</FieldLabel>
-                    <Input
-                      id="model-name"
-                      value={field.state.value}
-                      onBlur={field.handleBlur}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder="deepseek-v4.1-flash"
-                    />
-                  </Field>
+              <form.Subscribe selector={(s) => s.values.modelProvider}>
+                {(activeProvider) => (
+                  <form.Field name="modelName">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel htmlFor="model-name">Default model</FieldLabel>
+                        <ProviderModelField
+                          id="model-name"
+                          provider={activeProvider}
+                          value={field.state.value}
+                          onBlur={field.handleBlur}
+                          onChange={(val) => field.handleChange(val)}
+                          placeholder="deepseek-v4.1-flash"
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
                 )}
-              </form.Field>
+              </form.Subscribe>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-3">
@@ -320,19 +326,24 @@ function ProfileSettingsForm({
                         </Field>
                       )}
                     </form.Field>
-                    <form.Field name="visionModelName">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="vision-model-name">Vision model ID</FieldLabel>
-                          <Input
-                            id="vision-model-name"
-                            value={field.state.value}
-                            onBlur={field.handleBlur}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                          />
-                        </Field>
+                    <form.Subscribe selector={(s) => s.values.visionProvider}>
+                      {(activeVisionProvider) => (
+                        <form.Field name="visionModelName">
+                          {(field) => (
+                            <Field>
+                              <FieldLabel htmlFor="vision-model-name">Vision model</FieldLabel>
+                              <ProviderModelField
+                                id="vision-model-name"
+                                provider={activeVisionProvider}
+                                value={field.state.value}
+                                onBlur={field.handleBlur}
+                                onChange={(val) => field.handleChange(val)}
+                              />
+                            </Field>
+                          )}
+                        </form.Field>
                       )}
-                    </form.Field>
+                    </form.Subscribe>
                   </div>
                 ) : null
               }
@@ -991,6 +1002,9 @@ export function SettingsPage() {
     mutationFn: api.putConfig,
     onSuccess: (updated, vars) => {
       queryClient.setQueryData(["config"], updated);
+      if (vars.scope === "global") {
+        queryClient.invalidateQueries({ queryKey: ["provider-models"] });
+      }
       flashSuccess(
         `Saved ${vars.scope === "global" ? "config.yaml" : "profile.yaml"} (validated & backed up).`,
       );

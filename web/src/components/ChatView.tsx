@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, type KeyboardEvent, useMemo, useState } from "react";
 import { HighlightedCodeBlock, MarkdownMessage } from "@/components/MarkdownMessage";
+import { ChatModelSelector } from "@/components/ModelSelector";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -292,6 +293,10 @@ interface PromptComposerProps {
   isSubmitting?: boolean;
   error?: string | null;
   placeholder?: string;
+  provider?: string;
+  selectedModel?: string;
+  defaultModel?: string;
+  onSelectModel?: (modelId: string) => void;
 }
 
 function PromptComposer({
@@ -303,6 +308,10 @@ function PromptComposer({
   isSubmitting = false,
   error,
   placeholder = "Message Zhermex...",
+  provider = "",
+  selectedModel = "",
+  defaultModel = "",
+  onSelectModel,
 }: PromptComposerProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -335,16 +344,27 @@ function PromptComposer({
               placeholder={isRunning ? "Agent is running..." : placeholder}
               className="max-h-40 min-h-12 px-3 pt-2.5 pb-1"
             />
-            <InputGroupAddon align="block-end" className="justify-between pt-1 pb-2">
-              <InputGroupText className="text-[11px]">
-                Enter to send · Shift+Enter for newline
-              </InputGroupText>
+            <InputGroupAddon align="block-end" className="justify-between gap-2 pt-1 pb-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {onSelectModel && (selectedModel || defaultModel) && (
+                  <ChatModelSelector
+                    provider={provider}
+                    value={selectedModel || defaultModel}
+                    defaultModel={defaultModel}
+                    onChange={onSelectModel}
+                    disabled={isRunning}
+                  />
+                )}
+                <InputGroupText className="hidden text-[11px] sm:inline">
+                  Enter to send · Shift+Enter for newline
+                </InputGroupText>
+              </div>
               {isRunning && onStop ? (
                 <InputGroupButton
                   type="button"
                   variant="destructive"
                   size="icon-sm"
-                  className="rounded-full"
+                  className="ml-auto rounded-full"
                   title="Stop generation"
                   aria-label="Stop generation"
                   onClick={onStop}
@@ -356,7 +376,7 @@ function PromptComposer({
                   type="submit"
                   variant="default"
                   size="icon-sm"
-                  className="rounded-full"
+                  className="ml-auto rounded-full"
                   disabled={!value.trim() || isSubmitting}
                   aria-label="Send message"
                 >
@@ -375,16 +395,30 @@ export function NewChatView() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [draft, setDraft] = useState("");
+  const [overrideModel, setOverrideModel] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const configQuery = useQuery({
+    queryKey: ["config"],
+    queryFn: api.getConfig,
+    staleTime: 60_000,
+  });
+
+  const defaultProvider = configQuery.data?.profile.model.provider ?? "";
+  const defaultModel = configQuery.data?.profile.model.name ?? "";
+  const selectedModel = overrideModel ?? defaultModel;
 
   const startMutation = useMutation({
     mutationFn: async (prompt: string) => {
-      const session = await api.createSession();
+      const modelForSession =
+        overrideModel && overrideModel !== defaultModel ? overrideModel : undefined;
+      const session = await api.createSession(undefined, modelForSession);
       await api.sendMessage(session.id, prompt);
       return session;
     },
     onSuccess: (session) => {
       setDraft("");
+      setOverrideModel(null);
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
       navigate({ to: "/sessions/$sessionId", params: { sessionId: session.id } });
@@ -423,6 +457,10 @@ export function NewChatView() {
         onSubmit={submit}
         isSubmitting={startMutation.isPending}
         error={error}
+        provider={defaultProvider}
+        selectedModel={selectedModel}
+        defaultModel={defaultModel}
+        onSelectModel={(next) => setOverrideModel(next === defaultModel ? null : next)}
       />
     </div>
   );
@@ -438,6 +476,32 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const detailQuery = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
+  });
+
+  const configQuery = useQuery({
+    queryKey: ["config"],
+    queryFn: api.getConfig,
+    staleTime: 60_000,
+  });
+
+  const defaultProvider = configQuery.data?.profile.model.provider ?? "";
+  const defaultModel = configQuery.data?.profile.model.name ?? "";
+
+  const updateModelMutation = useMutation({
+    mutationFn: (nextModel: string) =>
+      api.updateSession(sessionId, {
+        model_override: nextModel === defaultModel ? "" : nextModel,
+      }),
+    onSuccess: (updatedSession) => {
+      queryClient.setQueryData(
+        ["session", sessionId],
+        (prev: Awaited<ReturnType<typeof api.getSession>> | undefined) =>
+          prev ? { ...prev, session: updatedSession } : prev,
+      );
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to switch model");
+    },
   });
 
   const initialActiveRunId = detailQuery.data?.active_run?.id ?? null;
@@ -652,6 +716,10 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         isRunning={isRunning}
         isSubmitting={sendMutation.isPending}
         error={displayError}
+        provider={defaultProvider}
+        selectedModel={session.model_override ?? defaultModel}
+        defaultModel={defaultModel}
+        onSelectModel={(next) => updateModelMutation.mutate(next)}
       />
     </div>
   );

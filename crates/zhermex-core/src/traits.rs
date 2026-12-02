@@ -95,11 +95,24 @@ pub enum LlmEvent {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct ProviderModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub owned_by: Option<String>,
+}
+
 pub type LlmEventStream = Pin<Box<dyn Stream<Item = Result<LlmEvent>> + Send>>;
 
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
     async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream>;
+
+    async fn list_models(&self) -> Result<Vec<ProviderModelInfo>> {
+        Ok(Vec::new())
+    }
 }
 
 pub type ToolOutputCallback = Arc<dyn Fn(String) + Send + Sync>;

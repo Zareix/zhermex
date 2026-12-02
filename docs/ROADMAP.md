@@ -28,7 +28,7 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] `ContextBuilder` : assemblage `SOUL.md` + `MEMORY.md` + `USER.md` + index des skills (`name` + `description`) + historique de session.
 - [x] `RunManager` & `AgentLoop` : tâche Tokio détachée, `CancellationToken`, persistance `run_events` avec coalescing, diffusion `broadcast`.
 - [x] Endpoints sessions & streaming : CRUD sessions, `POST /messages` (202), `GET /stream?after_seq=N` (replay + live + heartbeat), `POST /runs/{id}/cancel`.
-- [x] UI Chat temps réel : sidebar sessions avec indicateur "running", rendu markdown streamé (`streamdown` + coloration syntaxique incrémentale `shiki` dans `CodeBlock`), bloc thinking repliable, reconnexion SSE automatique avec `after_seq`, bouton Stop.
+- [x] UI Chat temps réel : sidebar sessions avec indicateur "running", rendu markdown streamé (`streamdown` + coloration syntaxique incrémentale `shiki` dans `CodeBlock`), sélecteur de modèle IA (AI Elements `DropdownMenu` + découverte `/models`), bloc thinking repliable, reconnexion SSE automatique avec `after_seq`, bouton Stop.
 
 ---
 

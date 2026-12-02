@@ -215,6 +215,19 @@ export interface ConfigResponse {
   notifiers: string[];
 }
 
+export interface ProviderModelInfo {
+  id: string;
+  name: string | null;
+  owned_by: string | null;
+}
+
+export interface ProviderModelsResponse {
+  provider: string;
+  supported: boolean;
+  models: ProviderModelInfo[];
+  error: string | null;
+}
+
 export interface TestNotifyResponse {
   sent: boolean;
   notifier: string;
@@ -303,10 +316,10 @@ export const api = {
     request<SessionSearchResult[]>(
       `/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`,
     ),
-  createSession: (title?: string) =>
+  createSession: (title?: string, modelOverride?: string) =>
     request<SessionRecord>("/sessions", {
       method: "POST",
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, model_override: modelOverride }),
     }),
   getSession: (id: string) => request<SessionDetailResponse>(`/sessions/${id}`),
   updateSession: (
@@ -351,6 +364,8 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+  listProviderModels: (provider: string) =>
+    request<ProviderModelsResponse>(`/providers/${encodeURIComponent(provider)}/models`),
   testNotify: (body?: { notifier?: string; title?: string; body?: string }) =>
     request<TestNotifyResponse>("/notify/test", {
       method: "POST",

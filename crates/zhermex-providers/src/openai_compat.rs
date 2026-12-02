@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 use zhermex_core::config::{ProviderConfig, interpolate_env};
 use zhermex_core::traits::{
     ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmEventStream, LlmProvider, MessageRole,
-    TokenUsage,
+    ProviderModelInfo, TokenUsage,
 };
 use zhermex_core::{Result, ZhermexError};
 
@@ -17,6 +18,7 @@ use zhermex_core::{Result, ZhermexError};
 pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     endpoint: String,
+    models_endpoint: String,
     api_key: String,
     default_headers: Vec<(String, String)>,
 }
@@ -30,11 +32,12 @@ impl OpenAiCompatProvider {
             ));
         }
 
-        let endpoint = if base.ends_with("/chat/completions") {
-            base.to_string()
-        } else {
-            format!("{base}/chat/completions")
-        };
+        let (endpoint, models_endpoint) =
+            if let Some(prefix) = base.strip_suffix("/chat/completions") {
+                (base.to_string(), format!("{prefix}/models"))
+            } else {
+                (format!("{base}/chat/completions"), format!("{base}/models"))
+            };
 
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
@@ -50,6 +53,7 @@ impl OpenAiCompatProvider {
         Ok(Self {
             client,
             endpoint,
+            models_endpoint,
             api_key: cfg.resolved_api_key(),
             default_headers,
         })
@@ -150,6 +154,88 @@ impl LlmProvider for OpenAiCompatProvider {
 
         Ok(Box::pin(mapped))
     }
+
+    async fn list_models(&self) -> Result<Vec<ProviderModelInfo>> {
+        let headers = self.build_headers(None)?;
+        let response = self
+            .client
+            .get(&self.models_endpoint)
+            .headers(headers)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| ZhermexError::Provider(format!("models HTTP request failed: {e}")))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ZhermexError::Provider(format!(
+                "provider /models returned HTTP {}: {}",
+                status.as_u16(),
+                body.chars().take(300).collect::<String>()
+            )));
+        }
+
+        let body = response
+            .text()
+            .await
+            .map_err(|e| ZhermexError::Provider(format!("failed to read /models response: {e}")))?;
+        parse_models_payload(&body)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelsListEnvelope {
+    #[serde(default)]
+    data: Vec<RawModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelEntry {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    owned_by: Option<String>,
+}
+
+fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
+    let entries: Vec<RawModelEntry> =
+        if let Ok(env) = serde_json::from_str::<ModelsListEnvelope>(raw) {
+            env.data
+        } else if let Ok(list) = serde_json::from_str::<Vec<RawModelEntry>>(raw) {
+            list
+        } else {
+            return Err(ZhermexError::Provider(
+                "unrecognized /models JSON payload".to_string(),
+            ));
+        };
+
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    for entry in entries {
+        let id = entry.id.trim().to_string();
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = entry
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty() && n != &id);
+        let owned_by = entry
+            .owned_by
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty());
+        models.push(ProviderModelInfo { id, name, owned_by });
+    }
+
+    models.sort_by(|a, b| {
+        let la = a.name.as_deref().unwrap_or(&a.id).to_lowercase();
+        let lb = b.name.as_deref().unwrap_or(&b.id).to_lowercase();
+        la.cmp(&lb).then_with(|| a.id.cmp(&b.id))
+    });
+
+    Ok(models)
 }
 
 fn build_openai_payload(req: &ChatRequest) -> Value {
@@ -442,5 +528,25 @@ mod tests {
             LlmEvent::Usage(u) => assert_eq!(u.total_tokens, 165),
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_openai_models_list_and_sorts_deduplicated() {
+        let payload = r#"{
+            "object": "list",
+            "data": [
+                {"id": "z-model", "name": "Zeta Model", "owned_by": "org"},
+                {"id": "a-model", "name": "Alpha Model", "owned_by": "org"},
+                {"id": "a-model", "name": "Alpha Duplicate"},
+                {"id": "raw-id", "name": "raw-id"}
+            ]
+        }"#;
+        let models = parse_models_payload(payload).unwrap();
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].id, "a-model");
+        assert_eq!(models[0].name.as_deref(), Some("Alpha Model"));
+        assert_eq!(models[1].id, "raw-id");
+        assert_eq!(models[1].name, None);
+        assert_eq!(models[2].id, "z-model");
     }
 }

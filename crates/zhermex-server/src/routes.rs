@@ -17,8 +17,10 @@ use zhermex_core::ZhermexError;
 use zhermex_core::config::{GlobalConfig, ProfileConfig};
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
-    ContentPart, MemoryStore, MemoryTarget, MessageRole, Notification, TokenUsage,
+    ContentPart, LlmProvider, MemoryStore, MemoryTarget, MessageRole, Notification,
+    ProviderModelInfo, TokenUsage,
 };
+use zhermex_providers::OpenAiCompatProvider;
 use zhermex_storage::{
     AuthTokenRecord, MessageRecord, ProfileRecord, RunRecord, SessionRecord, UserRecord, UserRole,
 };
@@ -70,6 +72,7 @@ use crate::state::AppState;
         delete_skill,
         get_config,
         put_config,
+        list_provider_models,
         test_notify,
     ),
     components(schemas(
@@ -96,6 +99,8 @@ use crate::state::AppState;
         PutSkillRequest,
         ConfigResponse,
         PutConfigRequest,
+        ProviderModelsResponse,
+        ProviderModelInfo,
         TestNotifyRequest,
         TestNotifyResponse,
         UserRecord,
@@ -149,6 +154,7 @@ pub fn api_router() -> Router<AppState> {
             get(get_skill).put(put_skill).delete(delete_skill),
         )
         .route("/config", get(get_config).put(put_config))
+        .route("/providers/{name}/models", get(list_provider_models))
         .route("/notify/test", post(test_notify))
 }
 
@@ -607,6 +613,8 @@ async fn list_sessions(
 pub struct CreateSessionRequest {
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub model_override: Option<String>,
 }
 
 #[utoipa::path(
@@ -627,7 +635,16 @@ async fn create_session(
         .filter(|s| !s.is_empty())
         .unwrap_or("New chat");
     let store = state.profile_store(&auth.active_profile.slug).await?;
-    let session = store.create_session(title, "chat")?;
+    let mut session = store.create_session(title, "chat")?;
+    if let Some(model) = req
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(updated) = store.update_session(&session.id, None, None, Some(Some(model)))?
+    {
+        session = updated;
+    }
     Ok((StatusCode::CREATED, Json(session)))
 }
 
@@ -1321,4 +1338,60 @@ async fn test_notify(
         sent: true,
         notifier: name,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProviderModelsResponse {
+    pub provider: String,
+    pub supported: bool,
+    pub models: Vec<ProviderModelInfo>,
+    pub error: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/providers/{name}/models",
+    params(("name" = String, Path, description = "Provider name from config.yaml")),
+    responses((status = 200, body = ProviderModelsResponse), (status = 404, body = ErrorBody))
+)]
+async fn list_provider_models(
+    State(state): State<AppState>,
+    _auth: AuthContext,
+    Path(name): Path<String>,
+) -> Result<Json<ProviderModelsResponse>, ApiError> {
+    let provider_cfg = {
+        let global = state.config.read().await;
+        global.providers.get(&name).cloned().ok_or_else(|| {
+            ApiError(ZhermexError::NotFound(format!(
+                "provider '{name}' not found in config.yaml"
+            )))
+        })?
+    };
+
+    let client = match OpenAiCompatProvider::from_config(&provider_cfg) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(Json(ProviderModelsResponse {
+                provider: name,
+                supported: false,
+                models: Vec::new(),
+                error: Some(e.to_string()),
+            }));
+        }
+    };
+
+    match client.list_models().await {
+        Ok(models) => Ok(Json(ProviderModelsResponse {
+            provider: name,
+            supported: !models.is_empty(),
+            models,
+            error: None,
+        })),
+        Err(e) => Ok(Json(ProviderModelsResponse {
+            provider: name,
+            supported: false,
+            models: Vec::new(),
+            error: Some(e.to_string()),
+        })),
+    }
 }
