@@ -17,11 +17,88 @@ jobs:
       tag: ${{ github.ref_name }}
       push-image: true
 
+  binaries:
+    name: Build binary (${{ matrix.artifact }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: zhermex-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: zhermex-linux-aarch64
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            artifact: zhermex-macos-arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build embedded web UI
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} --bin zhermex
+
+      - name: Package tarball + SHA-256
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/zhermex" dist/zhermex
+          tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist zhermex
+          rm -f dist/zhermex
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256")
+          else
+            (cd dist && shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.tar.gz.sha256")
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zhermex-bin-${{ matrix.artifact }}
+          path: dist/*
+
+  package-assets:
+    name: Bundle release assets
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: zhermex-bin-*
+          merge-multiple: true
+          path: dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: dist/*
+
   release:
     name: Create release
-    needs: docker
+    needs:
+      - docker
+      - package-assets
     permissions:
       contents: write
     uses: zareix/gh-actions/.github/workflows/release.yml@main
     with:
       tag: ${{ github.ref_name }}
+      assets: release-assets

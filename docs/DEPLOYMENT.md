@@ -1,6 +1,8 @@
 # Guide de Déploiement Zhermex
 
-Zhermex est déployé principalement en **conteneur Docker** (image publiée sur **GHCR** `ghcr.io/zareix/zhermex` via les workflows réutilisables `zareix/gh-actions` sur les tags `v*`), et peut aussi être compilé en **binaire autonome** (webapp React/Bun embarquée + SQLite WAL/FTS5 embarqué).
+Sur chaque tag `v*`, `.github/workflows/release.yml` (appuyé sur les workflows réutilisables `zareix/gh-actions`) publie automatiquement :
+1. **L'image conteneur multi-arch** (`linux/amd64`, `linux/arm64`) sur **GHCR** (`ghcr.io/zareix/zhermex`).
+2. **Les binaires Rust autonomes** (`zhermex-linux-x86_64.tar.gz`, `zhermex-linux-aarch64.tar.gz`, `zhermex-macos-arm64.tar.gz` + `.sha256`) attachés à la **GitHub Release**.
 
 ---
 
