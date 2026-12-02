@@ -13,7 +13,6 @@ import {
   PlugsConnectedIcon,
   StopIcon,
   TerminalIcon,
-  TrashIcon,
   WarningCircleIcon,
   WrenchIcon,
 } from "@phosphor-icons/react";
@@ -23,9 +22,7 @@ import { type FormEvent, type KeyboardEvent, useMemo, useState } from "react";
 import { HighlightedCodeBlock, MarkdownMessage } from "@/components/MarkdownMessage";
 import { ChatModelSelector } from "@/components/ModelSelector";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Button } from "@/components/ui/button";
 import {
   Empty,
   EmptyDescription,
@@ -40,7 +37,7 @@ import {
   InputGroupText,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
-import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
+import { Message, MessageContent } from "@/components/ui/message";
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -50,7 +47,6 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@/components/ui/message-scroller";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Trace,
@@ -236,9 +232,11 @@ function ReasoningTrace({ text, streaming = false }: { text: string; streaming?:
 function MessageRow({
   message,
   toolResultMap,
+  isStickyUser = false,
 }: {
   message: MessageRecord;
   toolResultMap: Map<string, { content: string; is_error: boolean }>;
+  isStickyUser?: boolean;
 }) {
   if (message.role === "tool") {
     // Tool results are paired directly with their parent assistant ToolCall traces
@@ -258,11 +256,27 @@ function MessageRow({
 
   if (isUser) {
     return (
-      <MessageScrollerItem messageId={message.id} scrollAnchor>
+      <MessageScrollerItem
+        messageId={message.id}
+        scrollAnchor
+        className={
+          isStickyUser
+            ? "sticky top-0 z-10 -mx-4 bg-background/85 px-4 py-2 backdrop-blur-md [content-visibility:visible] md:-mx-6 md:px-6"
+            : undefined
+        }
+      >
         <Message align="end">
           <MessageContent>
             <Bubble align="end" variant="default">
-              <BubbleContent className="whitespace-pre-wrap">{text}</BubbleContent>
+              <BubbleContent
+                className={
+                  isStickyUser
+                    ? "max-h-28 overflow-y-auto whitespace-pre-wrap"
+                    : "whitespace-pre-wrap"
+                }
+              >
+                {text}
+              </BubbleContent>
             </Bubble>
           </MessageContent>
         </Message>
@@ -293,12 +307,6 @@ function MessageRow({
                 <MarkdownMessage content={text} />
               </BubbleContent>
             </Bubble>
-          )}
-          {message.usage && message.usage.total_tokens > 0 && text && (
-            <MessageFooter className="font-mono text-[10px] text-muted-foreground/70">
-              {message.usage.total_tokens} tokens ({message.usage.prompt_tokens} in /{" "}
-              {message.usage.completion_tokens} out)
-            </MessageFooter>
           )}
         </MessageContent>
       </Message>
@@ -490,7 +498,6 @@ export function NewChatView() {
 
 function SessionChatInner({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const { scrollToEnd } = useMessageScroller();
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
@@ -561,14 +568,6 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     mutationFn: (runId: string) => api.cancelRun(runId),
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: () => api.deleteSession(sessionId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      navigate({ to: "/" });
-    },
-  });
-
   const messages = detailQuery.data?.messages ?? [];
 
   const toolResultMap = useMemo(() => {
@@ -601,11 +600,18 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     (tc) => !committedToolCallIds.has(tc.id),
   );
 
+  const lastUserMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        return messages[i].id;
+      }
+    }
+    return null;
+  }, [messages]);
+
   if (detailQuery.isLoading) {
     return (
       <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
-        <Skeleton className="h-6 w-48" />
-        <Separator />
         <Skeleton className="ml-auto h-10 w-56 rounded-2xl" />
         <Skeleton className="h-24 w-full rounded-xl" />
       </div>
@@ -636,39 +642,6 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Session Header */}
-      <div className="shrink-0 px-4 pt-3 md:px-6 md:pt-4">
-        <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 pb-3">
-          <div className="min-w-0">
-            <h1 className="truncate text-base font-semibold tracking-tight">{session.title}</h1>
-            <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
-              {isRunning && (
-                <span className="inline-flex items-center gap-1.5 text-primary">
-                  <span className="size-2 animate-pulse rounded-full bg-primary" />
-                  Running
-                </span>
-              )}
-              {(stream.activeModel ?? session.model_override) && (
-                <Badge variant="outline" className="font-mono text-[10px]">
-                  {stream.activeModel ?? session.model_override}
-                </Badge>
-              )}
-            </div>
-          </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            title="Delete session"
-            aria-label="Delete session"
-            disabled={deleteMutation.isPending}
-            onClick={() => deleteMutation.mutate()}
-          >
-            <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
-          </Button>
-        </div>
-        <Separator className="mx-auto max-w-3xl" />
-      </div>
-
       {/* Messages via official shadcn AI Elements MessageScroller */}
       <MessageScroller className="min-h-0 flex-1">
         <MessageScrollerViewport aria-label="Chat messages" className="px-4 md:px-6">
@@ -679,7 +652,12 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
               </Empty>
             ) : (
               messages.map((msg) => (
-                <MessageRow key={msg.id} message={msg} toolResultMap={toolResultMap} />
+                <MessageRow
+                  key={msg.id}
+                  message={msg}
+                  toolResultMap={toolResultMap}
+                  isStickyUser={msg.id === lastUserMessageId}
+                />
               ))
             )}
 

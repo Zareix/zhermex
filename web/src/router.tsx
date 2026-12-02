@@ -9,6 +9,7 @@ import {
   PlusIcon,
   SignOutIcon,
   SunIcon,
+  TrashIcon,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -113,10 +114,21 @@ function AppSidebar({
     });
   };
 
+  const queryClient = useQueryClient();
   const sessionsQuery = useQuery({
     queryKey: ["sessions", RECENT_SESSIONS_LIMIT, showCronSessions],
     queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions),
     refetchInterval: 10_000,
+  });
+
+  const deleteSessionMutation = useMutation({
+    mutationFn: (sessionId: string) => api.deleteSession(sessionId),
+    onSuccess: (_data, deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (pathname === `/sessions/${deletedId}`) {
+        navigate({ to: "/" });
+      }
+    },
   });
 
   const sessions = sessionsQuery.data ?? [];
@@ -124,30 +136,30 @@ function AppSidebar({
 
   return (
     <Sidebar>
-      <SidebarHeader className="border-b border-sidebar-border px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <SidebarHeader className="shrink-0 overflow-hidden border-b border-sidebar-border px-3 py-2.5">
+        <div className="flex min-w-0 items-center justify-between gap-2">
           <Link
             to="/"
             onClick={closeMobile}
-            className="flex items-center gap-2 font-semibold tracking-tight"
+            className="flex min-w-0 items-center gap-2 font-semibold tracking-tight"
           >
-            <div className="flex size-7 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
+            <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
               <BrainIcon className="size-4.5" weight="duotone" />
             </div>
-            <span>Zhermex</span>
+            <span className="truncate">Zhermex</span>
           </Link>
           {version && (
-            <Badge variant="outline" className="font-mono text-[10px]">
+            <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
               v{version}
             </Badge>
           )}
         </div>
       </SidebarHeader>
 
-      <SidebarContent>
-        {/* Chat & Recent Sessions */}
-        <SidebarGroup className="flex-1">
-          <div className="mb-2 px-1">
+      <SidebarContent className="min-h-0 flex-1 overflow-hidden">
+        {/* Chat & Scrollable Recent Sessions */}
+        <SidebarGroup className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="mb-2 shrink-0 px-1">
             <Button
               variant="secondary"
               className="w-full justify-start gap-2"
@@ -160,7 +172,7 @@ function AppSidebar({
               <span>New chat</span>
             </Button>
           </div>
-          <div className="flex items-center justify-between pr-1">
+          <div className="flex shrink-0 items-center justify-between pr-1">
             <SidebarGroupLabel>Recent sessions</SidebarGroupLabel>
             <div className="flex items-center gap-0.5">
               <Button
@@ -183,8 +195,8 @@ function AppSidebar({
               <SessionSearchDialog onSelect={closeMobile} />
             </div>
           </div>
-          <SidebarGroupContent>
-            <SidebarMenu>
+          <SidebarGroupContent className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+            <SidebarMenu className="min-w-0">
               {sessionsQuery.isLoading ? (
                 <>
                   <SidebarMenuSkeleton showIcon />
@@ -195,10 +207,12 @@ function AppSidebar({
               ) : (
                 sessions.map((session) => {
                   const target = `/sessions/${session.id}`;
+                  const isActive = pathname === target;
                   return (
-                    <SidebarMenuItem key={session.id}>
+                    <SidebarMenuItem key={session.id} className="group/session min-w-0">
                       <SidebarMenuButton
-                        isActive={pathname === target}
+                        isActive={isActive}
+                        className="w-full min-w-0 overflow-hidden pr-7"
                         render={
                           <Link
                             to="/sessions/$sessionId"
@@ -214,8 +228,26 @@ function AppSidebar({
                         ) : (
                           <ChatCircleTextIcon className="size-4 shrink-0 opacity-70" />
                         )}
-                        <span className="truncate">{session.title}</span>
+                        <span className="min-w-0 flex-1 truncate">{session.title}</span>
                       </SidebarMenuButton>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${session.title}`}
+                        title="Delete session"
+                        disabled={deleteSessionMutation.isPending}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          deleteSessionMutation.mutate(session.id);
+                        }}
+                        className={`absolute top-1/2 right-1 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-destructive ${
+                          isActive
+                            ? "opacity-75 hover:opacity-100"
+                            : "opacity-0 group-focus-within/session:opacity-100 group-hover/session:opacity-100"
+                        }`}
+                      >
+                        <TrashIcon className="size-3.5" />
+                      </button>
                     </SidebarMenuItem>
                   );
                 })
@@ -224,21 +256,22 @@ function AppSidebar({
           </SidebarGroupContent>
         </SidebarGroup>
 
-        <SidebarSeparator />
+        <SidebarSeparator className="mx-0 shrink-0" />
 
         {/* Configuration */}
-        <SidebarGroup>
+        <SidebarGroup className="shrink-0 overflow-hidden">
           <SidebarGroupLabel>Configuration</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
+            <SidebarMenu className="min-w-0">
               {configNavItems.map(({ to, label, icon: Icon }) => (
-                <SidebarMenuItem key={to}>
+                <SidebarMenuItem key={to} className="min-w-0">
                   <SidebarMenuButton
                     isActive={pathname === to || pathname.startsWith(`${to}/`)}
+                    className="w-full min-w-0 overflow-hidden"
                     render={<Link to={to} onClick={closeMobile} />}
                   >
-                    <Icon className="size-4" />
-                    <span>{label}</span>
+                    <Icon className="size-4 shrink-0" />
+                    <span className="truncate">{label}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}
@@ -247,7 +280,7 @@ function AppSidebar({
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter className="border-t border-sidebar-border p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      <SidebarFooter className="shrink-0 overflow-hidden border-t border-sidebar-border p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center justify-between gap-1 text-xs">
           <ProfileSwitcher
             username={username}

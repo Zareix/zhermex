@@ -173,7 +173,7 @@ impl Tool for MemoryWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "memory_write".to_string(),
-            description: "Update MEMORY.md ('memory'), USER.md ('user'), or SOUL.md ('soul') using replace, append, or patch mode.".to_string(),
+            description: "Update MEMORY.md ('memory'), USER.md ('user'), or SOUL.md ('soul') using replace, append, or patch mode. Only call this tool when the user explicitly asks you to remember, save, or edit memory/profile notes — do not write proactively.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {

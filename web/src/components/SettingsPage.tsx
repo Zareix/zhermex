@@ -24,13 +24,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
+import { Field, FieldContent, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { FieldHint } from "@/components/ui/field-hint";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -291,10 +286,12 @@ function ProfileSettingsForm({
               {(field) => (
                 <Field orientation="horizontal" className="justify-between">
                   <FieldContent>
-                    <FieldLabel htmlFor="vision-override">Dedicated vision model</FieldLabel>
-                    <FieldDescription>
-                      Override the model used by <code>vision_analyze</code>.
-                    </FieldDescription>
+                    <FieldLabel htmlFor="vision-override" className="inline-flex items-center gap-1.5">
+                      <span>Dedicated vision model</span>
+                      <FieldHint>
+                        Override the model used by <code>vision_analyze</code>.
+                      </FieldHint>
+                    </FieldLabel>
                   </FieldContent>
                   <Switch
                     id="vision-override"
@@ -413,10 +410,12 @@ function ProfileSettingsForm({
               {(field) => (
                 <Field orientation="horizontal" className="justify-between">
                   <FieldContent>
-                    <FieldLabel htmlFor="cron-failure">Notify on cron failure</FieldLabel>
-                    <FieldDescription>
-                      Automatically push an alert if a scheduled prompt or script fails.
-                    </FieldDescription>
+                    <FieldLabel htmlFor="cron-failure" className="inline-flex items-center gap-1.5">
+                      <span>Notify on cron failure</span>
+                      <FieldHint>
+                        Automatically push an alert if a scheduled prompt or script fails.
+                      </FieldHint>
+                    </FieldLabel>
                   </FieldContent>
                   <Switch
                     id="cron-failure"
@@ -433,12 +432,12 @@ function ProfileSettingsForm({
               {(field) => (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <div>
+                    <div className="inline-flex items-center gap-1.5">
                       <p className="text-sm font-medium">Profile environment variables</p>
-                      <p className="text-xs text-muted-foreground">
+                      <FieldHint>
                         Passed to <code>terminal</code> and <code>execute_code</code>. Supports{" "}
                         <code>{"${ENV_VAR}"}</code>.
-                      </p>
+                      </FieldHint>
                     </div>
                     <Button
                       type="button"
@@ -940,10 +939,10 @@ function GlobalSettingsForm({
               {(field) => (
                 <Field orientation="horizontal" className="justify-between">
                   <FieldContent>
-                    <FieldLabel htmlFor="cookie-secure">Secure session cookies</FieldLabel>
-                    <FieldDescription>
-                      Enable when Zhermex is served behind HTTPS.
-                    </FieldDescription>
+                    <FieldLabel htmlFor="cookie-secure" className="inline-flex items-center gap-1.5">
+                      <span>Secure session cookies</span>
+                      <FieldHint>Enable when Zhermex is served behind HTTPS.</FieldHint>
+                    </FieldLabel>
                   </FieldContent>
                   <Switch
                     id="cookie-secure"

@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { FieldHint } from "@/components/ui/field-hint";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -366,11 +367,15 @@ export function McpSettingsTab({
                                       </Field>
                                     )}
                                   </form.Field>
-                                  <form.Field name={`servers[${idx}].headersText`}>
+                                   <form.Field name={`servers[${idx}].headersText`}>
                                     {(sub) => (
                                       <Field>
-                                        <FieldLabel>
-                                          Headers (optional, one <code>Key=Value</code> per line)
+                                        <FieldLabel className="inline-flex items-center gap-1.5">
+                                          <span>Headers (optional)</span>
+                                          <FieldHint>
+                                            One <code>Key=Value</code> per line. Supports{" "}
+                                            <code>{"${ENV_VAR}"}</code>.
+                                          </FieldHint>
                                         </FieldLabel>
                                         <Input
                                           value={sub.state.value}
@@ -401,7 +406,10 @@ export function McpSettingsTab({
                                     <form.Field name={`servers[${idx}].argsText`}>
                                       {(sub) => (
                                         <Field>
-                                          <FieldLabel>Arguments (space-separated)</FieldLabel>
+                                          <FieldLabel className="inline-flex items-center gap-1.5">
+                                            <span>Arguments</span>
+                                            <FieldHint>Space-separated CLI arguments.</FieldHint>
+                                          </FieldLabel>
                                           <Input
                                             value={sub.state.value}
                                             onChange={(e) => sub.handleChange(e.target.value)}
@@ -415,8 +423,12 @@ export function McpSettingsTab({
                                   <form.Field name={`servers[${idx}].envText`}>
                                     {(sub) => (
                                       <Field>
-                                        <FieldLabel>
-                                          Env vars (optional, one <code>KEY=VALUE</code> per line)
+                                        <FieldLabel className="inline-flex items-center gap-1.5">
+                                          <span>Env vars (optional)</span>
+                                          <FieldHint>
+                                            One <code>KEY=VALUE</code> per line. Supports{" "}
+                                            <code>{"${ENV_VAR}"}</code>.
+                                          </FieldHint>
                                         </FieldLabel>
                                         <Input
                                           value={sub.state.value}

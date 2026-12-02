@@ -2,7 +2,8 @@ import { FloppyDiskIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useForm } from "@tanstack/react-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { FieldHint } from "@/components/ui/field-hint";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -192,7 +193,15 @@ export function WebSettingsTab({
             <form.Field name="webSearchProvider">
               {(field) => (
                 <Field>
-                  <FieldLabel htmlFor="web-search-provider">Web Search provider</FieldLabel>
+                  <FieldLabel htmlFor="web-search-provider" className="inline-flex items-center gap-1.5">
+                    <span>Web Search provider</span>
+                    <FieldHint>
+                      <code>builtin</code> queries DuckDuckGo HTML without keys; <code>http</code>{" "}
+                      connects to SearXNG, Brave, Tavily, Serper or any custom endpoint;{" "}
+                      <code>command</code> runs a local CLI; <code>none</code> disables it (e.g.
+                      when using DonSeTch via MCP).
+                    </FieldHint>
+                  </FieldLabel>
                   <Select
                     value={field.state.value}
                     items={WEB_SEARCH_PROVIDER_ITEMS}
@@ -221,12 +230,6 @@ export function WebSettingsTab({
                       <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
                     </SelectContent>
                   </Select>
-                  <FieldDescription>
-                    <code>builtin</code> queries DuckDuckGo HTML without keys; <code>http</code>{" "}
-                    connects to SearXNG, Brave, Tavily, Serper or any custom endpoint;{" "}
-                    <code>command</code> runs a local CLI; <code>none</code> disables it (e.g. when
-                    using DonSeTch via MCP).
-                  </FieldDescription>
                 </Field>
               )}
             </form.Field>
@@ -284,7 +287,15 @@ export function WebSettingsTab({
                       <form.Field name="webSearchUrl">
                         {(field) => (
                           <Field className="sm:col-span-3">
-                            <FieldLabel htmlFor="web-search-url">URL template</FieldLabel>
+                            <FieldLabel htmlFor="web-search-url" className="inline-flex items-center gap-1.5">
+                              <span>URL template</span>
+                              <FieldHint>
+                                Supports <code>{"${QUERY}"}</code> (URL-encoded),{" "}
+                                <code>{"${LIMIT}"}</code>, and <code>{"${ENV_VAR}"}</code>. For{" "}
+                                <code>GET</code>, if <code>{"${QUERY}"}</code> is omitted,{" "}
+                                <code>q=...</code> is appended automatically.
+                              </FieldHint>
+                            </FieldLabel>
                             <Input
                               id="web-search-url"
                               value={field.state.value}
@@ -292,12 +303,6 @@ export function WebSettingsTab({
                               placeholder="https://searx.example.com/search?q=${QUERY}&format=json"
                               className="font-mono"
                             />
-                            <FieldDescription>
-                              Supports <code>{"${QUERY}"}</code> (URL-encoded),{" "}
-                              <code>{"${LIMIT}"}</code>, and <code>{"${ENV_VAR}"}</code>. For{" "}
-                              <code>GET</code>, if <code>{"${QUERY}"}</code> is omitted,{" "}
-                              <code>q=...</code> is appended automatically.
-                            </FieldDescription>
                           </Field>
                         )}
                       </form.Field>
@@ -307,11 +312,11 @@ export function WebSettingsTab({
                       {(field) => (
                         <div className="space-y-2">
                           <div className="flex items-center justify-between">
-                            <div>
+                            <div className="inline-flex items-center gap-1.5">
                               <p className="text-sm font-medium">HTTP Headers</p>
-                              <p className="text-xs text-muted-foreground">
+                              <FieldHint>
                                 Supports <code>{"${ENV_VAR}"}</code> placeholders for API keys.
-                              </p>
+                              </FieldHint>
                             </div>
                             <Button
                               type="button"
@@ -371,8 +376,13 @@ export function WebSettingsTab({
                       <form.Field name="webSearchBodyTemplate">
                         {(field) => (
                           <Field>
-                            <FieldLabel htmlFor="web-search-body">
-                              POST Body template (JSON)
+                            <FieldLabel htmlFor="web-search-body" className="inline-flex items-center gap-1.5">
+                              <span>POST Body template (JSON)</span>
+                              <FieldHint>
+                                <code>{"${QUERY}"}</code> is JSON-escaped automatically;{" "}
+                                <code>{"${LIMIT}"}</code> and <code>{"${ENV_VAR}"}</code> are
+                                interpolated.
+                              </FieldHint>
                             </FieldLabel>
                             <Textarea
                               id="web-search-body"
@@ -382,11 +392,6 @@ export function WebSettingsTab({
                               placeholder={'{\n  "query": "${QUERY}",\n  "max_results": ${LIMIT}\n}'}
                               className="font-mono"
                             />
-                            <FieldDescription>
-                              <code>{"${QUERY}"}</code> is JSON-escaped automatically;{" "}
-                              <code>{"${LIMIT}"}</code> and <code>{"${ENV_VAR}"}</code> are
-                              interpolated.
-                            </FieldDescription>
                           </Field>
                         )}
                       </form.Field>
@@ -397,7 +402,15 @@ export function WebSettingsTab({
                     <form.Field name="webSearchCommand">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-search-command">Command</FieldLabel>
+                          <FieldLabel htmlFor="web-search-command" className="inline-flex items-center gap-1.5">
+                            <span>Command</span>
+                            <FieldHint>
+                              Any CLI command. Supports <code>{"${QUERY}"}</code>,{" "}
+                              <code>{"${LIMIT}"}</code>, or appends the query at the end. Exposes{" "}
+                              <code>ZHERMEX_SEARCH_QUERY</code> and{" "}
+                              <code>ZHERMEX_SEARCH_LIMIT</code>.
+                            </FieldHint>
+                          </FieldLabel>
                           <Input
                             id="web-search-command"
                             value={field.state.value}
@@ -405,19 +418,15 @@ export function WebSettingsTab({
                             placeholder="ddgr --json -n ${LIMIT} ${QUERY}"
                             className="font-mono"
                           />
-                          <FieldDescription>
-                            Any CLI command. Supports <code>{"${QUERY}"}</code>,{" "}
-                            <code>{"${LIMIT}"}</code>, or appends the query at the end. Exposes{" "}
-                            <code>ZHERMEX_SEARCH_QUERY</code> and <code>ZHERMEX_SEARCH_LIMIT</code>.
-                          </FieldDescription>
                         </Field>
                       )}
                     </form.Field>
                     <form.Field name="webSearchArgs">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-search-args">
-                            Extra arguments (optional)
+                          <FieldLabel htmlFor="web-search-args" className="inline-flex items-center gap-1.5">
+                            <span>Extra arguments (optional)</span>
+                            <FieldHint>Space-separated flags appended to the command.</FieldHint>
                           </FieldLabel>
                           <Input
                             id="web-search-args"
@@ -426,9 +435,6 @@ export function WebSettingsTab({
                             placeholder="--json"
                             className="font-mono"
                           />
-                          <FieldDescription>
-                            Space-separated flags appended to the command.
-                          </FieldDescription>
                         </Field>
                       )}
                     </form.Field>
@@ -453,7 +459,15 @@ export function WebSettingsTab({
             <form.Field name="webFetchProvider">
               {(field) => (
                 <Field>
-                  <FieldLabel htmlFor="web-fetch-provider">Web Fetch provider</FieldLabel>
+                  <FieldLabel htmlFor="web-fetch-provider" className="inline-flex items-center gap-1.5">
+                    <span>Web Fetch provider</span>
+                    <FieldHint>
+                      <code>builtin</code> uses native Rust HTTP extraction; <code>command</code>{" "}
+                      runs any CLI tool (supports <code>{"${URL}"}</code> placeholder or appends
+                      the URL at the end); <code>none</code> disables the built-in tool (e.g. when
+                      using DonSeTch via MCP).
+                    </FieldHint>
+                  </FieldLabel>
                   <Select
                     value={field.state.value}
                     items={WEB_FETCH_PROVIDER_ITEMS}
@@ -474,12 +488,6 @@ export function WebSettingsTab({
                       <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
                     </SelectContent>
                   </Select>
-                  <FieldDescription>
-                    <code>builtin</code> uses native Rust HTTP extraction; <code>command</code>{" "}
-                    runs any CLI tool (supports <code>{"${URL}"}</code> placeholder or appends the
-                    URL at the end); <code>none</code> disables the built-in tool (e.g. when using
-                    DonSeTch via MCP).
-                  </FieldDescription>
                 </Field>
               )}
             </form.Field>
@@ -491,7 +499,15 @@ export function WebSettingsTab({
                     <form.Field name="webFetchCommand">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-fetch-command">Command</FieldLabel>
+                          <FieldLabel htmlFor="web-fetch-command" className="inline-flex items-center gap-1.5">
+                            <span>Command</span>
+                            <FieldHint>
+                              Any executable or multi-word command (e.g.{" "}
+                              <code>{"defuddle parse ${URL} --md"}</code>,{" "}
+                              <code>npx -y donsetch fetch</code>). Also exposes{" "}
+                              <code>ZHERMEX_FETCH_URL</code>.
+                            </FieldHint>
+                          </FieldLabel>
                           <Input
                             id="web-fetch-command"
                             value={field.state.value}
@@ -499,20 +515,18 @@ export function WebSettingsTab({
                             placeholder="curl -sL ${URL}"
                             className="font-mono"
                           />
-                          <FieldDescription>
-                            Any executable or multi-word command (e.g.{" "}
-                            <code>{"defuddle parse ${URL} --md"}</code>,{" "}
-                            <code>npx -y donsetch fetch</code>). Also exposes{" "}
-                            <code>ZHERMEX_FETCH_URL</code>.
-                          </FieldDescription>
                         </Field>
                       )}
                     </form.Field>
                     <form.Field name="webFetchArgs">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-fetch-args">
-                            Extra arguments (optional)
+                          <FieldLabel htmlFor="web-fetch-args" className="inline-flex items-center gap-1.5">
+                            <span>Extra arguments (optional)</span>
+                            <FieldHint>
+                              Space-separated flags appended to the command (supports{" "}
+                              <code>{"${URL}"}</code> and <code>{"${ENV_VAR}"}</code>).
+                            </FieldHint>
                           </FieldLabel>
                           <Input
                             id="web-fetch-args"
@@ -521,10 +535,6 @@ export function WebSettingsTab({
                             placeholder="--md"
                             className="font-mono"
                           />
-                          <FieldDescription>
-                            Space-separated flags appended to the command (supports{" "}
-                            <code>{"${URL}"}</code> and <code>{"${ENV_VAR}"}</code>).
-                          </FieldDescription>
                         </Field>
                       )}
                     </form.Field>
