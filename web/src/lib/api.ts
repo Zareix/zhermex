@@ -1,322 +1,325 @@
 export interface HealthResponse {
-  status: string;
-  version: string;
+  status: string
+  version: string
 }
 
 export interface UserRecord {
-  id: string;
-  username: string;
-  role: "admin" | "user";
-  default_profile_id: string;
-  created_at: string;
+  id: string
+  username: string
+  role: "admin" | "user"
+  default_profile_id: string
+  created_at: string
 }
 
 export interface ProfileRecord {
-  id: string;
-  owner_user_id: string;
-  slug: string;
-  display_name: string;
-  enabled: boolean;
-  created_at: string;
+  id: string
+  owner_user_id: string
+  slug: string
+  display_name: string
+  enabled: boolean
+  created_at: string
 }
 
 export interface AuthTokenRecord {
-  id: string;
-  user_id: string;
-  label: string;
-  expires_at: string | null;
-  last_used_at: string | null;
-  created_at: string;
+  id: string
+  user_id: string
+  label: string
+  expires_at: string | null
+  last_used_at: string | null
+  created_at: string
 }
 
 export interface CreatedTokenResponse {
-  record: AuthTokenRecord;
-  token: string;
+  record: AuthTokenRecord
+  token: string
 }
 
 export interface AuthStatusResponse {
-  needs_setup: boolean;
-  authenticated: boolean;
-  user: UserRecord | null;
-  active_profile: ProfileRecord | null;
+  needs_setup: boolean
+  authenticated: boolean
+  user: UserRecord | null
+  active_profile: ProfileRecord | null
 }
 
 export interface AuthSuccessResponse {
-  token: string;
-  user: UserRecord;
-  active_profile: ProfileRecord;
+  token: string
+  user: UserRecord
+  active_profile: ProfileRecord
 }
 
 export interface SessionRecord {
-  id: string;
-  title: string;
-  source: string;
-  cron_id: string | null;
-  model_override: string | null;
-  archived: boolean;
-  summary: string | null;
-  summary_through_message_id: string | null;
-  created_at: string;
-  updated_at: string;
+  id: string
+  title: string
+  source: string
+  cron_id: string | null
+  model_override: string | null
+  archived: boolean
+  summary: string | null
+  summary_through_message_id: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface SessionListItem extends SessionRecord {
-  is_running: boolean;
+  is_running: boolean
 }
 
 export interface SessionSearchResult {
-  session_id: string;
-  session_title: string;
-  message_id: string;
-  snippet: string;
+  session_id: string
+  session_title: string
+  message_id: string
+  snippet: string
 }
 
-export type MessageRole = "system" | "user" | "assistant" | "tool";
+export type MessageRole = "system" | "user" | "assistant" | "tool"
 
 export type ContentPart =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "image_url"; url: string }
   | { type: "tool_call"; id: string; name: string; arguments: unknown }
-  | { type: "tool_result"; tool_call_id: string; content: string; is_error: boolean };
+  | { type: "tool_result"; tool_call_id: string; content: string; is_error: boolean }
 
 export interface TokenUsage {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
 }
 
 export interface MessageRecord {
-  id: string;
-  session_id: string;
-  run_id: string | null;
-  role: MessageRole;
-  parts: ContentPart[];
-  usage: TokenUsage | null;
-  created_at: string;
+  id: string
+  session_id: string
+  run_id: string | null
+  role: MessageRole
+  parts: ContentPart[]
+  usage: TokenUsage | null
+  created_at: string
 }
 
 export interface RunRecord {
-  id: string;
-  session_id: string;
-  status: string;
-  started_at: string;
-  finished_at: string | null;
-  error: string | null;
-  last_seq: number;
-  model_used: string | null;
-  usage: TokenUsage | null;
+  id: string
+  session_id: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  error: string | null
+  last_seq: number
+  model_used: string | null
+  usage: TokenUsage | null
 }
 
 export interface SessionDetailResponse {
-  session: SessionRecord;
-  messages: MessageRecord[];
-  active_run: RunRecord | null;
-  latest_seq: number;
+  session: SessionRecord
+  messages: MessageRecord[]
+  active_run: RunRecord | null
+  latest_seq: number
 }
 
 export interface SendMessageResponse {
-  run_id: string;
-  message_id: string;
+  run_id: string
+  message_id: string
 }
 
-export type MemoryTarget = "memory" | "user" | "soul";
+export type MemoryTarget = "memory" | "user" | "soul"
 
 export interface MemoryResponse {
-  target: MemoryTarget;
-  content: string;
-  chars: number;
-  recommended_chars: number;
+  target: MemoryTarget
+  content: string
+  chars: number
+  recommended_chars: number
 }
 
 export interface SkillInfo {
-  slug: string;
-  name: string;
-  description: string;
+  slug: string
+  name: string
+  description: string
 }
 
 export interface SkillDetail {
-  slug: string;
-  name: string;
-  description: string;
-  content: string;
-  files: string[];
+  slug: string
+  name: string
+  description: string
+  content: string
+  files: string[]
 }
 
+export type LogFormat = "compact" | "json"
+
 export interface ServerConfig {
-  bind: string;
-  cookie_secure: boolean;
-  session_ttl_days: number;
+  bind: string
+  cookie_secure: boolean
+  session_ttl_days: number
+  log_format: LogFormat
 }
 
 export interface ProviderConfig {
-  kind: "openai_compat";
-  base_url: string;
-  api_key: string;
-  default_headers: Record<string, string>;
+  kind: "openai_compat"
+  base_url: string
+  api_key: string
+  default_headers: Record<string, string>
 }
 
 export interface NotifierConfig {
-  kind: "webhook";
-  method: string;
-  url: string;
-  headers: Record<string, string>;
-  body_template: string | null;
+  kind: "webhook"
+  method: string
+  url: string
+  headers: Record<string, string>
+  body_template: string | null
 }
 
 export interface GlobalConfig {
-  server: ServerConfig;
-  providers: Record<string, ProviderConfig>;
-  notifiers: Record<string, NotifierConfig>;
+  server: ServerConfig
+  providers: Record<string, ProviderConfig>
+  notifiers: Record<string, NotifierConfig>
 }
 
 export interface ModelConfig {
-  provider: string;
-  name: string;
-  temperature: number | null;
-  max_tokens: number | null;
+  provider: string
+  name: string
+  temperature: number | null
+  max_tokens: number | null
 }
 
 export interface McpServerConfig {
-  transport: "stdio" | "streamable_http";
-  command?: string | null;
-  args: string[];
-  url?: string | null;
-  headers: Record<string, string>;
-  env: Record<string, string>;
-  enabled: boolean;
+  transport: "stdio" | "streamable_http"
+  command?: string | null
+  args: string[]
+  url?: string | null
+  headers: Record<string, string>
+  env: Record<string, string>
+  enabled: boolean
 }
 
 export interface ProfileConfig {
-  model: ModelConfig;
-  vision_model: ModelConfig | null;
+  model: ModelConfig
+  vision_model: ModelConfig | null
   context: {
-    compaction_threshold_tokens: number;
-  };
-  env: Record<string, string>;
+    compaction_threshold_tokens: number
+  }
+  env: Record<string, string>
   tools: {
     web_fetch: {
-      provider: "builtin" | "command" | "none";
-      command: string;
-      args: string[];
-    };
+      provider: "builtin" | "command" | "none"
+      command: string
+      args: string[]
+    }
     web_search: {
-      provider: "none" | "builtin" | "http" | "command";
-      method: string;
-      url: string;
-      headers: Record<string, string>;
-      body_template: string | null;
-      command: string;
-      args: string[];
-    };
-  };
-  mcp_servers: Record<string, McpServerConfig>;
+      provider: "none" | "builtin" | "http" | "command"
+      method: string
+      url: string
+      headers: Record<string, string>
+      body_template: string | null
+      command: string
+      args: string[]
+    }
+  }
+  mcp_servers: Record<string, McpServerConfig>
   notifications: {
-    default_notifier: string | null;
-    on_long_run_secs: number | null;
-    on_cron_failure: boolean;
-  };
+    default_notifier: string | null
+    on_long_run_secs: number | null
+    on_cron_failure: boolean
+  }
 }
 
 export interface ConfigResponse {
-  profile: ProfileConfig;
-  global: GlobalConfig;
-  profile_yaml: string;
-  global_yaml: string;
-  providers: string[];
-  notifiers: string[];
+  profile: ProfileConfig
+  global: GlobalConfig
+  profile_yaml: string
+  global_yaml: string
+  providers: string[]
+  notifiers: string[]
 }
 
 export interface ProviderModelInfo {
-  id: string;
-  name: string | null;
-  owned_by: string | null;
+  id: string
+  name: string | null
+  owned_by: string | null
 }
 
 export interface ProviderModelsResponse {
-  provider: string;
-  supported: boolean;
-  models: ProviderModelInfo[];
-  error: string | null;
+  provider: string
+  supported: boolean
+  models: ProviderModelInfo[]
+  error: string | null
 }
 
 export interface TestNotifyResponse {
-  sent: boolean;
-  notifier: string;
+  sent: boolean
+  notifier: string
 }
 
 export interface McpToolInfo {
-  name: string;
-  full_name: string;
-  description: string;
+  name: string
+  full_name: string
+  description: string
 }
 
 export interface McpServerStatus {
-  name: string;
-  transport: "stdio" | "streamable_http";
-  enabled: boolean;
-  connected: boolean;
-  tools: McpToolInfo[];
-  error: string | null;
+  name: string
+  transport: "stdio" | "streamable_http"
+  enabled: boolean
+  connected: boolean
+  tools: McpToolInfo[]
+  error: string | null
 }
 
-export type CronKind = "prompt" | "script";
-export type CronNotifyPolicy = "never" | "on_error" | "on_output" | "always";
+export type CronKind = "prompt" | "script"
+export type CronNotifyPolicy = "never" | "on_error" | "on_output" | "always"
 
 export type CronPayload =
   | {
-      kind: "prompt";
-      prompt: string;
-      skills: string[];
-      preflight: string | null;
-      model_override: string | null;
+      kind: "prompt"
+      prompt: string
+      skills: string[]
+      preflight: string | null
+      model_override: string | null
     }
   | {
-      kind: "script";
-      command: string;
-      cwd: string | null;
-    };
+      kind: "script"
+      command: string
+      cwd: string | null
+    }
 
 export interface CronRecord {
-  id: string;
-  name: string;
-  enabled: boolean;
-  schedule: string;
-  timezone: string;
-  kind: CronKind;
-  payload: CronPayload;
-  notify_policy: CronNotifyPolicy;
-  notifier_name: string | null;
-  next_run_at: string | null;
-  last_run_at: string | null;
-  last_status: string | null;
-  created_at: string;
-  updated_at: string;
+  id: string
+  name: string
+  enabled: boolean
+  schedule: string
+  timezone: string
+  kind: CronKind
+  payload: CronPayload
+  notify_policy: CronNotifyPolicy
+  notifier_name: string | null
+  next_run_at: string | null
+  last_run_at: string | null
+  last_status: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface CronRunRecord {
-  id: string;
-  cron_id: string;
-  run_id: string | null;
-  session_id: string | null;
-  status: string;
-  exit_code: number | null;
-  output_excerpt: string | null;
-  started_at: string;
-  finished_at: string | null;
+  id: string
+  cron_id: string
+  run_id: string | null
+  session_id: string | null
+  status: string
+  exit_code: number | null
+  output_excerpt: string | null
+  started_at: string
+  finished_at: string | null
 }
 
 export interface CronDetailResponse {
-  cron: CronRecord;
-  runs: CronRunRecord[];
-  is_running: boolean;
+  cron: CronRecord
+  runs: CronRunRecord[]
+  is_running: boolean
 }
 
 export type SessionEvent = {
-  seq: number;
-  run_id: string;
-  session_id: string;
-  timestamp: string;
+  seq: number
+  run_id: string
+  session_id: string
+  timestamp: string
 } & (
   | { type: "run_started"; model: string }
   | { type: "thinking_delta"; delta: string }
@@ -327,42 +330,42 @@ export type SessionEvent = {
   | { type: "message_committed"; message_id: string; role: MessageRole }
   | { type: "context_compacted"; compacted_messages: number; summary_chars: number }
   | {
-      type: "session_updated";
-      target_session_id: string;
-      title?: string;
-      archived?: boolean;
-      model_override?: string | null;
+      type: "session_updated"
+      target_session_id: string
+      title?: string
+      archived?: boolean
+      model_override?: string | null
     }
   | { type: "session_deleted"; target_session_id: string }
   | { type: "run_completed"; usage: TokenUsage | null }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }
-);
+)
 
 export interface CompactSessionResponse {
-  compacted: boolean;
-  compacted_messages: number;
-  summary: string | null;
-  summary_through_message_id: string | null;
+  compacted: boolean
+  compacted_messages: number
+  summary: string | null
+  summary_through_message_id: string | null
 }
 
-const ACTIVE_PROFILE_STORAGE_KEY = "zhermex:active-profile";
+const ACTIVE_PROFILE_STORAGE_KEY = "zhermex:active-profile"
 
 export function getActiveProfileSlug(): string | null {
   try {
-    const val = window.localStorage.getItem(ACTIVE_PROFILE_STORAGE_KEY)?.trim();
-    return val ? val : null;
+    const val = window.localStorage.getItem(ACTIVE_PROFILE_STORAGE_KEY)?.trim()
+    return val ? val : null
   } catch {
-    return null;
+    return null
   }
 }
 
 export function setActiveProfileSlug(slug: string | null): void {
   try {
     if (slug && slug.trim()) {
-      window.localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, slug.trim());
+      window.localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, slug.trim())
     } else {
-      window.localStorage.removeItem(ACTIVE_PROFILE_STORAGE_KEY);
+      window.localStorage.removeItem(ACTIVE_PROFILE_STORAGE_KEY)
     }
   } catch {
     // Ignore storage quota / private mode errors
@@ -370,48 +373,47 @@ export function setActiveProfileSlug(slug: string | null): void {
 }
 
 export class ApiClientError extends Error {
-  status: number;
+  status: number
 
   constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
+    super(message)
+    this.status = status
   }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const activeProfile = getActiveProfileSlug();
+  const activeProfile = getActiveProfileSlug()
   const res = await fetch(`/api/v1${path}`, {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...(activeProfile ? { "X-Zhermex-Profile": activeProfile } : {}),
-      ...(init?.headers ?? {}),
     },
     ...init,
-  });
+  })
 
   if (res.status === 204) {
-    return undefined as T;
+    return undefined as T
   }
 
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : null
 
   if (!res.ok) {
-    throw new ApiClientError(res.status, data?.error ?? `Request failed (${res.status})`);
+    throw new ApiClientError(res.status, data?.error ?? `Request failed (${res.status})`)
   }
 
-  return data as T;
+  return data as T
 }
 
 export const api = {
   health: () => request<HealthResponse>("/health"),
   authStatus: () => request<AuthStatusResponse>("/auth/status"),
   setup: (body: {
-    username: string;
-    password: string;
-    profile_slug?: string;
-    profile_name?: string;
+    username: string
+    password: string
+    profile_slug?: string
+    profile_name?: string
   }) =>
     request<AuthSuccessResponse>("/auth/setup", {
       method: "POST",
@@ -443,9 +445,7 @@ export const api = {
   listSessions: (limit = 15, includeCrons = true) =>
     request<SessionListItem[]>(`/sessions?limit=${limit}&include_crons=${includeCrons}`),
   searchSessions: (q: string, limit = 20) =>
-    request<SessionSearchResult[]>(
-      `/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`,
-    ),
+    request<SessionSearchResult[]>(`/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`),
   createSession: (title?: string, modelOverride?: string) =>
     request<SessionRecord>("/sessions", {
       method: "POST",
@@ -485,10 +485,10 @@ export const api = {
     request<void>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
   getConfig: () => request<ConfigResponse>("/config"),
   putConfig: (body: {
-    scope: "profile" | "global";
-    yaml?: string;
-    profile?: ProfileConfig;
-    global?: GlobalConfig;
+    scope: "profile" | "global"
+    yaml?: string
+    profile?: ProfileConfig
+    global?: GlobalConfig
   }) =>
     request<ConfigResponse>("/config", {
       method: "PUT",
@@ -506,13 +506,13 @@ export const api = {
   listCrons: () => request<CronRecord[]>("/crons"),
   getCron: (id: string) => request<CronDetailResponse>(`/crons/${encodeURIComponent(id)}`),
   createCron: (body: {
-    name: string;
-    enabled: boolean;
-    schedule: string;
-    timezone: string;
-    payload: CronPayload;
-    notify_policy: CronNotifyPolicy;
-    notifier_name?: string | null;
+    name: string
+    enabled: boolean
+    schedule: string
+    timezone: string
+    payload: CronPayload
+    notify_policy: CronNotifyPolicy
+    notifier_name?: string | null
   }) =>
     request<CronRecord>("/crons", {
       method: "POST",
@@ -521,13 +521,13 @@ export const api = {
   updateCron: (
     id: string,
     body: {
-      name?: string;
-      enabled?: boolean;
-      schedule?: string;
-      timezone?: string;
-      payload?: CronPayload;
-      notify_policy?: CronNotifyPolicy;
-      notifier_name?: string;
+      name?: string
+      enabled?: boolean
+      schedule?: string
+      timezone?: string
+      payload?: CronPayload
+      notify_policy?: CronNotifyPolicy
+      notifier_name?: string
     },
   ) =>
     request<CronRecord>(`/crons/${encodeURIComponent(id)}`, {
@@ -540,4 +540,4 @@ export const api = {
     request<{ triggered: boolean; cron_id: string }>(`/crons/${encodeURIComponent(id)}/run`, {
       method: "POST",
     }),
-};
+}

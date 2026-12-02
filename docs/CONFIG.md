@@ -9,6 +9,7 @@ Zhermex sépare la configuration en deux niveaux :
 - `ZHERMEX_HOME` : dossier racine (défaut `~/.zhermex`).
 - `ZHERMEX_BIND` : override `host:port` (ex: `0.0.0.0:8787`).
 - `ZHERMEX_LOG` : filtre `tracing` (ex: `zhermex=info`).
+- `ZHERMEX_LOG_FORMAT` : format de sortie des logs (`compact` par défaut, ou `json` pour des logs structurés NDJSON ; également configurable via `--log-format` ou `server.log_format` dans `config.yaml`).
 - `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : création automatique du premier compte admin si `global.db` est vide.
 - **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` des notifiers et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
 - **Variable spéciale `${SESSION_ID}`** : disponible dans `providers.<name>.default_headers` (injectée aussi automatiquement en `x-opencode-session` pour les endpoints `opencode.ai`).
@@ -20,6 +21,7 @@ server:
   bind: "0.0.0.0:8787"
   cookie_secure: false
   session_ttl_days: 30
+  log_format: compact # compact (défaut) | json
 
 providers:
   opencode_go:

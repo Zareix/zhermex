@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import {
   ArrowsOutSimpleIcon,
   CodeIcon,
@@ -7,8 +6,8 @@ import {
   GraphIcon,
   SpinnerGapIcon,
   WarningCircleIcon,
-} from "@phosphor-icons/react";
-import { cn } from "cn";
+} from "@phosphor-icons/react"
+import { cn } from "cn"
 import {
   detectType,
   load,
@@ -17,8 +16,10 @@ import {
   type MountOptions,
   type Mounted,
   type RenderResult,
-} from "pele/lazy";
-import { Button } from "@/components/ui/button";
+} from "pele/lazy"
+import { useEffect, useRef, useState } from "react"
+
+import { Button } from "@/components/ui/button"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -27,133 +28,127 @@ import {
   CodeBlockHeader,
   CodeBlockLine,
   CodeBlockTitle,
-} from "@/components/ui/code-block";
+} from "@/components/ui/code-block"
 import {
   ResponsiveDialog,
   ResponsiveDialogContent,
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
-} from "@/components/ui/responsive-dialog";
-import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+} from "@/components/ui/responsive-dialog"
+import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 
 function formatPeleError(error: unknown): string {
   if (error instanceof PeleError) {
-    const firstLine = error.message.split("\n")[0]?.trim() || error.message;
+    const firstLine = error.message.split("\n")[0]?.trim() || error.message
     if (error.line > 0 && !new RegExp(`\\bline\\s+${error.line}\\b`, "i").test(firstLine)) {
-      return `Line ${error.line}: ${firstLine}`;
+      return `Line ${error.line}: ${firstLine}`
     }
-    return firstLine;
+    return firstLine
   }
   if (error instanceof Error) {
-    return error.message;
+    return error.message
   }
-  return String(error);
+  return String(error)
 }
 
 function downloadSvg(svg: string, diagramType?: string) {
-  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `diagram${diagramType ? `-${diagramType}` : ""}.svg`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = `diagram${diagramType ? `-${diagramType}` : ""}.svg`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
 }
 
 interface PeleCanvasProps {
-  code: string;
-  zoom: MountOptions["zoom"];
-  visible?: boolean;
-  className?: string;
-  onResult?: (result: RenderResult) => void;
-  onError?: (error: unknown) => void;
+  code: string
+  zoom: MountOptions["zoom"]
+  visible?: boolean
+  className?: string
+  onResult?: (result: RenderResult) => void
+  onError?: (error: unknown) => void
 }
 
-function PeleCanvas({
-  code,
-  zoom,
-  visible = true,
-  className,
-  onResult,
-  onError,
-}: PeleCanvasProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mountedRef = useRef<Mounted | null>(null);
-  const onResultRef = useRef(onResult);
-  const onErrorRef = useRef(onError);
-  onResultRef.current = onResult;
-  onErrorRef.current = onError;
+function PeleCanvas({ code, zoom, visible = true, className, onResult, onError }: PeleCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const mountedRef = useRef<Mounted | null>(null)
+  const onResultRef = useRef(onResult)
+  const onErrorRef = useRef(onError)
+  onResultRef.current = onResult
+  onErrorRef.current = onError
 
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    const el = containerRef.current
+    if (!el) return
 
-    let cancelled = false;
+    let cancelled = false
     const options: MountOptions = {
       zoom: zoomRef.current,
       linkRel: "noopener noreferrer nofollow",
       onRender(result) {
         if (!cancelled) {
-          onResultRef.current?.(result);
+          onResultRef.current?.(result)
         }
       },
       onError(err) {
         if (!cancelled) {
-          onErrorRef.current?.(err);
+          onErrorRef.current?.(err)
         }
       },
-    };
+    }
 
-    const existing = mountedRef.current;
+    const existing = mountedRef.current
     if (existing) {
       void (async () => {
         try {
-          const detected = detectType(code);
-          await load(detected);
+          const detected = detectType(code)
+          await load(detected)
         } catch {
           // Let pele report parse/detection errors via onError below.
         }
-        if (cancelled) return;
-        existing.update(code, options);
-      })();
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- set by the cleanup closure
+        if (cancelled) return
+        existing.update(code, options)
+      })()
     } else {
       void mountAsync(el, code, options)
         .then((instance) => {
           if (cancelled) {
-            instance.destroy();
-            return;
+            instance.destroy()
+            return
           }
-          mountedRef.current = instance;
+          mountedRef.current = instance
         })
         .catch((err) => {
           if (!cancelled) {
-            onErrorRef.current?.(err);
+            onErrorRef.current?.(err)
           }
-        });
+        })
     }
 
     return () => {
-      cancelled = true;
-    };
-  }, [code]);
+      cancelled = true
+    }
+  }, [code])
 
   useEffect(() => {
     return () => {
-      mountedRef.current?.destroy();
-      mountedRef.current = null;
-    };
-  }, []);
+      mountedRef.current?.destroy()
+      mountedRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (visible) {
-      mountedRef.current?.refresh();
+      mountedRef.current?.refresh()
     }
-  }, [visible]);
+  }, [visible])
 
   return (
     <div
@@ -163,18 +158,18 @@ function PeleCanvas({
         className,
       )}
     />
-  );
+  )
 }
 
 function MermaidSourceCode({ code }: { code: string }) {
-  const lines = useHighlightedCode(code, "mermaid");
+  const lines = useHighlightedCode(code, "mermaid")
   return (
     <CodeBlockContent>
       {lines.map((line, index) => (
         <CodeBlockLine key={index}>{line}</CodeBlockLine>
       ))}
     </CodeBlockContent>
-  );
+  )
 }
 
 export function MermaidBlock({
@@ -182,22 +177,22 @@ export function MermaidBlock({
   isIncomplete = false,
   className,
 }: {
-  code: string;
-  isIncomplete?: boolean;
-  className?: string;
+  code: string
+  isIncomplete?: boolean
+  className?: string
 }) {
-  const normalized = code.endsWith("\n") ? code.slice(0, -1) : code;
-  const [view, setView] = useState<"diagram" | "code">("diagram");
-  const [fullscreen, setFullscreen] = useState(false);
-  const [result, setResult] = useState<RenderResult | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const normalized = code.endsWith("\n") ? code.slice(0, -1) : code
+  const [view, setView] = useState<"diagram" | "code">("diagram")
+  const [fullscreen, setFullscreen] = useState(false)
+  const [result, setResult] = useState<RenderResult | null>(null)
+  const [error, setError] = useState<unknown>(null)
 
-  const hasDiagram = result !== null;
-  const showError = !isIncomplete && error !== null;
-  const showStreamingFallback = isIncomplete && !hasDiagram;
-  const showDiagramCanvas = view === "diagram" && !showError;
+  const hasDiagram = result !== null
+  const showError = !isIncomplete && error !== null
+  const showStreamingFallback = isIncomplete && !hasDiagram
+  const showDiagramCanvas = view === "diagram" && !showError
 
-  const titleLabel = result?.type ? `mermaid · ${result.type}` : "mermaid";
+  const titleLabel = result?.type ? `mermaid · ${result.type}` : "mermaid"
 
   return (
     <>
@@ -254,15 +249,15 @@ export function MermaidBlock({
             zoom="auto"
             visible={showDiagramCanvas}
             className={cn(
-              "min-h-20 max-h-[min(70dvh,36rem)]",
+              "max-h-[min(70dvh,36rem)] min-h-20",
               showStreamingFallback && "opacity-0",
             )}
             onResult={(next) => {
-              setResult(next);
-              setError(null);
+              setResult(next)
+              setError(null)
             }}
             onError={(err) => {
-              setError(err);
+              setError(err)
             }}
           />
           {showStreamingFallback && (
@@ -320,5 +315,5 @@ export function MermaidBlock({
         </ResponsiveDialogContent>
       </ResponsiveDialog>
     </>
-  );
+  )
 }

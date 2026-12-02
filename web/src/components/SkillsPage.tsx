@@ -5,13 +5,17 @@ import {
   PlusIcon,
   TrashIcon,
   WarningCircleIcon,
-} from "@phosphor-icons/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+} from "@phosphor-icons/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type FormEvent, useEffect, useState } from "react"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import {
   ResponsiveDialog,
   ResponsiveDialogBody,
@@ -21,103 +25,94 @@ import {
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
   ResponsiveDialogTrigger,
-} from "@/components/ui/responsive-dialog";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Textarea } from "@/components/ui/textarea";
-import { ApiClientError, api } from "@/lib/api";
+} from "@/components/ui/responsive-dialog"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Textarea } from "@/components/ui/textarea"
+import { ApiClientError, api } from "@/lib/api"
 
 export function SkillsPage() {
-  const queryClient = useQueryClient();
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
-  const [editorContent, setEditorContent] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient()
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
+  const [editorContent, setEditorContent] = useState("")
+  const [dirty, setDirty] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   // Create dialog state
-  const [createOpen, setCreateOpen] = useState(false);
-  const [newSlug, setNewSlug] = useState("");
-  const [newDesc, setNewDesc] = useState("");
+  const [createOpen, setCreateOpen] = useState(false)
+  const [newSlug, setNewSlug] = useState("")
+  const [newDesc, setNewDesc] = useState("")
 
   const listQuery = useQuery({
     queryKey: ["skills"],
     queryFn: api.listSkills,
-  });
+  })
 
-  const skills = listQuery.data ?? [];
+  const skills = listQuery.data ?? []
 
   useEffect(() => {
     if (!selectedSlug && skills.length > 0) {
-      setSelectedSlug(skills[0].slug);
+      setSelectedSlug(skills[0].slug)
     }
-  }, [skills, selectedSlug]);
+  }, [skills, selectedSlug])
 
   const detailQuery = useQuery({
     queryKey: ["skill", selectedSlug],
     queryFn: () => api.getSkill(selectedSlug!),
     enabled: Boolean(selectedSlug),
-  });
+  })
 
   useEffect(() => {
     if (detailQuery.data && !dirty) {
-      setEditorContent(detailQuery.data.content);
+      setEditorContent(detailQuery.data.content)
     }
-  }, [detailQuery.data, dirty]);
+  }, [detailQuery.data, dirty])
 
   const saveMutation = useMutation({
     mutationFn: () => api.putSkill(selectedSlug!, editorContent),
     onSuccess: (updated) => {
-      setDirty(false);
-      setError(null);
-      setSaved(true);
-      queryClient.setQueryData(["skill", selectedSlug], updated);
-      queryClient.invalidateQueries({ queryKey: ["skills"] });
-      setTimeout(() => setSaved(false), 2000);
+      setDirty(false)
+      setError(null)
+      setSaved(true)
+      queryClient.setQueryData(["skill", selectedSlug], updated)
+      queryClient.invalidateQueries({ queryKey: ["skills"] })
+      setTimeout(() => setSaved(false), 2000)
     },
     onError: (err) => {
-      setError(err instanceof ApiClientError ? err.message : "Failed to save skill");
+      setError(err instanceof ApiClientError ? err.message : "Failed to save skill")
     },
-  });
+  })
 
   const createMutation = useMutation({
     mutationFn: () => {
-      const slug = newSlug.trim().toLowerCase();
-      const desc = newDesc.trim() || "Custom Zhermex skill";
-      const starter = `---\nname: ${slug}\ndescription: ${desc}\n---\n\n# ${slug}\n\n## Instructions\n\nDescribe the steps here.\n`;
-      return api.putSkill(slug, starter);
+      const slug = newSlug.trim().toLowerCase()
+      const desc = newDesc.trim() || "Custom Zhermex skill"
+      const starter = `---\nname: ${slug}\ndescription: ${desc}\n---\n\n# ${slug}\n\n## Instructions\n\nDescribe the steps here.\n`
+      return api.putSkill(slug, starter)
     },
     onSuccess: (created) => {
-      setCreateOpen(false);
-      setNewSlug("");
-      setNewDesc("");
-      setDirty(false);
-      setSelectedSlug(created.slug);
-      setEditorContent(created.content);
-      queryClient.invalidateQueries({ queryKey: ["skills"] });
+      setCreateOpen(false)
+      setNewSlug("")
+      setNewDesc("")
+      setDirty(false)
+      setSelectedSlug(created.slug)
+      setEditorContent(created.content)
+      queryClient.invalidateQueries({ queryKey: ["skills"] })
     },
     onError: (err) => {
-      setError(err instanceof ApiClientError ? err.message : "Failed to create skill");
+      setError(err instanceof ApiClientError ? err.message : "Failed to create skill")
     },
-  });
+  })
 
   const deleteMutation = useMutation({
     mutationFn: (slug: string) => api.deleteSkill(slug),
     onSuccess: () => {
-      setSelectedSlug(null);
-      setEditorContent("");
-      setDirty(false);
-      queryClient.invalidateQueries({ queryKey: ["skills"] });
+      setSelectedSlug(null)
+      setEditorContent("")
+      setDirty(false)
+      queryClient.invalidateQueries({ queryKey: ["skills"] })
     },
-  });
+  })
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
@@ -146,8 +141,8 @@ export function SkillsPage() {
               <form
                 className="flex min-h-0 flex-1 flex-col md:gap-4"
                 onSubmit={(e: FormEvent) => {
-                  e.preventDefault();
-                  createMutation.mutate();
+                  e.preventDefault()
+                  createMutation.mutate()
                 }}
               >
                 <ResponsiveDialogBody className="space-y-3">
@@ -211,15 +206,15 @@ export function SkillsPage() {
           <div className="grid gap-4 md:grid-cols-[240px_1fr]">
             <div className="space-y-1.5">
               {skills.map((skill) => {
-                const active = skill.slug === selectedSlug;
+                const active = skill.slug === selectedSlug
                 return (
                   <button
                     key={skill.slug}
                     type="button"
                     onClick={() => {
-                      setSelectedSlug(skill.slug);
-                      setDirty(false);
-                      setSaved(false);
+                      setSelectedSlug(skill.slug)
+                      setDirty(false)
+                      setSaved(false)
                     }}
                     className={`w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors ${
                       active
@@ -234,7 +229,7 @@ export function SkillsPage() {
                       </div>
                     )}
                   </button>
-                );
+                )
               })}
             </div>
 
@@ -284,9 +279,9 @@ export function SkillsPage() {
                   <Textarea
                     value={editorContent}
                     onChange={(e) => {
-                      setEditorContent(e.target.value);
-                      setDirty(true);
-                      setSaved(false);
+                      setEditorContent(e.target.value)
+                      setDirty(true)
+                      setSaved(false)
                     }}
                     rows={18}
                     className="min-h-80 font-mono text-base md:text-xs"
@@ -298,5 +293,5 @@ export function SkillsPage() {
         )}
       </div>
     </div>
-  );
+  )
 }

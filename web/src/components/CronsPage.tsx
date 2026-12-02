@@ -10,17 +10,27 @@ import {
   TerminalIcon,
   TrashIcon,
   WarningCircleIcon,
-} from "@phosphor-icons/react";
-import { useForm } from "@tanstack/react-form";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useState } from "react";
-import { HighlightedCodeBlock } from "@/components/MarkdownMessage";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+} from "@phosphor-icons/react"
+import { useForm } from "@tanstack/react-form"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
+import { useState } from "react"
+
+import { HighlightedCodeBlock } from "@/components/MarkdownMessage"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import {
   ResponsiveDialog,
   ResponsiveDialogBody,
@@ -29,32 +39,17 @@ import {
   ResponsiveDialogFooter,
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
-} from "@/components/ui/responsive-dialog";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+} from "@/components/ui/responsive-dialog"
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
+} from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import {
   ApiClientError,
   type CronKind,
@@ -62,48 +57,48 @@ import {
   type CronPayload,
   type CronRecord,
   api,
-} from "@/lib/api";
+} from "@/lib/api"
 
 const SCHEDULE_PRESETS = [
   { label: "Every 15 min", value: "*/15 * * * *" },
   { label: "Hourly", value: "0 * * * *" },
   { label: "Daily 08:00", value: "0 8 * * *" },
   { label: "Weekdays 09:00", value: "0 9 * * 1-5" },
-];
+]
 
 const KIND_ITEMS: Record<CronKind, string> = {
   prompt: "Prompt (Agent run)",
   script: "Script (Shell · 0 tokens)",
-};
+}
 
 const NOTIFY_ITEMS: Record<CronNotifyPolicy, string> = {
   never: "Never",
   on_error: "On error only",
   on_output: "On non-empty output or error",
   always: "Always",
-};
+}
 
 interface CronFormValues {
-  name: string;
-  enabled: boolean;
-  schedule: string;
-  timezone: string;
-  kind: CronKind;
-  prompt: string;
-  skills: string;
-  preflight: string;
-  modelOverride: string;
-  command: string;
-  cwd: string;
-  notifyPolicy: CronNotifyPolicy;
-  notifierName: string;
+  name: string
+  enabled: boolean
+  schedule: string
+  timezone: string
+  kind: CronKind
+  prompt: string
+  skills: string
+  preflight: string
+  modelOverride: string
+  command: string
+  cwd: string
+  notifyPolicy: CronNotifyPolicy
+  notifierName: string
 }
 
 function defaultTimezone(): string {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Paris";
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Paris"
   } catch {
-    return "Europe/Paris";
+    return "Europe/Paris"
   }
 }
 
@@ -123,7 +118,7 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
       cwd: "",
       notifyPolicy: "on_error",
       notifierName: "__default__",
-    };
+    }
   }
   return {
     name: cron.name,
@@ -139,7 +134,7 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
     cwd: cron.payload.kind === "script" ? (cron.payload.cwd ?? "") : "",
     notifyPolicy: cron.notify_policy,
     notifierName: cron.notifier_name ?? "__default__",
-  };
+  }
 }
 
 function formValuesToPayload(v: CronFormValues): CronPayload {
@@ -148,7 +143,7 @@ function formValuesToPayload(v: CronFormValues): CronPayload {
       kind: "script",
       command: v.command.trim(),
       cwd: v.cwd.trim() || null,
-    };
+    }
   }
   return {
     kind: "prompt",
@@ -159,28 +154,28 @@ function formValuesToPayload(v: CronFormValues): CronPayload {
       .filter(Boolean),
     preflight: v.preflight.trim() || null,
     model_override: v.modelOverride.trim() || null,
-  };
+  }
 }
 
 function formatIso(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "—"
   try {
     return new Date(iso).toLocaleString(undefined, {
       month: "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-    });
+    })
   } catch {
-    return iso;
+    return iso
   }
 }
 
 function statusVariant(status: string | null): "default" | "secondary" | "destructive" | "outline" {
-  if (status === "failed") return "destructive";
-  if (status === "running") return "default";
-  if (status === "skipped") return "outline";
-  return "secondary";
+  if (status === "failed") return "destructive"
+  if (status === "running") return "default"
+  if (status === "skipped") return "outline"
+  return "secondary"
 }
 
 function CronFormDialog({
@@ -191,12 +186,12 @@ function CronFormDialog({
   notifiers,
   onSaved,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  formSession: number;
-  editing: CronRecord | null;
-  notifiers: string[];
-  onSaved: (msg: string) => void;
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  formSession: number
+  editing: CronRecord | null
+  notifiers: string[]
+  onSaved: (msg: string) => void
 }) {
   return (
     <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
@@ -218,7 +213,7 @@ function CronFormDialog({
         />
       </ResponsiveDialogContent>
     </ResponsiveDialog>
-  );
+  )
 }
 
 function CronFormBody({
@@ -227,23 +222,23 @@ function CronFormBody({
   onClose,
   onSaved,
 }: {
-  editing: CronRecord | null;
-  notifiers: string[];
-  onClose: () => void;
-  onSaved: (msg: string) => void;
+  editing: CronRecord | null
+  notifiers: string[]
+  onClose: () => void
+  onSaved: (msg: string) => void
 }) {
-  const queryClient = useQueryClient();
-  const [formError, setFormError] = useState<string | null>(null);
+  const queryClient = useQueryClient()
+  const [formError, setFormError] = useState<string | null>(null)
 
   const notifierItems: Record<string, string> = {
     __default__: "Profile default",
     ...Object.fromEntries(notifiers.map((n) => [n, n])),
-  };
+  }
 
   const saveMutation = useMutation({
     mutationFn: async (v: CronFormValues) => {
-      const payload = formValuesToPayload(v);
-      const notifierName = v.notifierName === "__default__" ? "" : v.notifierName;
+      const payload = formValuesToPayload(v)
+      const notifierName = v.notifierName === "__default__" ? "" : v.notifierName
       if (editing) {
         return api.updateCron(editing.id, {
           name: v.name.trim(),
@@ -253,7 +248,7 @@ function CronFormBody({
           payload,
           notify_policy: v.notifyPolicy,
           notifier_name: notifierName,
-        });
+        })
       }
       return api.createCron({
         name: v.name.trim(),
@@ -263,323 +258,323 @@ function CronFormBody({
         payload,
         notify_policy: v.notifyPolicy,
         notifier_name: notifierName || null,
-      });
+      })
     },
     onSuccess: (cron) => {
-      setFormError(null);
-      queryClient.invalidateQueries({ queryKey: ["crons"] });
+      setFormError(null)
+      queryClient.invalidateQueries({ queryKey: ["crons"] })
       if (editing) {
-        queryClient.invalidateQueries({ queryKey: ["cron", editing.id] });
+        queryClient.invalidateQueries({ queryKey: ["cron", editing.id] })
       }
-      onClose();
-      onSaved(editing ? `Updated cron '${cron.name}'.` : `Created cron '${cron.name}'.`);
+      onClose()
+      onSaved(editing ? `Updated cron '${cron.name}'.` : `Created cron '${cron.name}'.`)
     },
     onError: (err) => {
-      setFormError(err instanceof ApiClientError ? err.message : "Failed to save cron");
+      setFormError(err instanceof ApiClientError ? err.message : "Failed to save cron")
     },
-  });
+  })
 
   const form = useForm({
     defaultValues: cronToFormValues(editing),
     onSubmit: async ({ value }) => {
-      setFormError(null);
-      await saveMutation.mutateAsync(value);
+      setFormError(null)
+      await saveMutation.mutateAsync(value)
     },
-  });
+  })
 
   return (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            void form.handleSubmit();
-          }}
-          className="flex min-h-0 flex-1 flex-col md:gap-4"
-        >
-          <ResponsiveDialogBody className="space-y-4">
-            {formError && (
-              <Alert variant="destructive">
-                <WarningCircleIcon className="size-4" />
-                <AlertDescription>{formError}</AlertDescription>
-              </Alert>
-            )}
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
+      }}
+      className="flex min-h-0 flex-1 flex-col md:gap-4"
+    >
+      <ResponsiveDialogBody className="space-y-4">
+        {formError && (
+          <Alert variant="destructive">
+            <WarningCircleIcon className="size-4" />
+            <AlertDescription>{formError}</AlertDescription>
+          </Alert>
+        )}
 
-            <FieldGroup>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.Field name="name">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="cron-name">Name</FieldLabel>
-                    <Input
-                      id="cron-name"
-                      required
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder="Morning digest"
-                    />
-                  </Field>
-                )}
-              </form.Field>
-
-              <form.Field name="kind">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="cron-kind">Type</FieldLabel>
-                    <Select
-                      value={field.state.value}
-                      items={KIND_ITEMS}
-                      onValueChange={(val) => val && field.handleChange(val as CronKind)}
-                    >
-                      <SelectTrigger id="cron-kind" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="prompt">Prompt (Agent run)</SelectItem>
-                        <SelectItem value="script">Script (Shell · 0 tokens)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
-              </form.Field>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.Field name="schedule">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="cron-schedule">Cron schedule</FieldLabel>
-                    <Input
-                      id="cron-schedule"
-                      required
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder="0 8 * * *"
-                      className="font-mono"
-                    />
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {SCHEDULE_PRESETS.map((preset) => (
-                        <button
-                          key={preset.value}
-                          type="button"
-                          onClick={() => field.handleChange(preset.value)}
-                          className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </Field>
-                )}
-              </form.Field>
-
-              <form.Field name="timezone">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="cron-tz">Timezone (IANA)</FieldLabel>
-                    <Input
-                      id="cron-tz"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder="Europe/Paris"
-                      className="font-mono"
-                    />
-                  </Field>
-                )}
-              </form.Field>
-            </div>
-
-            <form.Subscribe selector={(s) => s.values.kind}>
-              {(kind) =>
-                kind === "prompt" ? (
-                  <>
-                    <form.Field name="prompt">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="cron-prompt">Prompt</FieldLabel>
-                          <Textarea
-                            id="cron-prompt"
-                            required
-                            rows={4}
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="Check RSS feeds / pending PRs and summarize what needs attention..."
-                            className="text-base md:text-sm"
-                          />
-                        </Field>
-                      )}
-                    </form.Field>
-
-                    <form.Field name="preflight">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="cron-preflight">
-                            Preflight command (optional)
-                          </FieldLabel>
-                          <Input
-                            id="cron-preflight"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="test -s /tmp/alerts.log && cat /tmp/alerts.log"
-                            className="font-mono"
-                          />
-                          <FieldDescription>
-                            Runs before calling the LLM. A non-zero exit skips the run (0 tokens);
-                            stdout is injected into the prompt.
-                          </FieldDescription>
-                        </Field>
-                      )}
-                    </form.Field>
-
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <form.Field name="skills">
-                        {(field) => (
-                          <Field>
-                            <FieldLabel htmlFor="cron-skills">
-                              Pre-loaded skills (comma-separated)
-                            </FieldLabel>
-                            <Input
-                              id="cron-skills"
-                              value={field.state.value}
-                              onChange={(e) => field.handleChange(e.target.value)}
-                              placeholder="morning-brief, monitoring"
-                              className="font-mono"
-                            />
-                          </Field>
-                        )}
-                      </form.Field>
-                      <form.Field name="modelOverride">
-                        {(field) => (
-                          <Field>
-                            <FieldLabel htmlFor="cron-model">Model override (optional)</FieldLabel>
-                            <Input
-                              id="cron-model"
-                              value={field.state.value}
-                              onChange={(e) => field.handleChange(e.target.value)}
-                              placeholder="Uses profile default"
-                              className="font-mono"
-                            />
-                          </Field>
-                        )}
-                      </form.Field>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <form.Field name="command">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="cron-cmd">Shell command (0 LLM tokens)</FieldLabel>
-                          <Textarea
-                            id="cron-cmd"
-                            required
-                            rows={4}
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="uv run python scripts/check_disk.py"
-                            className="font-mono text-base md:text-xs"
-                          />
-                        </Field>
-                      )}
-                    </form.Field>
-                    <form.Field name="cwd">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="cron-cwd">Working directory (optional)</FieldLabel>
-                          <Input
-                            id="cron-cwd"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="Defaults to profile workspace/"
-                            className="font-mono"
-                          />
-                        </Field>
-                      )}
-                    </form.Field>
-                  </>
-                )
-              }
-            </form.Subscribe>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.Field name="notifyPolicy">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="cron-notify">Notification policy</FieldLabel>
-                    <Select
-                      value={field.state.value}
-                      items={NOTIFY_ITEMS}
-                      onValueChange={(val) => val && field.handleChange(val as CronNotifyPolicy)}
-                    >
-                      <SelectTrigger id="cron-notify" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="never">Never</SelectItem>
-                        <SelectItem value="on_error">On error only</SelectItem>
-                        <SelectItem value="on_output">On non-empty output or error</SelectItem>
-                        <SelectItem value="always">Always</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
-              </form.Field>
-
-              <form.Field name="notifierName">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="cron-notifier">Notifier</FieldLabel>
-                    <Select
-                      value={field.state.value}
-                      items={notifierItems}
-                      onValueChange={(val) => val && field.handleChange(val)}
-                    >
-                      <SelectTrigger id="cron-notifier" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__default__">Profile default</SelectItem>
-                        {notifiers.map((n) => (
-                          <SelectItem key={n} value={n}>
-                            {n}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
-              </form.Field>
-            </div>
-
-            <form.Field name="enabled">
+        <FieldGroup>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <form.Field name="name">
               {(field) => (
-                <Field orientation="horizontal" className="justify-between">
-                  <FieldContent>
-                    <FieldLabel htmlFor="cron-enabled">Enabled</FieldLabel>
-                    <FieldDescription>
-                      Paused crons stay saved and can still be triggered manually.
-                    </FieldDescription>
-                  </FieldContent>
-                  <Switch
-                    id="cron-enabled"
-                    checked={field.state.value}
-                    onCheckedChange={(checked) => field.handleChange(checked)}
+                <Field>
+                  <FieldLabel htmlFor="cron-name">Name</FieldLabel>
+                  <Input
+                    id="cron-name"
+                    required
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder="Morning digest"
                   />
                 </Field>
               )}
             </form.Field>
-          </FieldGroup>
-          </ResponsiveDialogBody>
 
-          <ResponsiveDialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={saveMutation.isPending}>
-              {saveMutation.isPending ? "Saving..." : editing ? "Save changes" : "Create cron"}
-            </Button>
-          </ResponsiveDialogFooter>
-        </form>
-  );
+            <form.Field name="kind">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="cron-kind">Type</FieldLabel>
+                  <Select
+                    value={field.state.value}
+                    items={KIND_ITEMS}
+                    onValueChange={(val) => val && field.handleChange(val as CronKind)}
+                  >
+                    <SelectTrigger id="cron-kind" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="prompt">Prompt (Agent run)</SelectItem>
+                      <SelectItem value="script">Script (Shell · 0 tokens)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </form.Field>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <form.Field name="schedule">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="cron-schedule">Cron schedule</FieldLabel>
+                  <Input
+                    id="cron-schedule"
+                    required
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder="0 8 * * *"
+                    className="font-mono"
+                  />
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {SCHEDULE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => field.handleChange(preset.value)}
+                        className="rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+              )}
+            </form.Field>
+
+            <form.Field name="timezone">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="cron-tz">Timezone (IANA)</FieldLabel>
+                  <Input
+                    id="cron-tz"
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder="Europe/Paris"
+                    className="font-mono"
+                  />
+                </Field>
+              )}
+            </form.Field>
+          </div>
+
+          <form.Subscribe selector={(s) => s.values.kind}>
+            {(kind) =>
+              kind === "prompt" ? (
+                <>
+                  <form.Field name="prompt">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel htmlFor="cron-prompt">Prompt</FieldLabel>
+                        <Textarea
+                          id="cron-prompt"
+                          required
+                          rows={4}
+                          value={field.state.value}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          placeholder="Check RSS feeds / pending PRs and summarize what needs attention..."
+                          className="text-base md:text-sm"
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
+
+                  <form.Field name="preflight">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel htmlFor="cron-preflight">
+                          Preflight command (optional)
+                        </FieldLabel>
+                        <Input
+                          id="cron-preflight"
+                          value={field.state.value}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          placeholder="test -s /tmp/alerts.log && cat /tmp/alerts.log"
+                          className="font-mono"
+                        />
+                        <FieldDescription>
+                          Runs before calling the LLM. A non-zero exit skips the run (0 tokens);
+                          stdout is injected into the prompt.
+                        </FieldDescription>
+                      </Field>
+                    )}
+                  </form.Field>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <form.Field name="skills">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor="cron-skills">
+                            Pre-loaded skills (comma-separated)
+                          </FieldLabel>
+                          <Input
+                            id="cron-skills"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder="morning-brief, monitoring"
+                            className="font-mono"
+                          />
+                        </Field>
+                      )}
+                    </form.Field>
+                    <form.Field name="modelOverride">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor="cron-model">Model override (optional)</FieldLabel>
+                          <Input
+                            id="cron-model"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder="Uses profile default"
+                            className="font-mono"
+                          />
+                        </Field>
+                      )}
+                    </form.Field>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <form.Field name="command">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel htmlFor="cron-cmd">Shell command (0 LLM tokens)</FieldLabel>
+                        <Textarea
+                          id="cron-cmd"
+                          required
+                          rows={4}
+                          value={field.state.value}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          placeholder="uv run python scripts/check_disk.py"
+                          className="font-mono text-base md:text-xs"
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
+                  <form.Field name="cwd">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel htmlFor="cron-cwd">Working directory (optional)</FieldLabel>
+                        <Input
+                          id="cron-cwd"
+                          value={field.state.value}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          placeholder="Defaults to profile workspace/"
+                          className="font-mono"
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
+                </>
+              )
+            }
+          </form.Subscribe>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <form.Field name="notifyPolicy">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="cron-notify">Notification policy</FieldLabel>
+                  <Select
+                    value={field.state.value}
+                    items={NOTIFY_ITEMS}
+                    onValueChange={(val) => val && field.handleChange(val as CronNotifyPolicy)}
+                  >
+                    <SelectTrigger id="cron-notify" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="never">Never</SelectItem>
+                      <SelectItem value="on_error">On error only</SelectItem>
+                      <SelectItem value="on_output">On non-empty output or error</SelectItem>
+                      <SelectItem value="always">Always</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </form.Field>
+
+            <form.Field name="notifierName">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="cron-notifier">Notifier</FieldLabel>
+                  <Select
+                    value={field.state.value}
+                    items={notifierItems}
+                    onValueChange={(val) => val && field.handleChange(val)}
+                  >
+                    <SelectTrigger id="cron-notifier" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__default__">Profile default</SelectItem>
+                      {notifiers.map((n) => (
+                        <SelectItem key={n} value={n}>
+                          {n}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+            </form.Field>
+          </div>
+
+          <form.Field name="enabled">
+            {(field) => (
+              <Field orientation="horizontal" className="justify-between">
+                <FieldContent>
+                  <FieldLabel htmlFor="cron-enabled">Enabled</FieldLabel>
+                  <FieldDescription>
+                    Paused crons stay saved and can still be triggered manually.
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="cron-enabled"
+                  checked={field.state.value}
+                  onCheckedChange={(checked) => field.handleChange(checked)}
+                />
+              </Field>
+            )}
+          </form.Field>
+        </FieldGroup>
+      </ResponsiveDialogBody>
+
+      <ResponsiveDialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={saveMutation.isPending}>
+          {saveMutation.isPending ? "Saving..." : editing ? "Save changes" : "Create cron"}
+        </Button>
+      </ResponsiveDialogFooter>
+    </form>
+  )
 }
 
 function CronCard({
@@ -588,57 +583,57 @@ function CronCard({
   onFlash,
   onError,
 }: {
-  cron: CronRecord;
-  onEdit: () => void;
-  onFlash: (msg: string) => void;
-  onError: (msg: string) => void;
+  cron: CronRecord
+  onEdit: () => void
+  onFlash: (msg: string) => void
+  onError: (msg: string) => void
 }) {
-  const queryClient = useQueryClient();
-  const [logsOpen, setLogsOpen] = useState(false);
+  const queryClient = useQueryClient()
+  const [logsOpen, setLogsOpen] = useState(false)
 
   const detailQuery = useQuery({
     queryKey: ["cron", cron.id],
     queryFn: () => api.getCron(cron.id),
     enabled: logsOpen,
     refetchInterval: logsOpen ? 3000 : false,
-  });
+  })
 
   const toggleMutation = useMutation({
     mutationFn: (enabled: boolean) => api.updateCron(cron.id, { enabled }),
     onSuccess: (updated) => {
-      queryClient.invalidateQueries({ queryKey: ["crons"] });
-      onFlash(updated.enabled ? `Resumed '${updated.name}'.` : `Paused '${updated.name}'.`);
+      queryClient.invalidateQueries({ queryKey: ["crons"] })
+      onFlash(updated.enabled ? `Resumed '${updated.name}'.` : `Paused '${updated.name}'.`)
     },
     onError: (err) => {
-      onError(err instanceof ApiClientError ? err.message : "Failed to update cron");
+      onError(err instanceof ApiClientError ? err.message : "Failed to update cron")
     },
-  });
+  })
 
   const runMutation = useMutation({
     mutationFn: () => api.runCronNow(cron.id),
     onSuccess: () => {
-      setLogsOpen(true);
-      queryClient.invalidateQueries({ queryKey: ["crons"] });
-      queryClient.invalidateQueries({ queryKey: ["cron", cron.id] });
-      onFlash(`Triggered '${cron.name}' now.`);
+      setLogsOpen(true)
+      queryClient.invalidateQueries({ queryKey: ["crons"] })
+      queryClient.invalidateQueries({ queryKey: ["cron", cron.id] })
+      onFlash(`Triggered '${cron.name}' now.`)
     },
     onError: (err) => {
-      onError(err instanceof ApiClientError ? err.message : "Failed to trigger cron");
+      onError(err instanceof ApiClientError ? err.message : "Failed to trigger cron")
     },
-  });
+  })
 
   const deleteMutation = useMutation({
     mutationFn: () => api.deleteCron(cron.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["crons"] });
-      onFlash(`Deleted '${cron.name}'.`);
+      queryClient.invalidateQueries({ queryKey: ["crons"] })
+      onFlash(`Deleted '${cron.name}'.`)
     },
     onError: (err) => {
-      onError(err instanceof ApiClientError ? err.message : "Failed to delete cron");
+      onError(err instanceof ApiClientError ? err.message : "Failed to delete cron")
     },
-  });
+  })
 
-  const runs = detailQuery.data?.runs ?? [];
+  const runs = detailQuery.data?.runs ?? []
 
   return (
     <Card>
@@ -802,36 +797,36 @@ function CronCard({
         </Collapsible>
       </CardContent>
     </Card>
-  );
+  )
 }
 
 export function CronsPage() {
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [formSession, setFormSession] = useState(0);
-  const [editing, setEditing] = useState<CronRecord | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [formSession, setFormSession] = useState(0)
+  const [editing, setEditing] = useState<CronRecord | null>(null)
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const cronsQuery = useQuery({
     queryKey: ["crons"],
     queryFn: api.listCrons,
     refetchInterval: 10_000,
-  });
+  })
 
   const configQuery = useQuery({
     queryKey: ["config"],
     queryFn: api.getConfig,
     staleTime: 60_000,
-  });
+  })
 
   const flashSuccess = (msg: string) => {
-    setErrorMsg(null);
-    setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(null), 3500);
-  };
+    setErrorMsg(null)
+    setStatusMsg(msg)
+    setTimeout(() => setStatusMsg(null), 3500)
+  }
 
-  const crons = cronsQuery.data ?? [];
-  const notifiers = configQuery.data?.notifiers ?? [];
+  const crons = cronsQuery.data ?? []
+  const notifiers = configQuery.data?.notifiers ?? []
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
@@ -846,9 +841,9 @@ export function CronsPage() {
           <Button
             size="sm"
             onClick={() => {
-              setEditing(null);
-              setFormSession((n) => n + 1);
-              setDialogOpen(true);
+              setEditing(null)
+              setFormSession((n) => n + 1)
+              setDialogOpen(true)
             }}
           >
             <PlusIcon className="size-4" />
@@ -897,14 +892,14 @@ export function CronsPage() {
                 key={cron.id}
                 cron={cron}
                 onEdit={() => {
-                  setEditing(cron);
-                  setFormSession((n) => n + 1);
-                  setDialogOpen(true);
+                  setEditing(cron)
+                  setFormSession((n) => n + 1)
+                  setDialogOpen(true)
                 }}
                 onFlash={flashSuccess}
                 onError={(msg) => {
-                  setStatusMsg(null);
-                  setErrorMsg(msg);
+                  setStatusMsg(null)
+                  setErrorMsg(msg)
                 }}
               />
             ))}
@@ -921,5 +916,5 @@ export function CronsPage() {
         />
       </div>
     </div>
-  );
+  )
 }

@@ -1,23 +1,24 @@
-import { useEffect, useRef, useState } from "react";
-import { getActiveProfileSlug, type SessionEvent } from "@/lib/api";
+import { useEffect, useRef, useState } from "react"
+
+import { getActiveProfileSlug, type SessionEvent } from "@/lib/api"
 
 export interface LiveToolCall {
-  id: string;
-  name: string;
-  arguments: unknown;
-  output: string;
-  status: "running" | "done" | "error";
+  id: string
+  name: string
+  arguments: unknown
+  output: string
+  status: "running" | "done" | "error"
 }
 
 export interface LiveStreamState {
-  connected: boolean;
-  isRunning: boolean;
-  activeRunId: string | null;
-  activeModel: string | null;
-  thinking: string;
-  text: string;
-  toolCalls: LiveToolCall[];
-  error: string | null;
+  connected: boolean
+  isRunning: boolean
+  activeRunId: string | null
+  activeModel: string | null
+  thinking: string
+  text: string
+  toolCalls: LiveToolCall[]
+  error: string | null
 }
 
 const INITIAL_STATE: LiveStreamState = {
@@ -29,17 +30,17 @@ const INITIAL_STATE: LiveStreamState = {
   text: "",
   toolCalls: [],
   error: null,
-};
+}
 
 interface UseSessionStreamOptions {
-  sessionId: string;
-  enabled: boolean;
-  initialAfterSeq: number;
-  initialActiveRunId: string | null;
-  onMessageCommitted?: () => void;
-  onSessionUpdated?: (ev: Extract<SessionEvent, { type: "session_updated" }>) => void;
-  onSessionDeleted?: (ev: Extract<SessionEvent, { type: "session_deleted" }>) => void;
-  onRunSettled: () => void;
+  sessionId: string
+  enabled: boolean
+  initialAfterSeq: number
+  initialActiveRunId: string | null
+  onMessageCommitted?: () => void
+  onSessionUpdated?: (ev: Extract<SessionEvent, { type: "session_updated" }>) => void
+  onSessionDeleted?: (ev: Extract<SessionEvent, { type: "session_deleted" }>) => void
+  onRunSettled: () => void
 }
 
 export function useSessionStream({
@@ -56,36 +57,36 @@ export function useSessionStream({
     ...INITIAL_STATE,
     isRunning: Boolean(initialActiveRunId),
     activeRunId: initialActiveRunId,
-  }));
+  }))
 
-  const onSettledRef = useRef(onRunSettled);
-  onSettledRef.current = onRunSettled;
-  const onMessageCommittedRef = useRef(onMessageCommitted);
-  onMessageCommittedRef.current = onMessageCommitted;
-  const onSessionUpdatedRef = useRef(onSessionUpdated);
-  onSessionUpdatedRef.current = onSessionUpdated;
-  const onSessionDeletedRef = useRef(onSessionDeleted);
-  onSessionDeletedRef.current = onSessionDeleted;
+  const onSettledRef = useRef(onRunSettled)
+  onSettledRef.current = onRunSettled
+  const onMessageCommittedRef = useRef(onMessageCommitted)
+  onMessageCommittedRef.current = onMessageCommitted
+  const onSessionUpdatedRef = useRef(onSessionUpdated)
+  onSessionUpdatedRef.current = onSessionUpdated
+  const onSessionDeletedRef = useRef(onSessionDeleted)
+  onSessionDeletedRef.current = onSessionDeleted
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) return
 
-    let cancelled = false;
-    let cursorSeq = initialAfterSeq;
-    let trackedRunId: string | null = initialActiveRunId;
-    let retryMs = 500;
-    let abortController: AbortController | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false
+    let cursorSeq = initialAfterSeq
+    let trackedRunId: string | null = initialActiveRunId
+    let retryMs = 500
+    let abortController: AbortController | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
     setState({
       ...INITIAL_STATE,
       isRunning: Boolean(initialActiveRunId),
       activeRunId: initialActiveRunId,
-    });
+    })
 
     const handleEvent = (ev: SessionEvent) => {
-      if (ev.seq <= cursorSeq) return;
-      cursorSeq = ev.seq;
+      if (ev.seq <= cursorSeq) return
+      cursorSeq = ev.seq
 
       if (
         trackedRunId &&
@@ -94,12 +95,12 @@ export function useSessionStream({
         ev.type !== "session_updated" &&
         ev.type !== "session_deleted"
       ) {
-        return;
+        return
       }
 
       switch (ev.type) {
         case "run_started":
-          trackedRunId = ev.run_id;
+          trackedRunId = ev.run_id
           setState({
             connected: true,
             isRunning: true,
@@ -109,24 +110,24 @@ export function useSessionStream({
             text: "",
             toolCalls: [],
             error: null,
-          });
-          break;
+          })
+          break
         case "thinking_delta":
           setState((prev) => ({
             ...prev,
             isRunning: true,
             activeRunId: ev.run_id,
             thinking: prev.thinking + ev.delta,
-          }));
-          break;
+          }))
+          break
         case "text_delta":
           setState((prev) => ({
             ...prev,
             isRunning: true,
             activeRunId: ev.run_id,
             text: prev.text + ev.delta,
-          }));
-          break;
+          }))
+          break
         case "tool_started":
           setState((prev) => ({
             ...prev,
@@ -142,16 +143,16 @@ export function useSessionStream({
                 status: "running",
               },
             ],
-          }));
-          break;
+          }))
+          break
         case "tool_output":
           setState((prev) => ({
             ...prev,
             toolCalls: prev.toolCalls.map((t) =>
               t.id === ev.tool_call_id ? { ...t, output: t.output + ev.chunk } : t,
             ),
-          }));
-          break;
+          }))
+          break
         case "tool_finished":
           setState((prev) => ({
             ...prev,
@@ -164,8 +165,8 @@ export function useSessionStream({
                   }
                 : t,
             ),
-          }));
-          break;
+          }))
+          break
         case "message_committed":
           // Reset current turn buffers once the turn message is committed to SQLite
           setState((prev) => ({
@@ -173,21 +174,21 @@ export function useSessionStream({
             thinking: "",
             text: "",
             toolCalls: ev.role === "tool" ? [] : prev.toolCalls,
-          }));
-          onMessageCommittedRef.current?.();
-          break;
+          }))
+          onMessageCommittedRef.current?.()
+          break
         case "context_compacted":
-          onMessageCommittedRef.current?.();
-          break;
+          onMessageCommittedRef.current?.()
+          break
         case "session_updated":
-          onSessionUpdatedRef.current?.(ev);
-          break;
+          onSessionUpdatedRef.current?.(ev)
+          break
         case "session_deleted":
-          onSessionDeletedRef.current?.(ev);
-          break;
+          onSessionDeletedRef.current?.(ev)
+          break
         case "run_completed":
         case "run_cancelled":
-          trackedRunId = null;
+          trackedRunId = null
           setState((prev) => ({
             ...prev,
             isRunning: false,
@@ -196,11 +197,11 @@ export function useSessionStream({
             text: "",
             toolCalls: [],
             error: null,
-          }));
-          onSettledRef.current();
-          break;
+          }))
+          onSettledRef.current()
+          break
         case "run_failed":
-          trackedRunId = null;
+          trackedRunId = null
           setState((prev) => ({
             ...prev,
             isRunning: false,
@@ -209,19 +210,19 @@ export function useSessionStream({
             text: "",
             toolCalls: [],
             error: ev.error,
-          }));
-          onSettledRef.current();
-          break;
+          }))
+          onSettledRef.current()
+          break
       }
-    };
+    }
 
     const connect = async () => {
-      if (cancelled) return;
-      abortController?.abort();
-      abortController = new AbortController();
+      if (cancelled) return
+      abortController?.abort()
+      abortController = new AbortController()
 
       try {
-        const activeProfile = getActiveProfileSlug();
+        const activeProfile = getActiveProfileSlug()
         const res = await fetch(
           `/api/v1/sessions/${encodeURIComponent(sessionId)}/stream?after_seq=${cursorSeq}`,
           {
@@ -232,38 +233,39 @@ export function useSessionStream({
             },
             signal: abortController.signal,
           },
-        );
+        )
 
         if (!res.ok || !res.body) {
-          throw new Error(`Stream HTTP ${res.status}`);
+          throw new Error(`Stream HTTP ${res.status}`)
         }
 
-        retryMs = 500;
-        setState((prev) => ({ ...prev, connected: true }));
+        retryMs = 500
+        setState((prev) => ({ ...prev, connected: true }))
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ""
 
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- set by the cleanup closure
         while (!cancelled) {
-          const { done, value } = await reader.read();
-          if (done) break;
+          const { done, value } = await reader.read()
+          if (done) break
 
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\n\n");
-          buffer = frames.pop() ?? "";
+          buffer += decoder.decode(value, { stream: true })
+          const frames = buffer.split("\n\n")
+          buffer = frames.pop() ?? ""
 
           for (const frame of frames) {
-            const dataLines: string[] = [];
+            const dataLines: string[] = []
             for (const line of frame.split("\n")) {
               if (line.startsWith("data:")) {
-                dataLines.push(line.slice(5).trimStart());
+                dataLines.push(line.slice(5).trimStart())
               }
             }
-            if (dataLines.length === 0) continue;
+            if (dataLines.length === 0) continue
             try {
-              const parsed = JSON.parse(dataLines.join("\n")) as SessionEvent;
-              handleEvent(parsed);
+              const parsed = JSON.parse(dataLines.join("\n")) as SessionEvent
+              handleEvent(parsed)
             } catch {
               // Ignore heartbeat/comment frames
             }
@@ -273,37 +275,38 @@ export function useSessionStream({
         // Reconnect below unless unmounted
       }
 
-      if (cancelled) return;
-      setState((prev) => ({ ...prev, connected: false }));
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- set by the cleanup closure
+      if (cancelled) return
+      setState((prev) => ({ ...prev, connected: false }))
       reconnectTimer = setTimeout(() => {
-        retryMs = Math.min(retryMs * 2, 5000);
-        void connect();
-      }, retryMs);
-    };
+        retryMs = Math.min(retryMs * 2, 5000)
+        void connect()
+      }, retryMs)
+    }
 
     const triggerImmediateReconnect = () => {
-      if (cancelled || document.visibilityState === "hidden") return;
+      if (cancelled || document.visibilityState === "hidden") return
       if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-        retryMs = 500;
-        void connect();
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+        retryMs = 500
+        void connect()
       }
-    };
+    }
 
-    window.addEventListener("online", triggerImmediateReconnect);
-    document.addEventListener("visibilitychange", triggerImmediateReconnect);
+    window.addEventListener("online", triggerImmediateReconnect)
+    document.addEventListener("visibilitychange", triggerImmediateReconnect)
 
-    void connect();
+    void connect()
 
     return () => {
-      cancelled = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      abortController?.abort();
-      window.removeEventListener("online", triggerImmediateReconnect);
-      document.removeEventListener("visibilitychange", triggerImmediateReconnect);
-    };
-  }, [sessionId, enabled, initialAfterSeq, initialActiveRunId]);
+      cancelled = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      abortController?.abort()
+      window.removeEventListener("online", triggerImmediateReconnect)
+      document.removeEventListener("visibilitychange", triggerImmediateReconnect)
+    }
+  }, [sessionId, enabled, initialAfterSeq, initialActiveRunId])
 
-  return state;
+  return state
 }

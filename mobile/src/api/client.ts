@@ -1,0 +1,302 @@
+import { settingsStorage, tokenStorage } from '../storage'
+import type {
+  AuthMeResponse,
+  AuthStatusResponse,
+  AuthSuccessResponse,
+  AuthTokenRecord,
+  CompactSessionResponse,
+  ConfigFullResponse,
+  CreatedTokenResponse,
+  CronDetailResponse,
+  CronNotifyPolicy,
+  CronPayload,
+  CronRecord,
+  HealthResponse,
+  McpServerStatus,
+  MemoryResponse,
+  MemoryTarget,
+  ProfileRecord,
+  ProviderModelsResponse,
+  SendMessageResponse,
+  SessionDetailResponse,
+  SessionListItem,
+  SessionRecord,
+  SessionSearchResult,
+  SkillDetail,
+  SkillInfo,
+  TestNotifyResponse,
+} from './types'
+
+export class ApiClientError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export function normalizeServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (trimmed.length === 0) {
+    return 'http://localhost:8787'
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed
+  }
+  return `http://${trimmed}`
+}
+
+export function formatNetworkError(error: unknown): string {
+  if (error instanceof ApiClientError) {
+    return error.message
+  }
+  const raw = error instanceof Error ? error.message : String(error)
+  const localized = raw.match(/NSLocalizedDescription=([^,}]+)/)
+  if (localized?.[1]) {
+    return localized[1].trim()
+  }
+  const firstLine = raw.split('\n')[0] ?? raw
+  return firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  body?: unknown
+  signal?: AbortSignal
+  baseUrl?: string
+  token?: string | null
+  profileSlug?: string | null
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const baseUrl = normalizeServerUrl(options.baseUrl ?? settingsStorage.getServerUrl())
+  const token = options.token !== undefined ? options.token : tokenStorage.getToken()
+  const profileSlug =
+    options.profileSlug !== undefined ? options.profileSlug : settingsStorage.getProfileSlug()
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  }
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+  if (profileSlug) {
+    headers['X-Zhermex-Profile'] = profileSlug
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1${path}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  })
+
+  if (response.status === 204) {
+    return undefined as T
+  }
+
+  const text = await response.text()
+  let parsed: unknown = null
+  if (text.length > 0) {
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parsed = null
+    }
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      'error' in parsed &&
+      typeof parsed.error === 'string'
+        ? parsed.error
+        : `Request failed (HTTP ${response.status})`
+    throw new ApiClientError(response.status, errorMessage)
+  }
+
+  return parsed as T
+}
+
+export async function checkHealth(serverUrl: string, signal?: AbortSignal): Promise<HealthResponse> {
+  return request<HealthResponse>('/health', {
+    baseUrl: serverUrl,
+    token: null,
+    profileSlug: null,
+    signal,
+  })
+}
+
+export const zhermexApi = {
+  health: (serverUrl?: string, signal?: AbortSignal) =>
+    request<HealthResponse>('/health', { baseUrl: serverUrl, token: null, profileSlug: null, signal }),
+
+  authStatus: (serverUrl?: string, token?: string | null) =>
+    request<AuthStatusResponse>('/auth/status', { baseUrl: serverUrl, token }),
+
+  me: (serverUrl?: string, token?: string | null) =>
+    request<AuthMeResponse>('/auth/me', { baseUrl: serverUrl, token }),
+
+  login: (
+    body: { username: string; password: string; label?: string },
+    serverUrl?: string,
+  ) =>
+    request<AuthSuccessResponse>('/auth/login', {
+      method: 'POST',
+      body,
+      baseUrl: serverUrl,
+      token: null,
+      profileSlug: null,
+    }),
+
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+
+  listProfiles: (serverUrl?: string, token?: string | null) =>
+    request<ProfileRecord[]>('/profiles', { baseUrl: serverUrl, token }),
+
+  createProfile: (body: { slug: string; display_name: string }) =>
+    request<ProfileRecord>('/profiles', { method: 'POST', body }),
+
+  listTokens: () => request<AuthTokenRecord[]>('/auth/tokens'),
+
+  createToken: (body: { label: string; ttl_days?: number }) =>
+    request<CreatedTokenResponse>('/auth/tokens', { method: 'POST', body }),
+
+  revokeToken: (id: string) =>
+    request<void>(`/auth/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listSessions: (limit = 50, includeCrons = true) =>
+    request<SessionListItem[]>(`/sessions?limit=${limit}&include_crons=${includeCrons}`),
+
+  searchSessions: (q: string, limit = 20) =>
+    request<SessionSearchResult[]>(
+      `/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+
+  createSession: (title?: string, modelOverride?: string) =>
+    request<SessionRecord>('/sessions', {
+      method: 'POST',
+      body: { title, model_override: modelOverride },
+    }),
+
+  getSession: (id: string) => request<SessionDetailResponse>(`/sessions/${encodeURIComponent(id)}`),
+
+  updateSession: (
+    id: string,
+    body: { title?: string; archived?: boolean; model_override?: string | null },
+  ) =>
+    request<SessionRecord>(`/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    }),
+
+  deleteSession: (id: string) =>
+    request<void>(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  compactSession: (id: string) =>
+    request<CompactSessionResponse>(`/sessions/${encodeURIComponent(id)}/compact`, {
+      method: 'POST',
+    }),
+
+  sendMessage: (sessionId: string, content: string) =>
+    request<SendMessageResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: 'POST',
+      body: { content },
+    }),
+
+  cancelRun: (runId: string) =>
+    request<{ cancelled: boolean }>(`/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+    }),
+
+  getConfig: () => request<ConfigFullResponse>('/config'),
+
+  putConfigYaml: (scope: 'profile' | 'global', yaml: string) =>
+    request<ConfigFullResponse>('/config', {
+      method: 'PUT',
+      body: { scope, yaml },
+    }),
+
+  listProviderModels: (provider: string) =>
+    request<ProviderModelsResponse>(`/providers/${encodeURIComponent(provider)}/models`),
+
+  testNotify: (body?: { notifier?: string; title?: string; body?: string }) =>
+    request<TestNotifyResponse>('/notify/test', {
+      method: 'POST',
+      body: body ?? {},
+    }),
+
+  getMemory: (target: MemoryTarget) => request<MemoryResponse>(`/memory/${target}`),
+
+  putMemory: (target: MemoryTarget, content: string) =>
+    request<MemoryResponse>(`/memory/${target}`, {
+      method: 'PUT',
+      body: { content },
+    }),
+
+  listSkills: () => request<SkillInfo[]>('/skills'),
+
+  getSkill: (slug: string) => request<SkillDetail>(`/skills/${encodeURIComponent(slug)}`),
+
+  putSkill: (slug: string, content: string) =>
+    request<SkillDetail>(`/skills/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      body: { content },
+    }),
+
+  deleteSkill: (slug: string) =>
+    request<void>(`/skills/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
+
+  listMcpServers: () => request<McpServerStatus[]>('/mcp'),
+
+  reloadMcpServers: () => request<McpServerStatus[]>('/mcp/reload', { method: 'POST' }),
+
+  listCrons: () => request<CronRecord[]>('/crons'),
+
+  getCron: (id: string) => request<CronDetailResponse>(`/crons/${encodeURIComponent(id)}`),
+
+  createCron: (body: {
+    name: string
+    enabled: boolean
+    schedule: string
+    timezone: string
+    payload: CronPayload
+    notify_policy: CronNotifyPolicy
+    notifier_name?: string | null
+  }) =>
+    request<CronRecord>('/crons', {
+      method: 'POST',
+      body,
+    }),
+
+  updateCron: (
+    id: string,
+    body: {
+      name?: string
+      enabled?: boolean
+      schedule?: string
+      timezone?: string
+      payload?: CronPayload
+      notify_policy?: CronNotifyPolicy
+      notifier_name?: string | null
+    },
+  ) =>
+    request<CronRecord>(`/crons/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    }),
+
+  deleteCron: (id: string) =>
+    request<void>(`/crons/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  runCronNow: (id: string) =>
+    request<{ triggered: boolean; cron_id: string }>(`/crons/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    }),
+}

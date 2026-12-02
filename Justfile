@@ -47,13 +47,40 @@ test:
 check:
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cd web && bun run format:check
+    cd web && bun run lint
     cd web && bun run typecheck
 
-# Format Rust codebase
+# Format Rust and frontend code
 fmt:
     cargo fmt --all
+    cd web && bun run format
 
 # Clean build artifacts
 clean:
     cargo clean
     rm -rf web/dist
+
+# Install mobile (NitroUI) dependencies
+mobile-install:
+    cd mobile && (bun install --frozen-lockfile || bun install)
+
+# Prepare mobile native projects & Nitro bindings
+mobile-prepare:
+    cd mobile && bun run nitro-ui prepare
+
+# Start NitroUI mobile dev server (Fast Refresh)
+mobile-start:
+    cd mobile && bun run start
+
+# Typecheck mobile (NitroUI) TypeScript
+mobile-typecheck:
+    cd mobile && bun run typecheck
+
+# Build mobile iOS app for simulator (build-only)
+mobile-ios-build:
+    cd mobile && bun run ios --build-only
+
+# Build mobile iOS app in Release mode (Static Hermes, build-only)
+mobile-ios-release:
+    cd mobile && bun run ios --build-only --release

@@ -1,8 +1,10 @@
-import { ChatCircleTextIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { ChatCircleTextIcon, MagnifyingGlassIcon } from "@phosphor-icons/react"
+import { useQuery } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { useState } from "react"
+
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   ResponsiveDialog,
   ResponsiveDialogBody,
@@ -11,23 +13,22 @@ import {
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
   ResponsiveDialogTrigger,
-} from "@/components/ui/responsive-dialog";
-import { Input } from "@/components/ui/input";
-import { api } from "@/lib/api";
+} from "@/components/ui/responsive-dialog"
+import { api } from "@/lib/api"
 
 export function SessionSearchDialog({ onSelect }: { onSelect?: () => void }) {
-  const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
 
-  const trimmed = query.trim();
+  const trimmed = query.trim()
   const searchQuery = useQuery({
     queryKey: ["session-search", trimmed],
     queryFn: () => api.searchSessions(trimmed, 20),
     enabled: open && trimmed.length >= 2,
-  });
+  })
 
-  const hits = searchQuery.data ?? [];
+  const hits = searchQuery.data ?? []
 
   return (
     <ResponsiveDialog open={open} onOpenChange={setOpen}>
@@ -74,12 +75,12 @@ export function SessionSearchDialog({ onSelect }: { onSelect?: () => void }) {
                   key={`${hit.session_id}-${hit.message_id}`}
                   type="button"
                   onClick={() => {
-                    setOpen(false);
-                    onSelect?.();
+                    setOpen(false)
+                    onSelect?.()
                     navigate({
                       to: "/sessions/$sessionId",
                       params: { sessionId: hit.session_id },
-                    });
+                    })
                   }}
                   className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border border-border px-3 py-2 text-left transition-colors hover:bg-muted/60"
                 >
@@ -95,5 +96,5 @@ export function SessionSearchDialog({ onSelect }: { onSelect?: () => void }) {
         </ResponsiveDialogBody>
       </ResponsiveDialogContent>
     </ResponsiveDialog>
-  );
+  )
 }

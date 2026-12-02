@@ -169,6 +169,7 @@ $ZHERMEX_HOME/
 - `ZHERMEX_HOME` : dossier racine des données (défaut `~/.zhermex`).
 - `ZHERMEX_BIND` : override `host:port` (défaut `127.0.0.1:8787`).
 - `ZHERMEX_LOG` : filtre de logs `tracing` (défaut `zhermex=info`).
+- `ZHERMEX_LOG_FORMAT` : format des logs (`compact` par défaut ou `json`, surcharge `server.log_format`).
 - `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : bootstrap optionnel du premier utilisateur admin.
 - **Interpolation `${VAR_NAME}`** : résolue à la lecture dans les champs YAML (API keys, URLs Bark) sans jamais écrire les secrets résolus sur disque lors d'un `config_patch`.
 
@@ -179,6 +180,7 @@ server:
   bind: "0.0.0.0:8787"
   cookie_secure: false          # true derriere reverse proxy HTTPS
   session_ttl_days: 30
+  log_format: "compact"         # "compact" (defaut) ou "json"
 
 providers:
   openrouter:

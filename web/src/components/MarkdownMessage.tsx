@@ -1,5 +1,7 @@
-import type { ComponentProps, ReactNode } from "react";
-import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown";
+import type { ComponentProps, ReactNode } from "react"
+import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown"
+
+import { MermaidBlock } from "@/components/MermaidBlock"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -8,15 +10,14 @@ import {
   CodeBlockHeader,
   CodeBlockLine,
   CodeBlockTitle,
-} from "@/components/ui/code-block";
-import { MermaidBlock } from "@/components/MermaidBlock";
-import { useHighlightedCode } from "@/hooks/use-highlighted-code";
+} from "@/components/ui/code-block"
+import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 
 function extractText(node: ReactNode): string {
-  if (typeof node === "string") return node;
-  if (typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(extractText).join("");
-  return "";
+  if (typeof node === "string") return node
+  if (typeof node === "number") return String(node)
+  if (Array.isArray(node)) return node.map(extractText).join("")
+  return ""
 }
 
 export function HighlightedCodeBlock({
@@ -31,20 +32,20 @@ export function HighlightedCodeBlock({
   className,
   contentClassName,
 }: {
-  code: string;
-  language?: string;
-  title?: string;
-  size?: "default" | "sm";
-  variant?: "default" | "destructive";
-  lineNumbers?: boolean;
-  wrap?: boolean;
-  isIncomplete?: boolean;
-  className?: string;
-  contentClassName?: string;
+  code: string
+  language?: string
+  title?: string
+  size?: "default" | "sm"
+  variant?: "default" | "destructive"
+  lineNumbers?: boolean
+  wrap?: boolean
+  isIncomplete?: boolean
+  className?: string
+  contentClassName?: string
 }) {
-  const normalized = code.endsWith("\n") ? code.slice(0, -1) : code;
-  const lines = useHighlightedCode(normalized, language);
-  const headerTitle = title ?? (language || undefined);
+  const normalized = code.endsWith("\n") ? code.slice(0, -1) : code
+  const lines = useHighlightedCode(normalized, language)
+  const headerTitle = title ?? (language || undefined)
 
   return (
     <CodeBlock size={size} variant={variant} className={className}>
@@ -66,7 +67,7 @@ export function HighlightedCodeBlock({
         ))}
       </CodeBlockContent>
     </CodeBlock>
-  );
+  )
 }
 
 function MarkdownCode({
@@ -75,23 +76,23 @@ function MarkdownCode({
   node: _node,
   ...props
 }: ComponentProps<"code"> & { node?: unknown; "data-block"?: string }) {
-  const isIncomplete = useIsCodeFenceIncomplete();
-  const isBlock = "data-block" in props;
+  const isIncomplete = useIsCodeFenceIncomplete()
+  const isBlock = "data-block" in props
 
   if (!isBlock) {
     return (
       <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]" {...props}>
         {children}
       </code>
-    );
+    )
   }
 
-  const match = /language-([\w+#.-]+)/.exec(className ?? "");
-  const language = match?.[1] ?? "";
-  const raw = extractText(children).replace(/\n$/, "");
+  const match = /language-([\w+#.-]+)/.exec(className ?? "")
+  const language = match?.[1] ?? ""
+  const raw = extractText(children).replace(/\n$/, "")
 
   if (language.toLowerCase() === "mermaid") {
-    return <MermaidBlock code={raw} isIncomplete={isIncomplete} className="my-2" />;
+    return <MermaidBlock code={raw} isIncomplete={isIncomplete} className="my-2" />
   }
 
   return (
@@ -102,19 +103,19 @@ function MarkdownCode({
       size="sm"
       className="my-2"
     />
-  );
+  )
 }
 
 const markdownComponents: Components = {
   code: MarkdownCode,
-};
+}
 
 export function MarkdownMessage({
   content,
   isStreaming = false,
 }: {
-  content: string;
-  isStreaming?: boolean;
+  content: string
+  isStreaming?: boolean
 }) {
   return (
     <Streamdown
@@ -126,5 +127,5 @@ export function MarkdownMessage({
     >
       {content}
     </Streamdown>
-  );
+  )
 }

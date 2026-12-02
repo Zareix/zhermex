@@ -49,6 +49,19 @@ jobs:
       - run: mkdir -p web/dist
       - run: cargo test --workspace
 
+  frontend-lint:
+    name: Frontend lint & format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - working-directory: web
+        run: bun install --frozen-lockfile
+      - working-directory: web
+        run: bun run lint
+      - working-directory: web
+        run: bun run format:check
+
   frontend-typecheck:
     name: Frontend typecheck
     runs-on: ubuntu-latest

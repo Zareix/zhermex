@@ -30,6 +30,7 @@ docker compose up -d
 ### Points clés conteneur
 - **Persistance** : monter un volume persistant sur `/data` (`ZHERMEX_HOME=/data`) contenant `config.yaml`, `global.db`, `backups/` et `profiles/<slug>/`.
 - **Healthcheck intégré** : `GET http://127.0.0.1:8787/api/v1/health`.
+- **Logs structurés JSON** : définir `ZHERMEX_LOG_FORMAT=json` (ou `--log-format json`, ou `server.log_format: json` dans `config.yaml`) pour émettre des logs NDJSON prêts pour Loki/Vector/Datadog.
 - **Sécurité** : le conteneur tourne sous l'utilisateur non-root `zhermex` (UID/GID `1000`) avec `tini` comme init PID 1.
 - **MCP externes (ex: DonSeTch / Bladebro)** :
   - Soit en mode HTTP Streamable (`donsetch mcp --http --port 8765`) dans un service sidecar Compose sur le même réseau Docker (`http://donsetch:8765/mcp`).

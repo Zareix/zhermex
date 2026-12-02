@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react'
+import { settingsStorage, tokenStorage } from '../storage'
+import { normalizeServerUrl } from './client'
+import type { LiveStreamState, SessionEvent } from './types'
+
+const INITIAL_STATE: LiveStreamState = {
+  connected: false,
+  isRunning: false,
+  activeRunId: null,
+  activeModel: null,
+  thinking: '',
+  text: '',
+  toolCalls: [],
+  error: null,
+}
+
+interface UseSessionStreamOptions {
+  sessionId: string | undefined
+  enabled: boolean
+  initialAfterSeq: number
+  initialActiveRunId: string | null
+  onMessageCommitted?: () => void
+  onSessionUpdated?: (ev: Extract<SessionEvent, { type: 'session_updated' }>) => void
+  onSessionDeleted?: (ev: Extract<SessionEvent, { type: 'session_deleted' }>) => void
+  onRunSettled: () => void
+}
+
+export function useSessionStream({
+  sessionId,
+  enabled,
+  initialAfterSeq,
+  initialActiveRunId,
+  onMessageCommitted,
+  onSessionUpdated,
+  onSessionDeleted,
+  onRunSettled,
+}: UseSessionStreamOptions): LiveStreamState {
+  const [state, setState] = useState<LiveStreamState>(() => ({
+    ...INITIAL_STATE,
+    isRunning: Boolean(initialActiveRunId),
+    activeRunId: initialActiveRunId,
+  }))
+
+  const onSettledRef = useRef(onRunSettled)
+  onSettledRef.current = onRunSettled
+  const onMessageCommittedRef = useRef(onMessageCommitted)
+  onMessageCommittedRef.current = onMessageCommitted
+  const onSessionUpdatedRef = useRef(onSessionUpdated)
+  onSessionUpdatedRef.current = onSessionUpdated
+  const onSessionDeletedRef = useRef(onSessionDeleted)
+  onSessionDeletedRef.current = onSessionDeleted
+
+  useEffect(() => {
+    if (!enabled || !sessionId) {
+      setState(INITIAL_STATE)
+      return
+    }
+
+    let cancelled = false
+    const storedSeq = settingsStorage.getSessionLastSeq(sessionId)
+    let cursorSeq = Math.max(initialAfterSeq, storedSeq)
+    let trackedRunId: string | null = initialActiveRunId
+    let retryMs = 500
+    let abortController: AbortController | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+
+    setState({
+      ...INITIAL_STATE,
+      isRunning: Boolean(initialActiveRunId),
+      activeRunId: initialActiveRunId,
+    })
+
+    const handleEvent = (ev: SessionEvent) => {
+      if (ev.seq <= cursorSeq) return
+      cursorSeq = ev.seq
+      settingsStorage.setSessionLastSeq(sessionId, ev.seq)
+
+      if (
+        trackedRunId &&
+        ev.run_id !== trackedRunId &&
+        ev.type !== 'run_started' &&
+        ev.type !== 'session_updated' &&
+        ev.type !== 'session_deleted'
+      ) {
+        return
+      }
+
+      switch (ev.type) {
+        case 'run_started':
+          trackedRunId = ev.run_id
+          setState({
+            connected: true,
+            isRunning: true,
+            activeRunId: ev.run_id,
+            activeModel: ev.model,
+            thinking: '',
+            text: '',
+            toolCalls: [],
+            error: null,
+          })
+          break
+        case 'thinking_delta':
+          setState((prev) => ({
+            ...prev,
+            isRunning: true,
+            activeRunId: ev.run_id,
+            thinking: prev.thinking + ev.delta,
+          }))
+          break
+        case 'text_delta':
+          setState((prev) => ({
+            ...prev,
+            isRunning: true,
+            activeRunId: ev.run_id,
+            text: prev.text + ev.delta,
+          }))
+          break
+        case 'tool_started':
+          setState((prev) => ({
+            ...prev,
+            isRunning: true,
+            activeRunId: ev.run_id,
+            toolCalls: [
+              ...prev.toolCalls.filter((t) => t.id !== ev.tool_call_id),
+              {
+                id: ev.tool_call_id,
+                name: ev.name,
+                arguments: ev.arguments,
+                output: '',
+                status: 'running',
+              },
+            ],
+          }))
+          break
+        case 'tool_output':
+          setState((prev) => ({
+            ...prev,
+            toolCalls: prev.toolCalls.map((t) =>
+              t.id === ev.tool_call_id ? { ...t, output: t.output + ev.chunk } : t,
+            ),
+          }))
+          break
+        case 'tool_finished':
+          setState((prev) => ({
+            ...prev,
+            toolCalls: prev.toolCalls.map((t) =>
+              t.id === ev.tool_call_id
+                ? {
+                    ...t,
+                    output: ev.content,
+                    status: ev.is_error ? 'error' : 'done',
+                  }
+                : t,
+            ),
+          }))
+          break
+        case 'message_committed':
+          setState((prev) => ({
+            ...prev,
+            thinking: '',
+            text: '',
+            toolCalls: ev.role === 'tool' ? [] : prev.toolCalls,
+          }))
+          onMessageCommittedRef.current?.()
+          break
+        case 'context_compacted':
+          onMessageCommittedRef.current?.()
+          break
+        case 'session_updated':
+          onSessionUpdatedRef.current?.(ev)
+          break
+        case 'session_deleted':
+          onSessionDeletedRef.current?.(ev)
+          break
+        case 'run_completed':
+        case 'run_cancelled':
+          trackedRunId = null
+          setState((prev) => ({
+            ...prev,
+            isRunning: false,
+            activeRunId: null,
+            thinking: '',
+            text: '',
+            toolCalls: [],
+            error: null,
+          }))
+          onSettledRef.current()
+          break
+        case 'run_failed':
+          trackedRunId = null
+          setState((prev) => ({
+            ...prev,
+            isRunning: false,
+            activeRunId: null,
+            thinking: '',
+            text: '',
+            toolCalls: [],
+            error: ev.error,
+          }))
+          onSettledRef.current()
+          break
+      }
+    }
+
+    const connect = async () => {
+      if (cancelled) return
+      abortController?.abort()
+      abortController = new AbortController()
+
+      try {
+        const baseUrl = normalizeServerUrl(settingsStorage.getServerUrl())
+        const token = tokenStorage.getToken()
+        const activeProfile = settingsStorage.getProfileSlug()
+        const headers: Record<string, string> = {
+          Accept: 'text/event-stream',
+        }
+        if (token) {
+          headers['Authorization'] = `Bearer ${token}`
+        }
+        if (activeProfile) {
+          headers['X-Zhermex-Profile'] = activeProfile
+        }
+
+        const res = await fetch(
+          `${baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/stream?after_seq=${cursorSeq}`,
+          {
+            method: 'GET',
+            headers,
+            signal: abortController.signal,
+          },
+        )
+
+        if (!res.ok || res.body === null) {
+          throw new Error(`Stream HTTP ${res.status}`)
+        }
+
+        retryMs = 500
+        setState((prev) => ({ ...prev, connected: true }))
+
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+
+        while (!cancelled) {
+          const { done, value } = await reader.read()
+          if (done) break
+
+          buffer += decoder.decode(value, { stream: true })
+          const frames = buffer.split('\n\n')
+          buffer = frames.pop() ?? ''
+
+          for (const frame of frames) {
+            const dataLines: string[] = []
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart())
+              }
+            }
+            if (dataLines.length === 0) continue
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as SessionEvent
+              handleEvent(parsed)
+            } catch {
+              // Ignore heartbeat/comment frames
+            }
+          }
+        }
+      } catch {
+        // Reconnect below unless unmounted
+      }
+
+      if (cancelled) return
+      setState((prev) => ({ ...prev, connected: false }))
+      reconnectTimer = setTimeout(() => {
+        retryMs = Math.min(retryMs * 2, 5000)
+        void connect()
+      }, retryMs)
+    }
+
+    void connect()
+
+    return () => {
+      cancelled = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      abortController?.abort()
+    }
+  }, [sessionId, enabled, initialAfterSeq, initialActiveRunId])
+
+  return state
+}

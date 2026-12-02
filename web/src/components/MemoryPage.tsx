@@ -1,15 +1,16 @@
-import { CheckIcon, FloppyDiskIcon, WarningCircleIcon } from "@phosphor-icons/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
-import { ApiClientError, type MemoryTarget, api } from "@/lib/api";
+import { CheckIcon, FloppyDiskIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useState } from "react"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Progress } from "@/components/ui/progress"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
+import { ApiClientError, type MemoryTarget, api } from "@/lib/api"
 
 const TARGETS: { id: MemoryTarget; label: string; file: string; description: string }[] = [
   {
@@ -30,51 +31,50 @@ const TARGETS: { id: MemoryTarget; label: string; file: string; description: str
     id: "soul",
     label: "Soul",
     file: "SOUL.md",
-    description:
-      "Core persona, tone, and behavioral directives for the active profile.",
+    description: "Core persona, tone, and behavioral directives for the active profile.",
   },
-];
+]
 
 function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number]) {
-  const queryClient = useQueryClient();
-  const [content, setContent] = useState("");
-  const [dirty, setDirty] = useState(false);
-  const [savedToast, setSavedToast] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient()
+  const [content, setContent] = useState("")
+  const [dirty, setDirty] = useState(false)
+  const [savedToast, setSavedToast] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const query = useQuery({
     queryKey: ["memory", target],
     queryFn: () => api.getMemory(target),
-  });
+  })
 
   useEffect(() => {
     if (query.data && !dirty) {
-      setContent(query.data.content);
+      setContent(query.data.content)
     }
-  }, [query.data, dirty]);
+  }, [query.data, dirty])
 
   const saveMutation = useMutation({
     mutationFn: () => api.putMemory(target, content),
     onSuccess: (updated) => {
-      setDirty(false);
-      setError(null);
-      setSavedToast(true);
-      queryClient.setQueryData(["memory", target], updated);
-      setTimeout(() => setSavedToast(false), 2000);
+      setDirty(false)
+      setError(null)
+      setSavedToast(true)
+      queryClient.setQueryData(["memory", target], updated)
+      setTimeout(() => setSavedToast(false), 2000)
     },
     onError: (err) => {
-      setError(err instanceof ApiClientError ? err.message : "Failed to save");
+      setError(err instanceof ApiClientError ? err.message : "Failed to save")
     },
-  });
+  })
 
   if (query.isLoading) {
-    return <Skeleton className="h-80 w-full rounded-xl" />;
+    return <Skeleton className="h-80 w-full rounded-xl" />
   }
 
-  const recommendedChars = query.data?.recommended_chars ?? 12_000;
-  const currentChars = content.length;
-  const pct = Math.min(100, Math.round((currentChars / recommendedChars) * 100));
-  const overRecommended = currentChars > recommendedChars;
+  const recommendedChars = query.data?.recommended_chars ?? 12_000
+  const currentChars = content.length
+  const pct = Math.min(100, Math.round((currentChars / recommendedChars) * 100))
+  const overRecommended = currentChars > recommendedChars
 
   return (
     <Card>
@@ -106,7 +106,11 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
         <div className="space-y-1.5 pt-2">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>Recommended size</span>
-            <span className={overRecommended ? "font-mono text-amber-600 dark:text-amber-400" : "font-mono"}>
+            <span
+              className={
+                overRecommended ? "font-mono text-amber-600 dark:text-amber-400" : "font-mono"
+              }
+            >
               {currentChars.toLocaleString()} / {recommendedChars.toLocaleString()} chars ({pct}%)
             </span>
           </div>
@@ -133,9 +137,9 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
         <Textarea
           value={content}
           onChange={(e) => {
-            setContent(e.target.value);
-            setDirty(true);
-            setSavedToast(false);
+            setContent(e.target.value)
+            setDirty(true)
+            setSavedToast(false)
           }}
           rows={18}
           className="min-h-80 font-mono text-base md:text-xs"
@@ -143,11 +147,11 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
         />
       </CardContent>
     </Card>
-  );
+  )
 }
 
 export function MemoryPage() {
-  const [activeTab, setActiveTab] = useState<MemoryTarget>("memory");
+  const [activeTab, setActiveTab] = useState<MemoryTarget>("memory")
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
@@ -181,5 +185,5 @@ export function MemoryPage() {
         </Tabs>
       </div>
     </div>
-  );
+  )
 }

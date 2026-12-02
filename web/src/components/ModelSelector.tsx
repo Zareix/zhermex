@@ -1,6 +1,7 @@
-import { CaretDownIcon } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { CaretDownIcon } from "@phosphor-icons/react"
+import { useQuery } from "@tanstack/react-query"
+import { useMemo, useState } from "react"
+
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,17 +10,17 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { InputGroupButton } from "@/components/ui/input-group";
+} from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
+import { InputGroupButton } from "@/components/ui/input-group"
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { type ProviderModelInfo, api } from "@/lib/api";
+} from "@/components/ui/select"
+import { type ProviderModelInfo, api } from "@/lib/api"
 
 export function useProviderModels(provider: string) {
   return useQuery({
@@ -28,7 +29,7 @@ export function useProviderModels(provider: string) {
     enabled: Boolean(provider),
     staleTime: 5 * 60 * 1000,
     retry: false,
-  });
+  })
 }
 
 function buildModelOptions(
@@ -36,16 +37,16 @@ function buildModelOptions(
   currentValue: string,
   defaultModel?: string,
 ): ProviderModelInfo[] {
-  const result = [...models];
-  const existing = new Set(models.map((m) => m.id));
+  const result = [...models]
+  const existing = new Set(models.map((m) => m.id))
   if (defaultModel && !existing.has(defaultModel)) {
-    result.unshift({ id: defaultModel, name: null, owned_by: null });
-    existing.add(defaultModel);
+    result.unshift({ id: defaultModel, name: null, owned_by: null })
+    existing.add(defaultModel)
   }
   if (currentValue && !existing.has(currentValue)) {
-    result.unshift({ id: currentValue, name: null, owned_by: null });
+    result.unshift({ id: currentValue, name: null, owned_by: null })
   }
-  return result;
+  return result
 }
 
 /**
@@ -61,23 +62,23 @@ export function ProviderModelField({
   onBlur,
   placeholder = "deepseek-v4.1-flash",
 }: {
-  id: string;
-  provider: string;
-  value: string;
-  onChange: (value: string) => void;
-  onBlur?: () => void;
-  placeholder?: string;
+  id: string
+  provider: string
+  value: string
+  onChange: (value: string) => void
+  onBlur?: () => void
+  placeholder?: string
 }) {
-  const [customMode, setCustomMode] = useState(false);
-  const query = useProviderModels(provider);
-  const fetched = query.data?.supported ? query.data.models : [];
-  const hasList = fetched.length > 0;
+  const [customMode, setCustomMode] = useState(false)
+  const query = useProviderModels(provider)
+  const fetched = query.data?.supported ? query.data.models : []
+  const hasList = fetched.length > 0
 
-  const options = useMemo(() => buildModelOptions(fetched, value), [fetched, value]);
+  const options = useMemo(() => buildModelOptions(fetched, value), [fetched, value])
   const items = useMemo(
     () => Object.fromEntries(options.map((m) => [m.id, m.name ?? m.id])),
     [options],
-  );
+  )
 
   if (!hasList || customMode) {
     return (
@@ -99,7 +100,7 @@ export function ProviderModelField({
           </button>
         )}
       </div>
-    );
+    )
   }
 
   return (
@@ -108,7 +109,7 @@ export function ProviderModelField({
         value={value}
         items={items}
         onValueChange={(val) => {
-          if (val) onChange(val);
+          if (val) onChange(val)
         }}
       >
         <SelectTrigger id={id} className="w-full">
@@ -133,7 +134,7 @@ export function ProviderModelField({
         Enter custom model ID
       </button>
     </div>
-  );
+  )
 }
 
 /**
@@ -147,24 +148,24 @@ export function ChatModelSelector({
   onChange,
   disabled = false,
 }: {
-  provider: string;
-  value: string;
-  defaultModel: string;
-  onChange: (modelId: string) => void;
-  disabled?: boolean;
+  provider: string
+  value: string
+  defaultModel: string
+  onChange: (modelId: string) => void
+  disabled?: boolean
 }) {
-  const query = useProviderModels(provider);
-  const fetched = query.data?.supported ? query.data.models : [];
+  const query = useProviderModels(provider)
+  const fetched = query.data?.supported ? query.data.models : []
   const options = useMemo(
     () => buildModelOptions(fetched, value, defaultModel),
     [fetched, value, defaultModel],
-  );
-  const canSwitch = fetched.length > 0;
-  const activeOption = options.find((m) => m.id === value);
-  const activeLabel = activeOption?.name ?? value ?? defaultModel;
+  )
+  const canSwitch = fetched.length > 0
+  const activeOption = options.find((m) => m.id === value)
+  const activeLabel = activeOption?.name ?? value
 
   if (!activeLabel) {
-    return null;
+    return null
   }
 
   if (!canSwitch) {
@@ -179,7 +180,7 @@ export function ChatModelSelector({
       >
         <span className="truncate">{activeLabel}</span>
       </InputGroupButton>
-    );
+    )
   }
 
   return (
@@ -219,5 +220,5 @@ export function ChatModelSelector({
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
-  );
+  )
 }

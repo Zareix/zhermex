@@ -5,7 +5,7 @@ pub mod events;
 pub mod profile;
 pub mod traits;
 
-pub use config::{GlobalConfig, ProfileConfig};
+pub use config::{GlobalConfig, LogFormat, ProfileConfig};
 pub use context::ContextBuilder;
 pub use error::{Result, ZhermexError};
 pub use events::{RunEventKind, SessionEvent};

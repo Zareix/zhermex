@@ -72,3 +72,16 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] Génération & validation `/api/v1/openapi.json` (`utoipa`) + doc `docs/API.md` (prêt pour génération de client TypeScript pour le futur client iOS **[Nitro UI](https://nitro-ui.com)**).
 - [x] Switcher multi-profils dans la Webapp (`ProfileSwitcher` + header `X-Zhermex-Profile` / query `?profile=` + création de profils) + gestion des tokens API personnels (pour app iOS).
 - [x] Packaging & déploiement (CI GitHub Actions `.github/workflows/ci.yml` + `release.yml` via `zareix/gh-actions`) : `Dockerfile` multi-stage avec cache BuildKit, image GHCR multi-arch + binaires Rust autonomes (`linux-x86_64`, `linux-aarch64`, `macos-arm64` + `.sha256`) attachés à la Release sur tags `v*`, `compose.yaml`, doc `docs/DEPLOYMENT.md`.
+- [x] Tooling frontend : `oxlint` (lint) + `oxfmt` (format) dans `web/` (`bun run lint`, `bun run format`, `.oxlintrc.json` + `.oxfmtrc.json`), intégrés à `just check` / `just fmt` et au job CI `frontend-lint`.
+
+---
+
+## Phase 5 — Client Mobile Natif ([Nitro UI](https://nitro-ui.com))
+
+**Objectif** : application mobile native iOS/Android dans `mobile/` construite avec **NitroUI** (`0.3.0`), React 19 + TypeScript, Liquid Glass iOS et MMKV, connectée à l'API REST/SSE Zhermex.
+
+- [x] Initialisation du projet NitroUI `0.3.0` dans `mobile/` (`ios/` + `android/` versionnés, `nitro-ui-renderer`, `nitro-ui-navigation`, `nitro-ui-glass`, `nitro-mmkv`), vérification `nitro-ui upgrade --json`, `typecheck`, et premier build simulateur iOS.
+- [x] Authentification Bearer (username/password + token personnel) + stockage sécurisé via module natif Nitro Keychain (`mobile/Modules/Keychain`, `Security` framework iOS) + sélection de profil (`X-Zhermex-Profile`).
+- [x] Liste des sessions (`List` / `UICollectionView` groupé par date + pull-to-refresh + recherche FTS5 + filtre crons + sheet natif Renommer/Compacter/Supprimer) + Chat temps réel (`List` ancré en bas, composer flottant Liquid Glass multi-lignes auto-extensible, rendu Markdown natif avec blocs de code, sélecteur de modèle dynamique, streaming SSE résilient `after_seq`, traces thinking & tool calls repliées par défaut, cancel).
+- [x] Onglet dédié **Crons** (`CronsList`, `CronDetail` avec Run now / Pause-Resume / historique `cron_runs`, `CronEditor` modal `prompt` & `script`) + **Settings** avec sous-navigation native (`Memory & Soul`, `Skills`, `MCP Servers`, `Notifications & Web`, `Config YAML`, `Profiles`, `API Tokens`).
+- [ ] Upload d'images dans le chat et deep-link notifications Bark vers une session.

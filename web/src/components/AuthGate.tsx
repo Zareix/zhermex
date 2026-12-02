@@ -1,21 +1,22 @@
-import { BrainIcon } from "@phosphor-icons/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { ApiClientError, api } from "@/lib/api";
+import { BrainIcon } from "@phosphor-icons/react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { type FormEvent, useState } from "react"
+
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { ApiClientError, api } from "@/lib/api"
 
 interface AuthGateProps {
-  needsSetup: boolean;
+  needsSetup: boolean
 }
 
 export function AuthGate({ needsSetup }: AuthGateProps) {
-  const queryClient = useQueryClient();
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [profileSlug, setProfileSlug] = useState("default");
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient()
+  const [username, setUsername] = useState("")
+  const [password, setPassword] = useState("")
+  const [profileSlug, setProfileSlug] = useState("default")
+  const [error, setError] = useState<string | null>(null)
 
   const authMutation = useMutation({
     mutationFn: async () => {
@@ -25,28 +26,28 @@ export function AuthGate({ needsSetup }: AuthGateProps) {
           password,
           profile_slug: profileSlug || "default",
           profile_name: profileSlug === "default" ? "Default" : profileSlug,
-        });
+        })
       }
-      return api.login({ username, password, label: "webapp" });
+      return api.login({ username, password, label: "webapp" })
     },
     onSuccess: () => {
-      setError(null);
-      queryClient.invalidateQueries({ queryKey: ["auth-status"] });
+      setError(null)
+      queryClient.invalidateQueries({ queryKey: ["auth-status"] })
     },
     onError: (err) => {
       if (err instanceof ApiClientError) {
-        setError(err.message);
+        setError(err.message)
       } else {
-        setError("Authentication failed");
+        setError("Authentication failed")
       }
     },
-  });
+  })
 
   const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    authMutation.mutate();
-  };
+    e.preventDefault()
+    setError(null)
+    authMutation.mutate()
+  }
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background p-4">
@@ -130,5 +131,5 @@ export function AuthGate({ needsSetup }: AuthGateProps) {
         </CardContent>
       </Card>
     </div>
-  );
+  )
 }

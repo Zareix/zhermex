@@ -59,12 +59,45 @@ impl Default for GlobalConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    #[default]
+    #[serde(alias = "text")]
+    Compact,
+    Json,
+}
+
+impl std::fmt::Display for LogFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Compact => f.write_str("compact"),
+            Self::Json => f.write_str("json"),
+        }
+    }
+}
+
+impl std::str::FromStr for LogFormat {
+    type Err = ZhermexError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "compact" | "text" => Ok(Self::Compact),
+            "json" => Ok(Self::Json),
+            other => Err(ZhermexError::Config(format!(
+                "invalid log_format '{other}' (expected 'compact' or 'json')"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct ServerConfig {
     pub bind: String,
     pub cookie_secure: bool,
     pub session_ttl_days: i64,
+    pub log_format: LogFormat,
 }
 
 impl Default for ServerConfig {
@@ -73,6 +106,7 @@ impl Default for ServerConfig {
             bind: "127.0.0.1:8787".to_string(),
             cookie_secure: false,
             session_ttl_days: 30,
+            log_format: LogFormat::Compact,
         }
     }
 }
@@ -288,11 +322,9 @@ impl Default for ProfileNotificationsConfig {
 }
 
 impl GlobalConfig {
-    pub fn load_or_create(path: &Path) -> Result<Self> {
+    pub fn load_if_exists(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
-            let cfg = Self::default();
-            cfg.save(path, None)?;
-            return Ok(cfg);
+            return Ok(None);
         }
 
         let raw = std::fs::read_to_string(path)?;
@@ -306,6 +338,16 @@ impl GlobalConfig {
             cfg.server.bind = bind_override;
         }
 
+        Ok(Some(cfg))
+    }
+
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if let Some(cfg) = Self::load_if_exists(path)? {
+            return Ok(cfg);
+        }
+
+        let cfg = Self::default();
+        cfg.save(path, None)?;
         Ok(cfg)
     }
 
@@ -385,14 +427,48 @@ mod tests {
 
         let cfg = GlobalConfig::load_or_create(&cfg_path).unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:8787");
+        assert_eq!(cfg.server.log_format, LogFormat::Compact);
         assert!(cfg_path.exists());
 
         let mut updated = cfg.clone();
         updated.server.session_ttl_days = 14;
+        updated.server.log_format = LogFormat::Json;
         updated.save(&cfg_path, Some(&backup_dir)).unwrap();
 
         let reloaded = GlobalConfig::load_or_create(&cfg_path).unwrap();
         assert_eq!(reloaded.server.session_ttl_days, 14);
+        assert_eq!(reloaded.server.log_format, LogFormat::Json);
         assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn log_format_parsing_and_legacy_yaml_default() {
+        assert_eq!("compact".parse::<LogFormat>().unwrap(), LogFormat::Compact);
+        assert_eq!("text".parse::<LogFormat>().unwrap(), LogFormat::Compact);
+        assert_eq!("JSON".parse::<LogFormat>().unwrap(), LogFormat::Json);
+        assert!("xml".parse::<LogFormat>().is_err());
+
+        let legacy_yaml = r#"
+server:
+  bind: "127.0.0.1:8787"
+  cookie_secure: false
+  session_ttl_days: 30
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(legacy_yaml).unwrap();
+        assert_eq!(parsed.server.log_format, LogFormat::Compact);
+
+        let text_alias_yaml = r#"
+server:
+  log_format: text
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(text_alias_yaml).unwrap();
+        assert_eq!(parsed.server.log_format, LogFormat::Compact);
+
+        let json_yaml = r#"
+server:
+  log_format: json
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(json_yaml).unwrap();
+        assert_eq!(parsed.server.log_format, LogFormat::Json);
     }
 }

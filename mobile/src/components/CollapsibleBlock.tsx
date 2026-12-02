@@ -1,0 +1,105 @@
+import { useMemo, useState } from 'react'
+import { TapGestureRecognizer, Text, View } from 'nitro-ui-renderer'
+import { useTheme } from '../theme'
+
+interface CollapsibleBlockProps {
+  title: string
+  subtitle?: string
+  statusColor?: number
+  content: string
+  defaultOpen?: boolean
+  open?: boolean
+  onToggle?: () => void
+}
+
+export function CollapsibleBlock({
+  title,
+  subtitle,
+  statusColor,
+  content,
+  defaultOpen = false,
+  open: controlledOpen,
+  onToggle,
+}: CollapsibleBlockProps) {
+  const { colors } = useTheme()
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
+  const isOpen = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen
+
+  const toggleTap = useMemo(() => {
+    const gesture = new TapGestureRecognizer()
+    gesture.onTap = () => {
+      if (onToggle) {
+        onToggle()
+      } else {
+        setUncontrolledOpen((prev) => !prev)
+      }
+    }
+    return [gesture]
+  }, [onToggle])
+
+  return (
+    <View
+      layout={{ marginBottom: 8, borderWidth: 1, overflow: 'hidden' }}
+      style={{
+        background: colors.toolSurface,
+        borderColor: colors.border,
+        cornerRadius: 12,
+      }}
+    >
+      <View
+        layout={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+          gap: 8,
+        }}
+        gestureRecognizers={toggleTap}
+      >
+        <View layout={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 6 }}>
+          {statusColor !== undefined ? (
+            <View
+              layout={{ width: 8, height: 8 }}
+              style={{ background: statusColor, cornerRadius: 4 }}
+            />
+          ) : null}
+          <Text
+            fontSize={13}
+            fontWeight="semibold"
+            color={colors.text}
+            numberOfLines={1}
+            layout={{ flex: 1 }}
+          >
+            {title}
+          </Text>
+          {subtitle ? (
+            <Text fontSize={12} color={colors.textMuted} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
+        <Text fontSize={12} fontWeight="medium" color={colors.textMuted}>
+          {isOpen ? 'Hide' : 'Show'}
+        </Text>
+      </View>
+
+      {isOpen ? (
+        <View>
+          <View layout={{ height: 1 }} style={{ background: colors.border }} />
+          <View
+            layout={{
+              paddingHorizontal: 12,
+              paddingTop: 8,
+              paddingBottom: 12,
+            }}
+          >
+            <Text fontSize={13} lineHeight={18} color={colors.textMuted}>
+              {content.length > 0 ? content : '(empty)'}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  )
+}

@@ -1,9 +1,10 @@
-import { CaretUpDownIcon, CheckIcon, PlusIcon, UserCircleIcon } from "@phosphor-icons/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { CaretUpDownIcon, CheckIcon, PlusIcon, UserCircleIcon } from "@phosphor-icons/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { type FormEvent, useState } from "react"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,9 +13,9 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+} from "@/components/ui/dropdown-menu"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import {
   ResponsiveDialog,
   ResponsiveDialogBody,
@@ -23,38 +24,38 @@ import {
   ResponsiveDialogFooter,
   ResponsiveDialogHeader,
   ResponsiveDialogTitle,
-} from "@/components/ui/responsive-dialog";
-import { ApiClientError, api, setActiveProfileSlug } from "@/lib/api";
+} from "@/components/ui/responsive-dialog"
+import { ApiClientError, api, setActiveProfileSlug } from "@/lib/api"
 
 export function ProfileSwitcher({
   username,
   activeProfileSlug,
   onSwitched,
 }: {
-  username: string;
-  activeProfileSlug: string;
-  onSwitched?: () => void;
+  username: string
+  activeProfileSlug: string
+  onSwitched?: () => void
 }) {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [createOpen, setCreateOpen] = useState(false);
-  const [slug, setSlug] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const [createOpen, setCreateOpen] = useState(false)
+  const [slug, setSlug] = useState("")
+  const [displayName, setDisplayName] = useState("")
+  const [error, setError] = useState<string | null>(null)
 
   const profilesQuery = useQuery({
     queryKey: ["profiles"],
     queryFn: api.listProfiles,
     staleTime: 60_000,
-  });
+  })
 
   const switchToProfile = async (nextSlug: string) => {
-    if (nextSlug === activeProfileSlug) return;
-    setActiveProfileSlug(nextSlug);
-    onSwitched?.();
-    await navigate({ to: "/" });
-    await queryClient.invalidateQueries();
-  };
+    if (nextSlug === activeProfileSlug) return
+    setActiveProfileSlug(nextSlug)
+    onSwitched?.()
+    await navigate({ to: "/" })
+    await queryClient.invalidateQueries()
+  }
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -63,19 +64,19 @@ export function ProfileSwitcher({
         display_name: displayName.trim() || slug.trim(),
       }),
     onSuccess: async (created) => {
-      setError(null);
-      setSlug("");
-      setDisplayName("");
-      setCreateOpen(false);
-      await switchToProfile(created.slug);
+      setError(null)
+      setSlug("")
+      setDisplayName("")
+      setCreateOpen(false)
+      await switchToProfile(created.slug)
     },
     onError: (err) => {
-      setError(err instanceof ApiClientError ? err.message : "Failed to create profile");
+      setError(err instanceof ApiClientError ? err.message : "Failed to create profile")
     },
-  });
+  })
 
-  const profiles = profilesQuery.data ?? [];
-  const activeProfile = profiles.find((p) => p.slug === activeProfileSlug);
+  const profiles = profilesQuery.data ?? []
+  const activeProfile = profiles.find((p) => p.slug === activeProfileSlug)
 
   return (
     <>
@@ -108,7 +109,7 @@ export function ProfileSwitcher({
               </DropdownMenuItem>
             ) : (
               profiles.map((p) => {
-                const isActive = p.slug === activeProfileSlug;
+                const isActive = p.slug === activeProfileSlug
                 return (
                   <DropdownMenuItem key={p.id} onClick={() => void switchToProfile(p.slug)}>
                     <div className="flex min-w-0 flex-1 flex-col">
@@ -119,15 +120,15 @@ export function ProfileSwitcher({
                     </div>
                     {isActive && <CheckIcon className="size-4 shrink-0 text-primary" />}
                   </DropdownMenuItem>
-                );
+                )
               })
             )}
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={() => {
-              setError(null);
-              setCreateOpen(true);
+              setError(null)
+              setCreateOpen(true)
             }}
           >
             <PlusIcon className="size-4" />
@@ -148,8 +149,8 @@ export function ProfileSwitcher({
           <form
             className="flex min-h-0 flex-1 flex-col md:gap-4"
             onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              createMutation.mutate();
+              e.preventDefault()
+              createMutation.mutate()
             }}
           >
             <ResponsiveDialogBody className="space-y-3">
@@ -198,5 +199,5 @@ export function ProfileSwitcher({
         </ResponsiveDialogContent>
       </ResponsiveDialog>
     </>
-  );
+  )
 }

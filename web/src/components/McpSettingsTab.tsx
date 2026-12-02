@@ -5,24 +5,25 @@ import {
   PlusIcon,
   TrashIcon,
   WarningCircleIcon,
-} from "@phosphor-icons/react";
-import { useForm } from "@tanstack/react-form";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { FieldHint } from "@/components/ui/field-hint";
-import { Input } from "@/components/ui/input";
+} from "@phosphor-icons/react"
+import { useForm } from "@tanstack/react-form"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { FieldHint } from "@/components/ui/field-hint"
+import { Input } from "@/components/ui/input"
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+} from "@/components/ui/select"
+import { Switch } from "@/components/ui/switch"
 import {
   ApiClientError,
   type ConfigResponse,
@@ -30,47 +31,47 @@ import {
   type McpServerStatus,
   type ProfileConfig,
   api,
-} from "@/lib/api";
+} from "@/lib/api"
 
 interface McpRow {
-  name: string;
-  transport: "stdio" | "streamable_http";
-  command: string;
-  argsText: string;
-  url: string;
-  headersText: string;
-  envText: string;
-  enabled: boolean;
+  name: string
+  transport: "stdio" | "streamable_http"
+  command: string
+  argsText: string
+  url: string
+  headersText: string
+  envText: string
+  enabled: boolean
 }
 
 interface McpFormValues {
-  servers: McpRow[];
+  servers: McpRow[]
 }
 
 const TRANSPORT_ITEMS: Record<"stdio" | "streamable_http", string> = {
   stdio: "stdio (local process)",
   streamable_http: "Streamable HTTP (remote URL)",
-};
+}
 
 function recordToLines(rec: Record<string, string>): string {
   return Object.entries(rec)
     .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
+    .join("\n")
 }
 
 function linesToRecord(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = {}
   for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const eq = trimmed.indexOf("=");
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const eq = trimmed.indexOf("=")
     if (eq > 0) {
-      const k = trimmed.slice(0, eq).trim();
-      const v = trimmed.slice(eq + 1).trim();
-      if (k) out[k] = v;
+      const k = trimmed.slice(0, eq).trim()
+      const v = trimmed.slice(eq + 1).trim()
+      if (k) out[k] = v
     }
   }
-  return out;
+  return out
 }
 
 function profileToMcpForm(profile: ProfileConfig): McpFormValues {
@@ -79,20 +80,20 @@ function profileToMcpForm(profile: ProfileConfig): McpFormValues {
       name,
       transport: cfg.transport,
       command: cfg.command ?? "",
-      argsText: (cfg.args ?? []).join(" "),
+      argsText: cfg.args.join(" "),
       url: cfg.url ?? "",
-      headersText: recordToLines(cfg.headers ?? {}),
-      envText: recordToLines(cfg.env ?? {}),
+      headersText: recordToLines(cfg.headers),
+      envText: recordToLines(cfg.env),
       enabled: cfg.enabled,
     })),
-  };
+  }
 }
 
 function mcpFormToProfile(values: McpFormValues, base: ProfileConfig): ProfileConfig {
-  const mcp_servers: Record<string, McpServerConfig> = {};
+  const mcp_servers: Record<string, McpServerConfig> = {}
   for (const row of values.servers) {
-    const name = row.name.trim();
-    if (!name) continue;
+    const name = row.name.trim()
+    if (!name) continue
     mcp_servers[name] = {
       transport: row.transport,
       command: row.transport === "stdio" ? row.command.trim() || null : null,
@@ -107,12 +108,12 @@ function mcpFormToProfile(values: McpFormValues, base: ProfileConfig): ProfileCo
       headers: row.transport === "streamable_http" ? linesToRecord(row.headersText) : {},
       env: row.transport === "stdio" ? linesToRecord(row.envText) : {},
       enabled: row.enabled,
-    };
+    }
   }
   return {
     ...base,
     mcp_servers,
-  };
+  }
 }
 
 export function McpSettingsTab({
@@ -122,50 +123,50 @@ export function McpSettingsTab({
   onFlash,
   onError,
 }: {
-  data: ConfigResponse;
-  isSaving: boolean;
-  onSaveProfile: (profile: ProfileConfig) => Promise<void>;
-  onFlash: (msg: string) => void;
-  onError: (msg: string) => void;
+  data: ConfigResponse
+  isSaving: boolean
+  onSaveProfile: (profile: ProfileConfig) => Promise<void>
+  onFlash: (msg: string) => void
+  onError: (msg: string) => void
 }) {
-  const queryClient = useQueryClient();
+  const queryClient = useQueryClient()
 
   const mcpStatusQuery = useQuery({
     queryKey: ["mcp-servers"],
     queryFn: api.listMcpServers,
-  });
+  })
 
   const reloadMutation = useMutation({
     mutationFn: api.reloadMcpServers,
     onSuccess: (statuses) => {
-      queryClient.setQueryData(["mcp-servers"], statuses);
-      const connected = statuses.filter((s) => s.connected).length;
-      const totalTools = statuses.reduce((acc, s) => acc + s.tools.length, 0);
-      onFlash(`MCP reloaded: ${connected}/${statuses.length} connected (${totalTools} tools).`);
+      queryClient.setQueryData(["mcp-servers"], statuses)
+      const connected = statuses.filter((s) => s.connected).length
+      const totalTools = statuses.reduce((acc, s) => acc + s.tools.length, 0)
+      onFlash(`MCP reloaded: ${connected}/${statuses.length} connected (${totalTools} tools).`)
     },
     onError: (err) => {
-      onError(err instanceof ApiClientError ? err.message : "Failed to reload MCP servers");
+      onError(err instanceof ApiClientError ? err.message : "Failed to reload MCP servers")
     },
-  });
+  })
 
   const form = useForm({
     defaultValues: profileToMcpForm(data.profile),
     onSubmit: async ({ value }) => {
-      await onSaveProfile(mcpFormToProfile(value, data.profile));
-      reloadMutation.mutate();
+      await onSaveProfile(mcpFormToProfile(value, data.profile))
+      reloadMutation.mutate()
     },
-  });
+  })
 
   const statusMap = new Map<string, McpServerStatus>(
     (mcpStatusQuery.data ?? []).map((s) => [s.name, s]),
-  );
+  )
 
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void form.handleSubmit();
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
       }}
       className="space-y-4"
     >
@@ -230,7 +231,7 @@ export function McpSettingsTab({
               ) : (
                 <div className="space-y-4">
                   {field.state.value.map((srv, idx) => {
-                    const live = statusMap.get(srv.name);
+                    const live = statusMap.get(srv.name)
                     return (
                       <div
                         key={idx}
@@ -331,8 +332,7 @@ export function McpSettingsTab({
                                     value={sub.state.value}
                                     items={TRANSPORT_ITEMS}
                                     onValueChange={(val) =>
-                                      val &&
-                                      sub.handleChange(val as "stdio" | "streamable_http")
+                                      val && sub.handleChange(val as "stdio" | "streamable_http")
                                     }
                                   >
                                     <SelectTrigger className="w-full">
@@ -367,7 +367,7 @@ export function McpSettingsTab({
                                       </Field>
                                     )}
                                   </form.Field>
-                                   <form.Field name={`servers[${idx}].headersText`}>
+                                  <form.Field name={`servers[${idx}].headersText`}>
                                     {(sub) => (
                                       <Field>
                                         <FieldLabel className="inline-flex items-center gap-1.5">
@@ -445,7 +445,7 @@ export function McpSettingsTab({
                           </form.Subscribe>
                         </FieldGroup>
                       </div>
-                    );
+                    )
                   })}
                 </div>
               )
@@ -461,5 +461,5 @@ export function McpSettingsTab({
         </Button>
       </div>
     </form>
-  );
+  )
 }

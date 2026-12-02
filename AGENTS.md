@@ -77,9 +77,9 @@ just dev          # Lance API Rust (8787) + Vite HMR (5173)
 just build-web    # Compile web/ -> web/dist (Bun)
 just build-debug  # Compile le binaire debug avec web/dist embarqué
 just build        # Build complet release (web + binaire Rust)
-just check        # cargo fmt --check + clippy -D warnings + tsc --noEmit
+just check        # cargo fmt --check + clippy -D warnings + oxfmt --check + oxlint + tsc --noEmit
 just test         # cargo test --workspace + tsc --noEmit
-just fmt          # Formate tout le workspace Rust
+just fmt          # Formate le workspace Rust + web/ (oxfmt)
 ```
 
 ---

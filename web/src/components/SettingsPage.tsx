@@ -12,69 +12,71 @@ import {
   SlidersHorizontalIcon,
   TrashIcon,
   WarningCircleIcon,
-} from "@phosphor-icons/react";
-import { useForm } from "@tanstack/react-form";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, useEffect, useState } from "react";
-import { McpSettingsTab } from "@/components/McpSettingsTab";
-import { ProviderModelField } from "@/components/ModelSelector";
-import { WebSettingsTab } from "@/components/WebSettingsTab";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldContent, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { FieldHint } from "@/components/ui/field-hint";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+} from "@phosphor-icons/react"
+import { useForm } from "@tanstack/react-form"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { type FormEvent, useEffect, useState } from "react"
+
+import { McpSettingsTab } from "@/components/McpSettingsTab"
+import { ProviderModelField } from "@/components/ModelSelector"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Field, FieldContent, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { FieldHint } from "@/components/ui/field-hint"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
+} from "@/components/ui/select"
+import { Separator } from "@/components/ui/separator"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
+import { WebSettingsTab } from "@/components/WebSettingsTab"
 import {
   ApiClientError,
   type ConfigResponse,
   type GlobalConfig,
+  type LogFormat,
   type NotifierConfig,
   type ProfileConfig,
   type ProviderConfig,
   api,
-} from "@/lib/api";
+} from "@/lib/api"
 
-export const SETTINGS_TABS = ["profile", "web", "mcp", "global", "tokens", "yaml"] as const;
-export type SettingsTab = (typeof SETTINGS_TABS)[number];
+export const SETTINGS_TABS = ["profile", "web", "mcp", "global", "tokens", "yaml"] as const
+export type SettingsTab = (typeof SETTINGS_TABS)[number]
 
 export function isSettingsTab(value: string): value is SettingsTab {
-  return (SETTINGS_TABS as readonly string[]).includes(value);
+  return (SETTINGS_TABS as readonly string[]).includes(value)
 }
 
 interface EnvRow {
-  key: string;
-  value: string;
+  key: string
+  value: string
 }
 
 interface ProfileFormValues {
-  modelProvider: string;
-  modelName: string;
-  temperature: string;
-  maxTokens: string;
-  useVisionOverride: boolean;
-  visionProvider: string;
-  visionModelName: string;
-  compactionThreshold: number;
-  defaultNotifier: string;
-  onLongRunSecs: string;
-  onCronFailure: boolean;
-  envRows: EnvRow[];
+  modelProvider: string
+  modelName: string
+  temperature: string
+  maxTokens: string
+  useVisionOverride: boolean
+  visionProvider: string
+  visionModelName: string
+  compactionThreshold: number
+  defaultNotifier: string
+  onLongRunSecs: string
+  onCronFailure: boolean
+  envRows: EnvRow[]
 }
 
 function profileToFormValues(p: ProfileConfig): ProfileFormValues {
@@ -92,18 +94,18 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
       p.notifications.on_long_run_secs != null ? String(p.notifications.on_long_run_secs) : "",
     onCronFailure: p.notifications.on_cron_failure,
     envRows: Object.entries(p.env).map(([key, value]) => ({ key, value })),
-  };
+  }
 }
 
 function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): ProfileConfig {
-  const temp = v.temperature.trim() === "" ? null : Number(v.temperature);
-  const maxTokens = v.maxTokens.trim() === "" ? null : Number(v.maxTokens);
-  const longRunSecs = v.onLongRunSecs.trim() === "" ? null : Number(v.onLongRunSecs);
+  const temp = v.temperature.trim() === "" ? null : Number(v.temperature)
+  const maxTokens = v.maxTokens.trim() === "" ? null : Number(v.maxTokens)
+  const longRunSecs = v.onLongRunSecs.trim() === "" ? null : Number(v.onLongRunSecs)
 
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = {}
   for (const row of v.envRows) {
-    const k = row.key.trim();
-    if (k) env[k] = row.value;
+    const k = row.key.trim()
+    if (k) env[k] = row.value
   }
 
   return {
@@ -131,7 +133,7 @@ function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): Profile
       on_cron_failure: v.onCronFailure,
     },
     env,
-  };
+  }
 }
 
 function ProfileSettingsForm({
@@ -139,36 +141,34 @@ function ProfileSettingsForm({
   onSave,
   isSaving,
 }: {
-  data: ConfigResponse;
-  onSave: (profile: ProfileConfig) => Promise<void>;
-  isSaving: boolean;
+  data: ConfigResponse
+  onSave: (profile: ProfileConfig) => Promise<void>
+  isSaving: boolean
 }) {
   const form = useForm({
     defaultValues: profileToFormValues(data.profile),
     onSubmit: async ({ value }) => {
-      await onSave(formValuesToProfile(value, data.profile));
+      await onSave(formValuesToProfile(value, data.profile))
     },
-  });
+  })
 
   const providerOptions = Array.from(
     new Set([...data.providers, data.profile.model.provider].filter(Boolean)),
-  );
+  )
   const notifierOptions = Array.from(
-    new Set(
-      [...data.notifiers, data.profile.notifications.default_notifier ?? ""].filter(Boolean),
-    ),
-  );
+    new Set([...data.notifiers, data.profile.notifications.default_notifier ?? ""].filter(Boolean)),
+  )
   const notifierItems: Record<string, string> = {
     __none__: "None (disabled)",
     ...Object.fromEntries(notifierOptions.map((n) => [n, n])),
-  };
+  }
 
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void form.handleSubmit();
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
       }}
       className="space-y-4"
     >
@@ -286,7 +286,10 @@ function ProfileSettingsForm({
               {(field) => (
                 <Field orientation="horizontal" className="justify-between">
                   <FieldContent>
-                    <FieldLabel htmlFor="vision-override" className="inline-flex items-center gap-1.5">
+                    <FieldLabel
+                      htmlFor="vision-override"
+                      className="inline-flex items-center gap-1.5"
+                    >
                       <span>Dedicated vision model</span>
                       <FieldHint>
                         Override the model used by <code>vision_analyze</code>.
@@ -503,30 +506,36 @@ function ProfileSettingsForm({
         </Button>
       </div>
     </form>
-  );
+  )
 }
 
 interface ProviderRow {
-  name: string;
-  base_url: string;
-  api_key: string;
-  default_headers: Record<string, string>;
+  name: string
+  base_url: string
+  api_key: string
+  default_headers: Record<string, string>
 }
 
 interface NotifierRow {
-  name: string;
-  method: string;
-  url: string;
-  body_template: string;
-  headers: Record<string, string>;
+  name: string
+  method: string
+  url: string
+  body_template: string
+  headers: Record<string, string>
+}
+
+const LOG_FORMAT_ITEMS: Record<LogFormat, string> = {
+  compact: "Compact (text)",
+  json: "JSON (structured)",
 }
 
 interface GlobalFormValues {
-  bind: string;
-  cookieSecure: boolean;
-  sessionTtlDays: number;
-  providers: ProviderRow[];
-  notifiers: NotifierRow[];
+  bind: string
+  cookieSecure: boolean
+  sessionTtlDays: number
+  logFormat: LogFormat
+  providers: ProviderRow[]
+  notifiers: NotifierRow[]
 }
 
 function globalToFormValues(g: GlobalConfig): GlobalFormValues {
@@ -534,46 +543,47 @@ function globalToFormValues(g: GlobalConfig): GlobalFormValues {
     bind: g.server.bind,
     cookieSecure: g.server.cookie_secure,
     sessionTtlDays: g.server.session_ttl_days,
+    logFormat: g.server.log_format,
     providers: Object.entries(g.providers).map(([name, cfg]) => ({
       name,
       base_url: cfg.base_url,
       api_key: cfg.api_key,
-      default_headers: cfg.default_headers ?? {},
+      default_headers: cfg.default_headers,
     })),
     notifiers: Object.entries(g.notifiers).map(([name, cfg]) => ({
       name,
       method: cfg.method || "POST",
       url: cfg.url,
       body_template: cfg.body_template ?? "",
-      headers: cfg.headers ?? {},
+      headers: cfg.headers,
     })),
-  };
+  }
 }
 
 function formValuesToGlobal(v: GlobalFormValues): GlobalConfig {
-  const providers: Record<string, ProviderConfig> = {};
+  const providers: Record<string, ProviderConfig> = {}
   for (const p of v.providers) {
-    const key = p.name.trim();
-    if (!key) continue;
+    const key = p.name.trim()
+    if (!key) continue
     providers[key] = {
       kind: "openai_compat",
       base_url: p.base_url.trim(),
       api_key: p.api_key,
       default_headers: p.default_headers,
-    };
+    }
   }
 
-  const notifiers: Record<string, NotifierConfig> = {};
+  const notifiers: Record<string, NotifierConfig> = {}
   for (const n of v.notifiers) {
-    const key = n.name.trim();
-    if (!key) continue;
+    const key = n.name.trim()
+    if (!key) continue
     notifiers[key] = {
       kind: "webhook",
       method: n.method || "POST",
       url: n.url.trim(),
       headers: n.headers,
       body_template: n.body_template.trim() === "" ? null : n.body_template,
-    };
+    }
   }
 
   return {
@@ -581,10 +591,11 @@ function formValuesToGlobal(v: GlobalFormValues): GlobalConfig {
       bind: v.bind.trim() || "127.0.0.1:8787",
       cookie_secure: v.cookieSecure,
       session_ttl_days: Number(v.sessionTtlDays) || 30,
+      log_format: v.logFormat,
     },
     providers,
     notifiers,
-  };
+  }
 }
 
 const BARK_TEMPLATE = `{
@@ -592,7 +603,7 @@ const BARK_TEMPLATE = `{
   "body": {{body | json}},
   "group": {{group | json}},
   "sound": "minuet"
-}`;
+}`
 
 function GlobalSettingsForm({
   data,
@@ -601,25 +612,25 @@ function GlobalSettingsForm({
   isSaving,
   isTestingNotify,
 }: {
-  data: ConfigResponse;
-  onSave: (global: GlobalConfig) => Promise<void>;
-  onTestNotify: (notifier: string) => void;
-  isSaving: boolean;
-  isTestingNotify: boolean;
+  data: ConfigResponse
+  onSave: (global: GlobalConfig) => Promise<void>
+  onTestNotify: (notifier: string) => void
+  isSaving: boolean
+  isTestingNotify: boolean
 }) {
   const form = useForm({
     defaultValues: globalToFormValues(data.global),
     onSubmit: async ({ value }) => {
-      await onSave(formValuesToGlobal(value));
+      await onSave(formValuesToGlobal(value))
     },
-  });
+  })
 
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void form.handleSubmit();
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
       }}
       className="space-y-4"
     >
@@ -905,7 +916,7 @@ function GlobalSettingsForm({
         </CardHeader>
         <CardContent>
           <FieldGroup>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
               <form.Field name="bind">
                 {(field) => (
                   <Field>
@@ -934,12 +945,48 @@ function GlobalSettingsForm({
                   </Field>
                 )}
               </form.Field>
+              <form.Field name="logFormat">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="srv-log-format"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Log format</span>
+                      <FieldHint>
+                        Takes effect on server restart. Can also be overridden via{" "}
+                        <code>--log-format</code> or <code>ZHERMEX_LOG_FORMAT</code>.
+                      </FieldHint>
+                    </FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      items={LOG_FORMAT_ITEMS}
+                      onValueChange={(val) => {
+                        if (val === "compact" || val === "json") {
+                          field.handleChange(val)
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="srv-log-format" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="compact">Compact (text)</SelectItem>
+                        <SelectItem value="json">JSON (structured)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
             </div>
             <form.Field name="cookieSecure">
               {(field) => (
                 <Field orientation="horizontal" className="justify-between">
                   <FieldContent>
-                    <FieldLabel htmlFor="cookie-secure" className="inline-flex items-center gap-1.5">
+                    <FieldLabel
+                      htmlFor="cookie-secure"
+                      className="inline-flex items-center gap-1.5"
+                    >
                       <span>Secure session cookies</span>
                       <FieldHint>Enable when Zhermex is served behind HTTPS.</FieldHint>
                     </FieldLabel>
@@ -963,93 +1010,93 @@ function GlobalSettingsForm({
         </Button>
       </div>
     </form>
-  );
+  )
 }
 
 export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const [profileYaml, setProfileYaml] = useState("");
-  const [globalYaml, setGlobalYaml] = useState("");
-  const [yamlScope, setYamlScope] = useState<"profile" | "global">("profile");
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const [profileYaml, setProfileYaml] = useState("")
+  const [globalYaml, setGlobalYaml] = useState("")
+  const [yamlScope, setYamlScope] = useState<"profile" | "global">("profile")
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   // Tokens state
-  const [tokenLabel, setTokenLabel] = useState("");
-  const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null);
-  const [copiedToken, setCopiedToken] = useState(false);
+  const [tokenLabel, setTokenLabel] = useState("")
+  const [newlyCreatedToken, setNewlyCreatedToken] = useState<string | null>(null)
+  const [copiedToken, setCopiedToken] = useState(false)
 
   const configQuery = useQuery({
     queryKey: ["config"],
     queryFn: api.getConfig,
-  });
+  })
 
   const tokensQuery = useQuery({
     queryKey: ["auth-tokens"],
     queryFn: api.listTokens,
-  });
+  })
 
   useEffect(() => {
     if (configQuery.data) {
-      setProfileYaml(configQuery.data.profile_yaml);
-      setGlobalYaml(configQuery.data.global_yaml);
+      setProfileYaml(configQuery.data.profile_yaml)
+      setGlobalYaml(configQuery.data.global_yaml)
     }
-  }, [configQuery.data]);
+  }, [configQuery.data])
 
   const flashSuccess = (msg: string) => {
-    setErrorMsg(null);
-    setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(null), 3500);
-  };
+    setErrorMsg(null)
+    setStatusMsg(msg)
+    setTimeout(() => setStatusMsg(null), 3500)
+  }
 
   const saveConfigMutation = useMutation({
     mutationFn: api.putConfig,
     onSuccess: (updated, vars) => {
-      queryClient.setQueryData(["config"], updated);
+      queryClient.setQueryData(["config"], updated)
       if (vars.scope === "global") {
-        queryClient.invalidateQueries({ queryKey: ["provider-models"] });
+        queryClient.invalidateQueries({ queryKey: ["provider-models"] })
       }
       flashSuccess(
         `Saved ${vars.scope === "global" ? "config.yaml" : "profile.yaml"} (validated & backed up).`,
-      );
+      )
     },
     onError: (err) => {
-      setStatusMsg(null);
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to save config");
+      setStatusMsg(null)
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to save config")
     },
-  });
+  })
 
   const testNotifyMutation = useMutation({
     mutationFn: (notifier?: string) => api.testNotify({ notifier }),
     onSuccess: (res) => {
-      flashSuccess(`Test notification sent via '${res.notifier}'.`);
+      flashSuccess(`Test notification sent via '${res.notifier}'.`)
     },
     onError: (err) => {
-      setStatusMsg(null);
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Notification failed");
+      setStatusMsg(null)
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Notification failed")
     },
-  });
+  })
 
   const createTokenMutation = useMutation({
     mutationFn: () => api.createToken({ label: tokenLabel.trim() || "ios" }),
     onSuccess: (res) => {
-      setTokenLabel("");
-      setNewlyCreatedToken(res.token);
-      setCopiedToken(false);
-      queryClient.invalidateQueries({ queryKey: ["auth-tokens"] });
+      setTokenLabel("")
+      setNewlyCreatedToken(res.token)
+      setCopiedToken(false)
+      queryClient.invalidateQueries({ queryKey: ["auth-tokens"] })
     },
     onError: (err) => {
-      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to create token");
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to create token")
     },
-  });
+  })
 
   const revokeTokenMutation = useMutation({
     mutationFn: (id: string) => api.revokeToken(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["auth-tokens"] });
+      queryClient.invalidateQueries({ queryKey: ["auth-tokens"] })
     },
-  });
+  })
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
@@ -1079,7 +1126,7 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
           value={tab}
           onValueChange={(next) => {
             if (typeof next === "string" && isSettingsTab(next) && next !== tab) {
-              navigate({ to: "/settings/$tab", params: { tab: next } });
+              navigate({ to: "/settings/$tab", params: { tab: next } })
             }
           }}
         >
@@ -1119,7 +1166,7 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                 data={configQuery.data}
                 isSaving={saveConfigMutation.isPending}
                 onSave={async (profile) => {
-                  await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                  await saveConfigMutation.mutateAsync({ scope: "profile", profile })
                 }}
               />
             )}
@@ -1134,7 +1181,7 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                 data={configQuery.data}
                 isSaving={saveConfigMutation.isPending}
                 onSave={async (profile) => {
-                  await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                  await saveConfigMutation.mutateAsync({ scope: "profile", profile })
                 }}
               />
             )}
@@ -1149,12 +1196,12 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                 data={configQuery.data}
                 isSaving={saveConfigMutation.isPending}
                 onSaveProfile={async (profile) => {
-                  await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                  await saveConfigMutation.mutateAsync({ scope: "profile", profile })
                 }}
                 onFlash={flashSuccess}
                 onError={(msg) => {
-                  setStatusMsg(null);
-                  setErrorMsg(msg);
+                  setStatusMsg(null)
+                  setErrorMsg(msg)
                 }}
               />
             )}
@@ -1171,7 +1218,7 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                 isTestingNotify={testNotifyMutation.isPending}
                 onTestNotify={(name) => testNotifyMutation.mutate(name)}
                 onSave={async (global) => {
-                  await saveConfigMutation.mutateAsync({ scope: "global", global });
+                  await saveConfigMutation.mutateAsync({ scope: "global", global })
                 }}
               />
             )}
@@ -1190,8 +1237,8 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                 <form
                   className="flex flex-wrap items-end gap-2"
                   onSubmit={(e: FormEvent) => {
-                    e.preventDefault();
-                    createTokenMutation.mutate();
+                    e.preventDefault()
+                    createTokenMutation.mutate()
                   }}
                 >
                   <div className="min-w-48 flex-1 space-y-1.5">
@@ -1216,9 +1263,9 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                       size="xs"
                       variant="secondary"
                       onClick={() => {
-                        navigator.clipboard.writeText(newlyCreatedToken);
-                        setCopiedToken(true);
-                        setTimeout(() => setCopiedToken(false), 2000);
+                        navigator.clipboard.writeText(newlyCreatedToken)
+                        setCopiedToken(true)
+                        setTimeout(() => setCopiedToken(false), 2000)
                       }}
                     >
                       {copiedToken ? (
@@ -1328,5 +1375,5 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
         </Tabs>
       </div>
     </div>
-  );
+  )
 }

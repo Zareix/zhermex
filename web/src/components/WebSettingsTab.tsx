@@ -1,62 +1,63 @@
-import { FloppyDiskIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
-import { useForm } from "@tanstack/react-form";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { FieldHint } from "@/components/ui/field-hint";
-import { Input } from "@/components/ui/input";
+import { FloppyDiskIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react"
+import { useForm } from "@tanstack/react-form"
+
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { FieldHint } from "@/components/ui/field-hint"
+import { Input } from "@/components/ui/input"
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
-import type { ConfigResponse, ProfileConfig } from "@/lib/api";
+} from "@/components/ui/select"
+import { Textarea } from "@/components/ui/textarea"
+import type { ConfigResponse, ProfileConfig } from "@/lib/api"
 
 interface HeaderRow {
-  key: string;
-  value: string;
+  key: string
+  value: string
 }
 
 interface WebFormValues {
-  webFetchProvider: "builtin" | "command" | "none";
-  webFetchCommand: string;
-  webFetchArgs: string;
-  webSearchProvider: "none" | "builtin" | "http" | "command";
-  webSearchMethod: "GET" | "POST";
-  webSearchUrl: string;
-  webSearchHeaders: HeaderRow[];
-  webSearchBodyTemplate: string;
-  webSearchCommand: string;
-  webSearchArgs: string;
+  webFetchProvider: "builtin" | "command" | "none"
+  webFetchCommand: string
+  webFetchArgs: string
+  webSearchProvider: "none" | "builtin" | "http" | "command"
+  webSearchMethod: "GET" | "POST"
+  webSearchUrl: string
+  webSearchHeaders: HeaderRow[]
+  webSearchBodyTemplate: string
+  webSearchCommand: string
+  webSearchArgs: string
 }
 
 const WEB_FETCH_PROVIDER_ITEMS: Record<WebFormValues["webFetchProvider"], string> = {
-  builtin: "Built-in (Rust HTTP + HTML→Markdown)",
-  command: "Custom CLI command",
-  none: "Disabled (use MCP server instead)",
-};
+  builtin: "Built-in",
+  command: "Custom command",
+  none: "Disabled",
+}
 
 const WEB_SEARCH_PROVIDER_ITEMS: Record<WebFormValues["webSearchProvider"], string> = {
-  builtin: "Built-in (DuckDuckGo HTML, keyless)",
-  http: "HTTP endpoint (URL + query params / API)",
-  command: "Custom CLI command",
-  none: "Disabled (use MCP server instead)",
-};
+  builtin: "Built-in",
+  http: "HTTP endpoint",
+  command: "Custom command",
+  none: "Disabled",
+}
 
 const HTTP_METHOD_ITEMS: Record<WebFormValues["webSearchMethod"], string> = {
   GET: "GET",
   POST: "POST",
-};
+}
 
 interface HttpSearchPreset {
-  label: string;
-  method: "GET" | "POST";
-  url: string;
-  headers: HeaderRow[];
-  bodyTemplate: string;
+  label: string
+  method: "GET" | "POST"
+  url: string
+  headers: HeaderRow[]
+  bodyTemplate: string
 }
 
 const HTTP_SEARCH_PRESETS: HttpSearchPreset[] = [
@@ -94,31 +95,31 @@ const HTTP_SEARCH_PRESETS: HttpSearchPreset[] = [
     ],
     bodyTemplate: '{\n  "q": "${QUERY}",\n  "num": ${LIMIT}\n}',
   },
-];
+]
 
 function profileToWebFormValues(p: ProfileConfig): WebFormValues {
-  const ws = p.tools.web_search;
-  const wf = p.tools.web_fetch;
-  const method = ws?.method?.toUpperCase() === "POST" ? "POST" : "GET";
+  const ws = p.tools.web_search
+  const wf = p.tools.web_fetch
+  const method = ws.method.toUpperCase() === "POST" ? "POST" : "GET"
   return {
-    webFetchProvider: wf?.provider ?? "builtin",
-    webFetchCommand: wf?.command ?? "",
-    webFetchArgs: (wf?.args ?? []).join(" "),
-    webSearchProvider: ws?.provider ?? "builtin",
+    webFetchProvider: wf.provider,
+    webFetchCommand: wf.command,
+    webFetchArgs: wf.args.join(" "),
+    webSearchProvider: ws.provider,
     webSearchMethod: method,
-    webSearchUrl: ws?.url ?? "",
-    webSearchHeaders: Object.entries(ws?.headers ?? {}).map(([key, value]) => ({ key, value })),
-    webSearchBodyTemplate: ws?.body_template ?? "",
-    webSearchCommand: ws?.command ?? "",
-    webSearchArgs: (ws?.args ?? []).join(" "),
-  };
+    webSearchUrl: ws.url,
+    webSearchHeaders: Object.entries(ws.headers).map(([key, value]) => ({ key, value })),
+    webSearchBodyTemplate: ws.body_template ?? "",
+    webSearchCommand: ws.command,
+    webSearchArgs: ws.args.join(" "),
+  }
 }
 
 function webFormValuesToProfile(v: WebFormValues, base: ProfileConfig): ProfileConfig {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {}
   for (const row of v.webSearchHeaders) {
-    const k = row.key.trim();
-    if (k) headers[k] = row.value;
+    const k = row.key.trim()
+    if (k) headers[k] = row.value
   }
 
   return {
@@ -127,10 +128,7 @@ function webFormValuesToProfile(v: WebFormValues, base: ProfileConfig): ProfileC
       web_fetch: {
         provider: v.webFetchProvider,
         command: v.webFetchCommand.trim(),
-        args: v.webFetchArgs
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean),
+        args: v.webFetchArgs.trim().split(/\s+/).filter(Boolean),
       },
       web_search: {
         provider: v.webSearchProvider,
@@ -139,13 +137,10 @@ function webFormValuesToProfile(v: WebFormValues, base: ProfileConfig): ProfileC
         headers,
         body_template: v.webSearchBodyTemplate.trim() ? v.webSearchBodyTemplate : null,
         command: v.webSearchCommand.trim(),
-        args: v.webSearchArgs
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean),
+        args: v.webSearchArgs.trim().split(/\s+/).filter(Boolean),
       },
     },
-  };
+  }
 }
 
 export function WebSettingsTab({
@@ -153,30 +148,30 @@ export function WebSettingsTab({
   onSave,
   isSaving,
 }: {
-  data: ConfigResponse;
-  onSave: (profile: ProfileConfig) => Promise<void>;
-  isSaving: boolean;
+  data: ConfigResponse
+  onSave: (profile: ProfileConfig) => Promise<void>
+  isSaving: boolean
 }) {
   const form = useForm({
     defaultValues: profileToWebFormValues(data.profile),
     onSubmit: async ({ value }) => {
-      await onSave(webFormValuesToProfile(value, data.profile));
+      await onSave(webFormValuesToProfile(value, data.profile))
     },
-  });
+  })
 
   const applyHttpPreset = (preset: HttpSearchPreset) => {
-    form.setFieldValue("webSearchMethod", preset.method);
-    form.setFieldValue("webSearchUrl", preset.url);
-    form.setFieldValue("webSearchHeaders", preset.headers);
-    form.setFieldValue("webSearchBodyTemplate", preset.bodyTemplate);
-  };
+    form.setFieldValue("webSearchMethod", preset.method)
+    form.setFieldValue("webSearchUrl", preset.url)
+    form.setFieldValue("webSearchHeaders", preset.headers)
+    form.setFieldValue("webSearchBodyTemplate", preset.bodyTemplate)
+  }
 
   return (
     <form
       onSubmit={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        void form.handleSubmit();
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
       }}
       className="space-y-4"
     >
@@ -193,7 +188,10 @@ export function WebSettingsTab({
             <form.Field name="webSearchProvider">
               {(field) => (
                 <Field>
-                  <FieldLabel htmlFor="web-search-provider" className="inline-flex items-center gap-1.5">
+                  <FieldLabel
+                    htmlFor="web-search-provider"
+                    className="inline-flex items-center gap-1.5"
+                  >
                     <span>Web Search provider</span>
                     <FieldHint>
                       <code>builtin</code> queries DuckDuckGo HTML without keys; <code>http</code>{" "}
@@ -212,7 +210,7 @@ export function WebSettingsTab({
                         val === "command" ||
                         val === "none"
                       ) {
-                        field.handleChange(val);
+                        field.handleChange(val)
                       }
                     }}
                   >
@@ -220,14 +218,10 @@ export function WebSettingsTab({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="builtin">
-                        Built-in (DuckDuckGo HTML, keyless)
-                      </SelectItem>
-                      <SelectItem value="http">
-                        HTTP endpoint (URL + query params / API)
-                      </SelectItem>
-                      <SelectItem value="command">Custom CLI command</SelectItem>
-                      <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
+                      <SelectItem value="builtin">Built-in</SelectItem>
+                      <SelectItem value="http">HTTP endpoint</SelectItem>
+                      <SelectItem value="command">Custom command</SelectItem>
+                      <SelectItem value="none">Disabled</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
@@ -268,7 +262,7 @@ export function WebSettingsTab({
                               items={HTTP_METHOD_ITEMS}
                               onValueChange={(val) => {
                                 if (val === "GET" || val === "POST") {
-                                  field.handleChange(val);
+                                  field.handleChange(val)
                                 }
                               }}
                             >
@@ -287,7 +281,10 @@ export function WebSettingsTab({
                       <form.Field name="webSearchUrl">
                         {(field) => (
                           <Field className="sm:col-span-3">
-                            <FieldLabel htmlFor="web-search-url" className="inline-flex items-center gap-1.5">
+                            <FieldLabel
+                              htmlFor="web-search-url"
+                              className="inline-flex items-center gap-1.5"
+                            >
                               <span>URL template</span>
                               <FieldHint>
                                 Supports <code>{"${QUERY}"}</code> (URL-encoded),{" "}
@@ -376,7 +373,10 @@ export function WebSettingsTab({
                       <form.Field name="webSearchBodyTemplate">
                         {(field) => (
                           <Field>
-                            <FieldLabel htmlFor="web-search-body" className="inline-flex items-center gap-1.5">
+                            <FieldLabel
+                              htmlFor="web-search-body"
+                              className="inline-flex items-center gap-1.5"
+                            >
                               <span>POST Body template (JSON)</span>
                               <FieldHint>
                                 <code>{"${QUERY}"}</code> is JSON-escaped automatically;{" "}
@@ -389,7 +389,9 @@ export function WebSettingsTab({
                               rows={4}
                               value={field.state.value}
                               onChange={(e) => field.handleChange(e.target.value)}
-                              placeholder={'{\n  "query": "${QUERY}",\n  "max_results": ${LIMIT}\n}'}
+                              placeholder={
+                                '{\n  "query": "${QUERY}",\n  "max_results": ${LIMIT}\n}'
+                              }
                               className="font-mono"
                             />
                           </Field>
@@ -402,7 +404,10 @@ export function WebSettingsTab({
                     <form.Field name="webSearchCommand">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-search-command" className="inline-flex items-center gap-1.5">
+                          <FieldLabel
+                            htmlFor="web-search-command"
+                            className="inline-flex items-center gap-1.5"
+                          >
                             <span>Command</span>
                             <FieldHint>
                               Any CLI command. Supports <code>{"${QUERY}"}</code>,{" "}
@@ -424,7 +429,10 @@ export function WebSettingsTab({
                     <form.Field name="webSearchArgs">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-search-args" className="inline-flex items-center gap-1.5">
+                          <FieldLabel
+                            htmlFor="web-search-args"
+                            className="inline-flex items-center gap-1.5"
+                          >
                             <span>Extra arguments (optional)</span>
                             <FieldHint>Space-separated flags appended to the command.</FieldHint>
                           </FieldLabel>
@@ -459,13 +467,16 @@ export function WebSettingsTab({
             <form.Field name="webFetchProvider">
               {(field) => (
                 <Field>
-                  <FieldLabel htmlFor="web-fetch-provider" className="inline-flex items-center gap-1.5">
+                  <FieldLabel
+                    htmlFor="web-fetch-provider"
+                    className="inline-flex items-center gap-1.5"
+                  >
                     <span>Web Fetch provider</span>
                     <FieldHint>
                       <code>builtin</code> uses native Rust HTTP extraction; <code>command</code>{" "}
-                      runs any CLI tool (supports <code>{"${URL}"}</code> placeholder or appends
-                      the URL at the end); <code>none</code> disables the built-in tool (e.g. when
-                      using DonSeTch via MCP).
+                      runs any CLI tool (supports <code>{"${URL}"}</code> placeholder or appends the
+                      URL at the end); <code>none</code> disables the built-in tool (e.g. when using
+                      DonSeTch via MCP).
                     </FieldHint>
                   </FieldLabel>
                   <Select
@@ -473,7 +484,7 @@ export function WebSettingsTab({
                     items={WEB_FETCH_PROVIDER_ITEMS}
                     onValueChange={(val) => {
                       if (val === "builtin" || val === "command" || val === "none") {
-                        field.handleChange(val);
+                        field.handleChange(val)
                       }
                     }}
                   >
@@ -481,11 +492,9 @@ export function WebSettingsTab({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="builtin">
-                        Built-in (Rust HTTP + HTML→Markdown)
-                      </SelectItem>
-                      <SelectItem value="command">Custom CLI command</SelectItem>
-                      <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
+                      <SelectItem value="builtin">Built-in</SelectItem>
+                      <SelectItem value="command">Custom command</SelectItem>
+                      <SelectItem value="none">Disabled</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
@@ -499,7 +508,10 @@ export function WebSettingsTab({
                     <form.Field name="webFetchCommand">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-fetch-command" className="inline-flex items-center gap-1.5">
+                          <FieldLabel
+                            htmlFor="web-fetch-command"
+                            className="inline-flex items-center gap-1.5"
+                          >
                             <span>Command</span>
                             <FieldHint>
                               Any executable or multi-word command (e.g.{" "}
@@ -521,7 +533,10 @@ export function WebSettingsTab({
                     <form.Field name="webFetchArgs">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="web-fetch-args" className="inline-flex items-center gap-1.5">
+                          <FieldLabel
+                            htmlFor="web-fetch-args"
+                            className="inline-flex items-center gap-1.5"
+                          >
                             <span>Extra arguments (optional)</span>
                             <FieldHint>
                               Space-separated flags appended to the command (supports{" "}
@@ -553,5 +568,5 @@ export function WebSettingsTab({
         </Button>
       </div>
     </form>
-  );
+  )
 }

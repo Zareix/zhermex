@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "keychain"
+  ],
+  "apple": {
+    "moduleName": "Keychain"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "keychain"
+    ],
+    "cxxLibName": "Keychain"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

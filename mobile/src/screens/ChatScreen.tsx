@@ -1,0 +1,819 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isLiquidGlassSupported, LiquidGlassView } from 'nitro-ui-glass'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
+import {
+  createListDataSource,
+  Image,
+  Keyboard,
+  List,
+  TapGestureRecognizer,
+  Text,
+  TextInput,
+  useKeyboardInset,
+  useSafeAreaInsets,
+  View,
+  type ListItem,
+  type ListRenderers,
+} from 'nitro-ui-renderer'
+import type { TextInput as NativeTextInput } from 'nitro-ui-renderer/hybrids'
+import { formatNetworkError, zhermexApi } from '../api/client'
+import { useSessionStream } from '../api/stream'
+import type { ContentPart, LiveToolCall, MessageRecord, SessionRecord } from '../api/types'
+import arrowUpIcon from '../assets/icons/arrow-up.svg'
+import stopIcon from '../assets/icons/stop.svg'
+import { CollapsibleBlock } from '../components/CollapsibleBlock'
+import { MarkdownView } from '../components/MarkdownView'
+import { chatBridge } from '../lib/chatBridge'
+import { formatToolBody, summarizeToolCall } from '../lib/tools'
+import type { ChatStackParamList } from '../navigation/types'
+import { settingsStorage } from '../storage'
+import { useTheme } from '../theme'
+
+interface ChatScreenProps {
+  route: {
+    params?: ChatStackParamList['Chat']
+  }
+}
+
+type ToolResultEntry = { content: string; is_error: boolean }
+
+type ChatRowTypes = {
+  summary: { summary: string; open: boolean }
+  user: { id: string; text: string }
+  assistant: {
+    id: string
+    thinking: string[]
+    toolCalls: {
+      id: string
+      name: string
+      arguments: unknown
+      result?: ToolResultEntry
+    }[]
+    text: string
+    expandedKey: string
+  }
+  live: {
+    isRunning: boolean
+    activeModel: string | null
+    thinking: string
+    toolCalls: LiveToolCall[]
+    text: string
+    expandedKey: string
+  }
+  error: { message: string }
+  empty: { title: string; subtitle: string }
+  anchor: { epoch: number }
+}
+
+function createChatSource() {
+  return createListDataSource<ChatRowTypes>({
+    isContentEqualByType: {
+      summary: (a, b) => a.data.summary === b.data.summary && a.data.open === b.data.open,
+      user: (a, b) => a.data.id === b.data.id && a.data.text === b.data.text,
+      assistant: (a, b) =>
+        a.data.id === b.data.id &&
+        a.data.text === b.data.text &&
+        a.data.expandedKey === b.data.expandedKey &&
+        a.data.thinking.length === b.data.thinking.length &&
+        a.data.toolCalls.length === b.data.toolCalls.length &&
+        a.data.toolCalls.every(
+          (call, idx) =>
+            call.result?.content === b.data.toolCalls[idx]?.result?.content &&
+            call.result?.is_error === b.data.toolCalls[idx]?.result?.is_error,
+        ),
+      live: (a, b) =>
+        a.data.isRunning === b.data.isRunning &&
+        a.data.activeModel === b.data.activeModel &&
+        a.data.thinking === b.data.thinking &&
+        a.data.text === b.data.text &&
+        a.data.expandedKey === b.data.expandedKey &&
+        a.data.toolCalls.length === b.data.toolCalls.length &&
+        a.data.toolCalls.every(
+          (t, idx) =>
+            t.status === b.data.toolCalls[idx]?.status && t.output === b.data.toolCalls[idx]?.output,
+        ),
+      error: (a, b) => a.data.message === b.data.message,
+      empty: (a, b) => a.data.title === b.data.title && a.data.subtitle === b.data.subtitle,
+      anchor: (a, b) => a.data.epoch === b.data.epoch,
+    },
+  })
+}
+
+export function ChatScreen({ route }: ChatScreenProps) {
+  const insets = useSafeAreaInsets()
+  const keyboardInset = useKeyboardInset()
+  const { colors } = useTheme()
+  const navigation = useNavigation<StackNavigationProp<ChatStackParamList>>()
+
+  const [dataSource] = useState(createChatSource)
+  const [sessionId, setSessionId] = useState<string | undefined>(route.params?.sessionId)
+  const [session, setSession] = useState<SessionRecord | null>(null)
+  const [defaultModelLabel, setDefaultModelLabel] = useState<string>('Default model')
+  const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(null)
+  const [messages, setMessages] = useState<MessageRecord[]>([])
+  const [initialAfterSeq, setInitialAfterSeq] = useState(0)
+  const [initialActiveRunId, setInitialActiveRunId] = useState<string | null>(null)
+  const [loading, setLoading] = useState(() => Boolean(route.params?.sessionId))
+  const [sending, setSending] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [anchorEpoch, setAnchorEpoch] = useState(1)
+  const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({})
+
+  const inputRef = useRef<NativeTextInput | null>(null)
+  const expandedRef = useRef(expandedBlocks)
+  expandedRef.current = expandedBlocks
+  const keyboardOpenRef = useRef(keyboardInset > 0)
+  keyboardOpenRef.current = keyboardInset > 0
+
+  const dismissKeyboardTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.gestureRecognizerShouldBegin = () => keyboardOpenRef.current
+    tap.onTap = () => {
+      void Keyboard.dismiss()
+    }
+    return [tap]
+  }, [])
+
+  const toggleBlock = useCallback((blockId: string) => {
+    setExpandedBlocks((prev) => ({
+      ...prev,
+      [blockId]: !prev[blockId],
+    }))
+  }, [])
+
+  const loadDefaultModel = useCallback(() => {
+    void zhermexApi
+      .getConfig()
+      .then((cfg) => {
+        setDefaultModelLabel(cfg.profile.model.name)
+      })
+      .catch(() => {
+        // Non-fatal
+      })
+  }, [])
+
+  useEffect(() => {
+    loadDefaultModel()
+  }, [loadDefaultModel])
+
+  useEffect(() => {
+    return chatBridge.subscribeModelPicked((model) => {
+      setPendingModelOverride(model)
+      setSession((prev) => (prev ? { ...prev, model_override: model } : prev))
+    })
+  }, [])
+
+  const loadSessionDetail = useCallback(
+    async (id: string, bumpAnchor = false) => {
+      try {
+        const detail = await zhermexApi.getSession(id)
+        setSession(detail.session)
+        setPendingModelOverride(detail.session.model_override)
+        setMessages(detail.messages)
+        settingsStorage.setSessionLastSeq(id, detail.latest_seq)
+        setInitialAfterSeq(detail.latest_seq)
+        setInitialActiveRunId(detail.active_run?.id ?? null)
+        if (detail.session.title) {
+          navigation.setOptions({ title: detail.session.title })
+        }
+        if (bumpAnchor) {
+          setAnchorEpoch((e) => e + 1)
+        }
+        setError(null)
+      } catch (err) {
+        setError(formatNetworkError(err))
+      } finally {
+        setLoading(false)
+      }
+    },
+    [navigation],
+  )
+
+  useEffect(() => {
+    if (sessionId) {
+      void loadSessionDetail(sessionId, true)
+    } else {
+      setLoading(false)
+    }
+  }, [loadSessionDetail, sessionId])
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => {
+      loadDefaultModel()
+      if (sessionId) {
+        void loadSessionDetail(sessionId, false)
+      }
+    })
+    return unsubscribe
+  }, [loadDefaultModel, loadSessionDetail, navigation, sessionId])
+
+  const refreshMessages = useCallback(() => {
+    if (!sessionId) return
+    void zhermexApi
+      .getSession(sessionId)
+      .then((detail) => {
+        setSession(detail.session)
+        setPendingModelOverride(detail.session.model_override)
+        setMessages(detail.messages)
+        if (detail.session.title) {
+          navigation.setOptions({ title: detail.session.title })
+        }
+      })
+      .catch(() => {
+        // Keep current messages on transient refresh failure
+      })
+  }, [navigation, sessionId])
+
+  const stream = useSessionStream({
+    sessionId,
+    enabled: Boolean(sessionId),
+    initialAfterSeq,
+    initialActiveRunId,
+    onMessageCommitted: refreshMessages,
+    onSessionUpdated: (ev) => {
+      if (ev.target_session_id === sessionId) {
+        if (ev.title) {
+          navigation.setOptions({ title: ev.title })
+        }
+        setSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: ev.title ?? prev.title,
+                model_override:
+                  ev.model_override !== undefined ? ev.model_override : prev.model_override,
+              }
+            : prev,
+        )
+      }
+    },
+    onSessionDeleted: (ev) => {
+      if (ev.target_session_id === sessionId) {
+        navigation.goBack()
+      }
+    },
+    onRunSettled: refreshMessages,
+  })
+
+  const toolResults = useMemo(() => {
+    const map = new Map<string, ToolResultEntry>()
+    for (const msg of messages) {
+      if (msg.role !== 'tool') continue
+      for (const part of msg.parts) {
+        if (part.type === 'tool_result') {
+          map.set(part.tool_call_id, {
+            content: part.content,
+            is_error: part.is_error,
+          })
+        }
+      }
+    }
+    return map
+  }, [messages])
+
+  const showLiveAssistant =
+    stream.isRunning ||
+    stream.thinking.length > 0 ||
+    stream.toolCalls.length > 0 ||
+    stream.text.length > 0
+
+  useEffect(() => {
+    const rows: ListItem<ChatRowTypes>[] = []
+
+    if (session?.summary) {
+      rows.push({
+        type: 'summary',
+        key: 'session-summary',
+        data: {
+          summary: session.summary,
+          open: Boolean(expandedBlocks['session-summary']),
+        },
+      })
+    }
+
+    if (loading) {
+      rows.push({
+        type: 'empty',
+        key: 'loading',
+        data: {
+          title: 'Loading conversation…',
+          subtitle: 'Syncing messages from Zhermex.',
+        },
+      })
+    } else if (messages.length === 0 && !showLiveAssistant) {
+      rows.push({
+        type: 'empty',
+        key: 'empty',
+        data: {
+          title: session?.title || 'New conversation',
+          subtitle: 'Ask anything — detached agent runs stream live over SSE.',
+        },
+      })
+    } else {
+      for (const msg of messages) {
+        if (msg.role === 'tool' || msg.role === 'system') continue
+
+        if (msg.role === 'user') {
+          const text = msg.parts
+            .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
+            .map((p) => p.text)
+            .join('\n')
+            .trim()
+          rows.push({
+            type: 'user',
+            key: `u-${msg.id}`,
+            data: { id: msg.id, text: text || '(attachment)' },
+          })
+          continue
+        }
+
+        const thinking = msg.parts
+          .filter((p): p is Extract<ContentPart, { type: 'thinking' }> => p.type === 'thinking')
+          .map((p) => p.text)
+        const toolCalls = msg.parts
+          .filter((p): p is Extract<ContentPart, { type: 'tool_call' }> => p.type === 'tool_call')
+          .map((call) => ({
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            result: toolResults.get(call.id),
+          }))
+        const text = msg.parts
+          .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
+          .map((p) => p.text)
+          .join('\n')
+          .trim()
+
+        if (thinking.length === 0 && toolCalls.length === 0 && text.length === 0) continue
+
+        const keysForRow: string[] = []
+        thinking.forEach((_, idx) => {
+          const k = `thinking-${msg.id}-${idx}`
+          if (expandedBlocks[k]) keysForRow.push(k)
+        })
+        toolCalls.forEach((c) => {
+          const k = `tool-${c.id}`
+          if (expandedBlocks[k]) keysForRow.push(k)
+        })
+
+        rows.push({
+          type: 'assistant',
+          key: `a-${msg.id}`,
+          data: {
+            id: msg.id,
+            thinking,
+            toolCalls,
+            text,
+            expandedKey: keysForRow.join(','),
+          },
+        })
+      }
+    }
+
+    if (showLiveAssistant) {
+      const liveKeys: string[] = []
+      if (expandedBlocks['live-thinking']) liveKeys.push('live-thinking')
+      for (const tc of stream.toolCalls) {
+        const k = `live-tool-${tc.id}`
+        if (expandedBlocks[k]) liveKeys.push(k)
+      }
+      rows.push({
+        type: 'live',
+        key: 'live-assistant',
+        data: {
+          isRunning: stream.isRunning,
+          activeModel: stream.activeModel,
+          thinking: stream.thinking,
+          toolCalls: stream.toolCalls,
+          text: stream.text,
+          expandedKey: liveKeys.join(','),
+        },
+      })
+    }
+
+    const activeError = error ?? stream.error
+    if (activeError) {
+      rows.push({
+        type: 'error',
+        key: 'chat-error',
+        data: { message: activeError },
+      })
+    }
+
+    rows.push({
+      type: 'anchor',
+      key: `bottom-${anchorEpoch}`,
+      data: { epoch: anchorEpoch },
+    })
+
+    dataSource.replaceData(rows)
+  }, [
+    anchorEpoch,
+    dataSource,
+    error,
+    expandedBlocks,
+    loading,
+    messages,
+    session?.summary,
+    session?.title,
+    showLiveAssistant,
+    stream.activeModel,
+    stream.error,
+    stream.isRunning,
+    stream.text,
+    stream.thinking,
+    stream.toolCalls,
+    toolResults,
+  ])
+
+  const handleSend = useCallback(async () => {
+    const text = draft.trim()
+    if (text.length === 0 || sending) return
+
+    setSending(true)
+    setError(null)
+    setDraft('')
+    inputRef.current?.setText('')
+    await Keyboard.dismiss()
+
+    try {
+      let targetSessionId = sessionId
+      if (!targetSessionId) {
+        const created = await zhermexApi.createSession(
+          undefined,
+          pendingModelOverride ?? undefined,
+        )
+        targetSessionId = created.id
+        setSession(created)
+        setSessionId(created.id)
+        navigation.setOptions({ title: created.title || 'Chat' })
+      }
+
+      const optimisticMessage: MessageRecord = {
+        id: `optimistic-${Date.now()}`,
+        session_id: targetSessionId,
+        run_id: null,
+        role: 'user',
+        parts: [{ type: 'text', text }],
+        usage: null,
+        created_at: new Date().toISOString(),
+      }
+      setMessages((prev) => [...prev, optimisticMessage])
+      setAnchorEpoch((e) => e + 1)
+
+      const sent = await zhermexApi.sendMessage(targetSessionId, text)
+      setInitialActiveRunId(sent.run_id)
+    } catch (err) {
+      setError(formatNetworkError(err))
+      setDraft(text)
+      inputRef.current?.setText(text)
+    } finally {
+      setSending(false)
+    }
+  }, [draft, navigation, pendingModelOverride, sending, sessionId])
+
+  const handleCancel = useCallback(async () => {
+    const runId = stream.activeRunId
+    if (!runId) return
+    try {
+      await zhermexApi.cancelRun(runId)
+    } catch (err) {
+      setError(formatNetworkError(err))
+    }
+  }, [stream.activeRunId])
+
+  const activeModel = session?.model_override ?? pendingModelOverride
+  const isRunningRun = Boolean(stream.isRunning && stream.activeRunId)
+  const canSend = !sending && draft.trim().length > 0
+
+  const modelChipTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = () => {
+      void Keyboard.dismiss()
+      navigation.push('ModelPicker', {
+        sessionId,
+        currentModel: activeModel,
+      })
+    }
+    return [tap]
+  }, [activeModel, navigation, sessionId])
+
+  const actionButtonTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = () => {
+      if (isRunningRun) {
+        void handleCancel()
+      } else if (canSend) {
+        void handleSend()
+      }
+    }
+    return [tap]
+  }, [canSend, handleCancel, handleSend, isRunningRun])
+
+  const renderers = useMemo<ListRenderers<ChatRowTypes>>(
+    () => ({
+      summary: ({ item }) => (
+        <View layout={{ paddingHorizontal: 16, paddingTop: 10 }}>
+          <CollapsibleBlock
+            title="Compacted conversation summary"
+            subtitle="context"
+            statusColor={colors.accent}
+            content={item.data.summary}
+            open={item.data.open}
+            onToggle={() => toggleBlock('session-summary')}
+          />
+        </View>
+      ),
+      user: ({ item }) => (
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 6, alignItems: 'flex-end' }}>
+          <View
+            layout={{ maxWidth: '84%', paddingHorizontal: 15, paddingVertical: 10 }}
+            style={{
+              background: colors.userBubble,
+              cornerRadius: 20,
+            }}
+          >
+            <Text fontSize={16} lineHeight={22} color={colors.userBubbleText}>
+              {item.data.text}
+            </Text>
+          </View>
+        </View>
+      ),
+      assistant: ({ item }) => (
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: 'stretch' }}>
+          {item.data.thinking.map((text, idx) => {
+            const key = `thinking-${item.data.id}-${idx}`
+            return (
+              <CollapsibleBlock
+                key={key}
+                title="Thought"
+                subtitle={`${text.length} chars`}
+                content={text}
+                open={Boolean(expandedRef.current[key])}
+                onToggle={() => toggleBlock(key)}
+              />
+            )
+          })}
+
+          {item.data.toolCalls.map((call) => {
+            const key = `tool-${call.id}`
+            const statusColor = call.result
+              ? call.result.is_error
+                ? colors.error
+                : colors.success
+              : colors.warning
+            const subtitle = call.result ? (call.result.is_error ? 'error' : 'done') : 'pending'
+            return (
+              <CollapsibleBlock
+                key={key}
+                title={summarizeToolCall(call.name, call.arguments)}
+                subtitle={subtitle}
+                statusColor={statusColor}
+                content={formatToolBody(call.arguments, call.result?.content ?? '')}
+                open={Boolean(expandedRef.current[key])}
+                onToggle={() => toggleBlock(key)}
+              />
+            )
+          })}
+
+          {item.data.text.length > 0 ? <MarkdownView content={item.data.text} /> : null}
+        </View>
+      ),
+      live: ({ item }) => (
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: 'stretch' }}>
+          {item.data.thinking.length > 0 ? (
+            <CollapsibleBlock
+              title={item.data.isRunning ? 'Thinking…' : 'Thought'}
+              subtitle={`${item.data.thinking.length} chars`}
+              statusColor={item.data.isRunning ? colors.warning : colors.success}
+              content={item.data.thinking}
+              open={Boolean(expandedRef.current['live-thinking'])}
+              onToggle={() => toggleBlock('live-thinking')}
+            />
+          ) : null}
+
+          {item.data.toolCalls.map((tool) => {
+            const key = `live-tool-${tool.id}`
+            const statusColor =
+              tool.status === 'error'
+                ? colors.error
+                : tool.status === 'done'
+                  ? colors.success
+                  : colors.warning
+            return (
+              <CollapsibleBlock
+                key={key}
+                title={summarizeToolCall(tool.name, tool.arguments)}
+                subtitle={tool.status}
+                statusColor={statusColor}
+                content={formatToolBody(tool.arguments, tool.output)}
+                open={Boolean(expandedRef.current[key])}
+                onToggle={() => toggleBlock(key)}
+              />
+            )
+          })}
+
+          {item.data.text.length > 0 ? (
+            <MarkdownView content={item.data.text} />
+          ) : item.data.isRunning ? (
+            <Text fontSize={14} color={colors.textMuted}>
+              {item.data.activeModel ? `Running (${item.data.activeModel})…` : 'Thinking…'}
+            </Text>
+          ) : null}
+        </View>
+      ),
+      error: ({ item }) => (
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 6 }}>
+          <View
+            layout={{ padding: 12, borderWidth: 1 }}
+            style={{
+              background: colors.surface,
+              borderColor: colors.error,
+              cornerRadius: 14,
+            }}
+          >
+            <Text fontSize={13} color={colors.error}>
+              {item.data.message}
+            </Text>
+          </View>
+        </View>
+      ),
+      empty: ({ item }) => (
+        <View layout={{ paddingVertical: 72, paddingHorizontal: 28, alignItems: 'center' }}>
+          <Text fontSize={19} fontWeight="semibold" color={colors.text} textAlign="center">
+            {item.data.title}
+          </Text>
+          <Text
+            fontSize={14}
+            lineHeight={20}
+            color={colors.textMuted}
+            textAlign="center"
+            layout={{ marginTop: 8 }}
+          >
+            {item.data.subtitle}
+          </Text>
+        </View>
+      ),
+      anchor: () => <View layout={{ height: 12 }} />,
+    }),
+    [colors, toggleBlock],
+  )
+
+  const anchorItem = useMemo(
+    () => ({
+      type: 'anchor' as const,
+      key: `bottom-${anchorEpoch}`,
+      alignment: 1,
+    }),
+    [anchorEpoch],
+  )
+
+  const composerBottom = insets.bottom + keyboardInset + 8
+  const glassCardFallback = isLiquidGlassSupported ? undefined : colors.surface
+
+  const statusDotColor = !sessionId
+    ? colors.textMuted
+    : stream.isRunning
+      ? colors.warning
+      : stream.connected
+        ? colors.success
+        : colors.textMuted
+
+  const sendButtonBg = isRunningRun
+    ? colors.error
+    : canSend
+      ? colors.accent
+      : isLiquidGlassSupported
+        ? undefined
+        : colors.surfaceMuted
+
+  const sendIconTint = isRunningRun
+    ? 0xffffffff
+    : canSend
+      ? colors.accentText
+      : colors.textMuted
+
+  return (
+    <View layout={{ flex: 1 }} style={{ background: colors.background }}>
+      <List
+        dataSource={dataSource}
+        renderers={renderers}
+        anchorItem={anchorItem}
+        estimatedItemSize={72}
+        contentPadding={{
+          top: insets.top + 8,
+          bottom: composerBottom + 116,
+        }}
+        gestureRecognizers={dismissKeyboardTap}
+        layout={{ flex: 1 }}
+      />
+
+      <View
+        layout={{
+          position: 'absolute',
+          left: 12,
+          right: 12,
+          bottom: composerBottom,
+        }}
+      >
+        <LiquidGlassView
+          effect="regular"
+          style={{
+            cornerRadius: 26,
+            background: glassCardFallback,
+          }}
+          layout={{
+            paddingTop: 10,
+            paddingBottom: 10,
+            paddingHorizontal: 12,
+          }}
+        >
+          <TextInput
+            ref={inputRef}
+            multiline
+            placeholder="Message Zhermex…"
+            layout={{
+              height: undefined,
+              minHeight: 38,
+              maxHeight: 160,
+              paddingHorizontal: 6,
+              paddingVertical: 4,
+            }}
+            onTextChanged={(c) => setDraft(c.text)}
+          />
+
+          <View
+            layout={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginTop: 8,
+              gap: 10,
+            }}
+          >
+            <View
+              layout={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                gap: 6,
+                flexShrink: 1,
+              }}
+              style={{
+                cornerRadius: 16,
+              }}
+              gestureRecognizers={modelChipTap}
+            >
+              <View
+                layout={{ width: 7, height: 7 }}
+                style={{ background: statusDotColor, cornerRadius: 4 }}
+              />
+              <Text
+                fontSize={13}
+                fontWeight="medium"
+                color={colors.textMuted}
+                numberOfLines={1}
+                layout={{ flexShrink: 1 }}
+              >
+                {activeModel || defaultModelLabel}
+              </Text>
+              <Text fontSize={11} color={colors.textMuted}>
+                ▾
+              </Text>
+            </View>
+
+            <LiquidGlassView
+              interactive={isRunningRun || canSend}
+              tintColor={isRunningRun || canSend ? sendButtonBg : undefined}
+              style={{
+                cornerRadius: 18,
+                background: isLiquidGlassSupported
+                  ? isRunningRun || canSend
+                    ? sendButtonBg
+                    : undefined
+                  : sendButtonBg,
+                opacity: isRunningRun || canSend ? 1 : 0.6,
+              }}
+              layout={{
+                width: 36,
+                height: 36,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              gestureRecognizers={actionButtonTap}
+            >
+              <Image
+                image={isRunningRun ? stopIcon : arrowUpIcon}
+                resizeMode="contain"
+                layout={{ width: isRunningRun ? 15 : 18, height: isRunningRun ? 15 : 18 }}
+                style={{ tintColor: sendIconTint }}
+              />
+            </LiquidGlassView>
+          </View>
+        </LiquidGlassView>
+      </View>
+    </View>
+  )
+}

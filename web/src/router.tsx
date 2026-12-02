@@ -10,9 +10,8 @@ import {
   SignOutIcon,
   SunIcon,
   TrashIcon,
-} from "@phosphor-icons/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+} from "@phosphor-icons/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Link,
   Outlet,
@@ -22,18 +21,20 @@ import {
   redirect,
   useNavigate,
   useRouterState,
-} from "@tanstack/react-router";
-import { AuthGate } from "@/components/AuthGate";
-import { NewChatView, SessionChatView } from "@/components/ChatView";
-import { CronsPage } from "@/components/CronsPage";
-import { MemoryPage } from "@/components/MemoryPage";
-import { ProfileSwitcher } from "@/components/ProfileSwitcher";
-import { SessionSearchDialog } from "@/components/SessionSearchDialog";
-import { isSettingsTab, SettingsPage } from "@/components/SettingsPage";
-import { SkillsPage } from "@/components/SkillsPage";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
+} from "@tanstack/react-router"
+import { useState } from "react"
+
+import { AuthGate } from "@/components/AuthGate"
+import { NewChatView, SessionChatView } from "@/components/ChatView"
+import { CronsPage } from "@/components/CronsPage"
+import { MemoryPage } from "@/components/MemoryPage"
+import { ProfileSwitcher } from "@/components/ProfileSwitcher"
+import { SessionSearchDialog } from "@/components/SessionSearchDialog"
+import { isSettingsTab, SettingsPage } from "@/components/SettingsPage"
+import { SkillsPage } from "@/components/SkillsPage"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Separator } from "@/components/ui/separator"
 import {
   Sidebar,
   SidebarContent,
@@ -51,38 +52,38 @@ import {
   SidebarSeparator,
   SidebarTrigger,
   useSidebar,
-} from "@/components/ui/sidebar";
-import { api, setActiveProfileSlug } from "@/lib/api";
-import { type ThemeMode, useTheme } from "@/lib/theme";
+} from "@/components/ui/sidebar"
+import { api, setActiveProfileSlug } from "@/lib/api"
+import { type ThemeMode, useTheme } from "@/lib/theme"
 
 const configNavItems = [
   { to: "/memory" as const, label: "Memory & Soul", icon: BrainIcon },
   { to: "/skills" as const, label: "Skills", icon: BookOpenIcon },
   { to: "/crons" as const, label: "Crons", icon: ClockIcon },
   { to: "/settings" as const, label: "Settings", icon: GearIcon },
-];
+]
 
-const RECENT_SESSIONS_LIMIT = 15;
-const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions";
+const RECENT_SESSIONS_LIMIT = 15
+const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
 
 function readShowCronSessions(): boolean {
   try {
-    return localStorage.getItem(SHOW_CRON_SESSIONS_KEY) === "true";
+    return localStorage.getItem(SHOW_CRON_SESSIONS_KEY) === "true"
   } catch {
-    return false;
+    return false
   }
 }
 
 function ThemeIcon({ mode }: { mode: ThemeMode }) {
-  if (mode === "light") return <SunIcon className="size-4" />;
-  if (mode === "dark") return <MoonIcon className="size-4" />;
-  return <DesktopIcon className="size-4" />;
+  if (mode === "light") return <SunIcon className="size-4" />
+  if (mode === "dark") return <MoonIcon className="size-4" />
+  return <DesktopIcon className="size-4" />
 }
 
 function themeLabel(mode: ThemeMode) {
-  if (mode === "light") return "Theme: Light (click for Dark)";
-  if (mode === "dark") return "Theme: Dark (click for System)";
-  return "Theme: System (click for Light)";
+  if (mode === "light") return "Theme: Light (click for Dark)"
+  if (mode === "dark") return "Theme: Dark (click for System)"
+  return "Theme: System (click for Light)"
 }
 
 function AppSidebar({
@@ -91,48 +92,48 @@ function AppSidebar({
   version,
   onLogout,
 }: {
-  username: string;
-  profileSlug: string;
-  version?: string;
-  onLogout: () => void;
+  username: string
+  profileSlug: string
+  version?: string
+  onLogout: () => void
 }) {
-  const navigate = useNavigate();
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { setOpenMobile } = useSidebar();
-  const { mode, cycleMode } = useTheme();
-  const [showCronSessions, setShowCronSessions] = useState<boolean>(readShowCronSessions);
+  const navigate = useNavigate()
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const { setOpenMobile } = useSidebar()
+  const { mode, cycleMode } = useTheme()
+  const [showCronSessions, setShowCronSessions] = useState<boolean>(readShowCronSessions)
 
   const toggleShowCronSessions = () => {
     setShowCronSessions((prev) => {
-      const next = !prev;
+      const next = !prev
       try {
-        localStorage.setItem(SHOW_CRON_SESSIONS_KEY, String(next));
+        localStorage.setItem(SHOW_CRON_SESSIONS_KEY, String(next))
       } catch {
         // ignore storage errors
       }
-      return next;
-    });
-  };
+      return next
+    })
+  }
 
-  const queryClient = useQueryClient();
+  const queryClient = useQueryClient()
   const sessionsQuery = useQuery({
     queryKey: ["sessions", RECENT_SESSIONS_LIMIT, showCronSessions],
     queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions),
     refetchInterval: 10_000,
-  });
+  })
 
   const deleteSessionMutation = useMutation({
     mutationFn: (sessionId: string) => api.deleteSession(sessionId),
     onSuccess: (_data, deletedId) => {
-      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["sessions"] })
       if (pathname === `/sessions/${deletedId}`) {
-        navigate({ to: "/" });
+        navigate({ to: "/" })
       }
     },
-  });
+  })
 
-  const sessions = sessionsQuery.data ?? [];
-  const closeMobile = () => setOpenMobile(false);
+  const sessions = sessionsQuery.data ?? []
+  const closeMobile = () => setOpenMobile(false)
 
   return (
     <Sidebar>
@@ -164,8 +165,8 @@ function AppSidebar({
               variant="secondary"
               className="w-full justify-start gap-2"
               onClick={() => {
-                closeMobile();
-                navigate({ to: "/" });
+                closeMobile()
+                navigate({ to: "/" })
               }}
             >
               <PlusIcon className="size-4" />
@@ -206,8 +207,8 @@ function AppSidebar({
                 <p className="px-2 py-2 text-xs text-muted-foreground">No sessions yet.</p>
               ) : (
                 sessions.map((session) => {
-                  const target = `/sessions/${session.id}`;
-                  const isActive = pathname === target;
+                  const target = `/sessions/${session.id}`
+                  const isActive = pathname === target
                   return (
                     <SidebarMenuItem key={session.id} className="group/session min-w-0">
                       <SidebarMenuButton
@@ -236,9 +237,9 @@ function AppSidebar({
                         title="Delete session"
                         disabled={deleteSessionMutation.isPending}
                         onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          deleteSessionMutation.mutate(session.id);
+                          e.preventDefault()
+                          e.stopPropagation()
+                          deleteSessionMutation.mutate(session.id)
                         }}
                         className={`absolute top-1/2 right-1 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-destructive ${
                           isActive
@@ -249,7 +250,7 @@ function AppSidebar({
                         <TrashIcon className="size-3.5" />
                       </button>
                     </SidebarMenuItem>
-                  );
+                  )
                 })
               )}
             </SidebarMenu>
@@ -310,11 +311,11 @@ function AppSidebar({
         </div>
       </SidebarFooter>
     </Sidebar>
-  );
+  )
 }
 
 function MobileHeader() {
-  const navigate = useNavigate();
+  const navigate = useNavigate()
   return (
     <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-background/95 px-3 backdrop-blur-sm md:hidden">
       <div className="flex items-center gap-2">
@@ -336,39 +337,39 @@ function MobileHeader() {
         <PlusIcon className="size-5" />
       </Button>
     </header>
-  );
+  )
 }
 
 function AppShell() {
-  const queryClient = useQueryClient();
+  const queryClient = useQueryClient()
 
   const authQuery = useQuery({
     queryKey: ["auth-status"],
     queryFn: api.authStatus,
     retry: false,
-  });
+  })
 
   const healthQuery = useQuery({
     queryKey: ["health"],
     queryFn: api.health,
     refetchInterval: 30_000,
-  });
+  })
 
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
-      setActiveProfileSlug(null);
-      queryClient.clear();
-      queryClient.invalidateQueries({ queryKey: ["auth-status"] });
+      setActiveProfileSlug(null)
+      queryClient.clear()
+      queryClient.invalidateQueries({ queryKey: ["auth-status"] })
     },
-  });
+  })
 
   if (authQuery.isLoading) {
     return (
       <div className="flex min-h-dvh items-center justify-center text-sm text-muted-foreground">
         Connecting to Zhermex...
       </div>
-    );
+    )
   }
 
   if (authQuery.isError || !authQuery.data) {
@@ -376,14 +377,14 @@ function AppShell() {
       <div className="flex min-h-dvh items-center justify-center p-4 text-center text-sm text-destructive">
         Unable to reach Zhermex API. Check that the daemon is running.
       </div>
-    );
+    )
   }
 
   if (authQuery.data.needs_setup || !authQuery.data.authenticated) {
-    return <AuthGate needsSetup={authQuery.data.needs_setup} />;
+    return <AuthGate needsSetup={authQuery.data.needs_setup} />
   }
 
-  const { user, active_profile: activeProfile } = authQuery.data;
+  const { user, active_profile: activeProfile } = authQuery.data
 
   return (
     <SidebarProvider className="h-dvh overflow-hidden">
@@ -400,51 +401,51 @@ function AppShell() {
         </main>
       </SidebarInset>
     </SidebarProvider>
-  );
+  )
 }
 
 function SessionPage() {
-  const { sessionId } = sessionRoute.useParams();
-  return <SessionChatView key={sessionId} sessionId={sessionId} />;
+  const { sessionId } = sessionRoute.useParams()
+  return <SessionChatView key={sessionId} sessionId={sessionId} />
 }
 
 const rootRoute = createRootRoute({
   component: AppShell,
-});
+})
 
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   component: NewChatView,
-});
+})
 
 const sessionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/sessions/$sessionId",
   component: SessionPage,
-});
+})
 
 const memoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/memory",
   component: MemoryPage,
-});
+})
 
 const skillsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/skills",
   component: SkillsPage,
-});
+})
 
 const cronsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/crons",
   component: CronsPage,
-});
+})
 
 function SettingsTabPage() {
-  const { tab } = settingsTabRoute.useParams();
-  return <SettingsPage tab={isSettingsTab(tab) ? tab : "profile"} />;
+  const { tab } = settingsTabRoute.useParams()
+  return <SettingsPage tab={isSettingsTab(tab) ? tab : "profile"} />
 }
 
 const settingsRoute = createRoute({
@@ -455,9 +456,9 @@ const settingsRoute = createRoute({
       to: "/settings/$tab",
       params: { tab: "profile" },
       replace: true,
-    });
+    })
   },
-});
+})
 
 const settingsTabRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -468,11 +469,11 @@ const settingsTabRoute = createRoute({
         to: "/settings/$tab",
         params: { tab: "profile" },
         replace: true,
-      });
+      })
     }
   },
   component: SettingsTabPage,
-});
+})
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
@@ -482,12 +483,12 @@ const routeTree = rootRoute.addChildren([
   cronsRoute,
   settingsRoute,
   settingsTabRoute,
-]);
+])
 
-export const router = createRouter({ routeTree });
+export const router = createRouter({ routeTree })
 
 declare module "@tanstack/react-router" {
   interface Register {
-    router: typeof router;
+    router: typeof router
   }
 }
