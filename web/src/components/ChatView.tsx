@@ -17,20 +17,11 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, type KeyboardEvent, useMemo, useState } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { HighlightedCodeBlock, MarkdownMessage } from "@/components/MarkdownMessage";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
-import {
-  CodeBlock,
-  CodeBlockActions,
-  CodeBlockContent,
-  CodeBlockCopyButton,
-  CodeBlockHeader,
-  CodeBlockTitle,
-} from "@/components/ui/code-block";
 import {
   Empty,
   EmptyDescription,
@@ -175,29 +166,23 @@ function ToolCallTrace({
           </TraceLine>
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent className="space-y-2">
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>{name} · input</CodeBlockTitle>
-              <CodeBlockActions>
-                <CodeBlockCopyButton value={formattedArgs} />
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent wrap className="max-h-48">
-              {formattedArgs}
-            </CodeBlockContent>
-          </CodeBlock>
+          <HighlightedCodeBlock
+            code={formattedArgs}
+            language="json"
+            title={`${name} · input`}
+            wrap
+            contentClassName="max-h-48"
+          />
           {output !== undefined && output.length > 0 && (
-            <CodeBlock size="sm" variant={status === "error" ? "destructive" : "default"}>
-              <CodeBlockHeader>
-                <CodeBlockTitle>{status === "error" ? "error" : "output"}</CodeBlockTitle>
-                <CodeBlockActions>
-                  <CodeBlockCopyButton value={output} />
-                </CodeBlockActions>
-              </CodeBlockHeader>
-              <CodeBlockContent wrap className="max-h-64">
-                {output}
-              </CodeBlockContent>
-            </CodeBlock>
+            <HighlightedCodeBlock
+              code={output}
+              language="ansi"
+              title={status === "error" ? "error" : "output"}
+              variant={status === "error" ? "destructive" : "default"}
+              wrap
+              isIncomplete={status === "running"}
+              contentClassName="max-h-64"
+            />
           )}
         </TraceCollapsibleContent>
       </TraceCollapsible>
@@ -222,82 +207,6 @@ function ReasoningTrace({ text, streaming = false }: { text: string; streaming?:
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>
-  );
-}
-
-function MarkdownBody({ content }: { content: string }) {
-  return (
-    <div className="space-y-2.5 text-sm leading-relaxed break-words">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-          ul: ({ children }) => <ul className="list-disc space-y-1 pl-5">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal space-y-1 pl-5">{children}</ol>,
-          h1: ({ children }) => <h1 className="text-base font-semibold">{children}</h1>,
-          h2: ({ children }) => <h2 className="text-sm font-semibold">{children}</h2>,
-          h3: ({ children }) => <h3 className="text-sm font-medium">{children}</h3>,
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              className="text-primary underline underline-offset-2 hover:opacity-80"
-            >
-              {children}
-            </a>
-          ),
-          code: ({ className, children }) => {
-            const match = /language-([\w-]+)/.exec(className ?? "");
-            const raw = String(children).replace(/\n$/, "");
-            if (match || raw.includes("\n")) {
-              return (
-                <CodeBlock size="sm" className="my-2">
-                  {match && (
-                    <CodeBlockHeader>
-                      <CodeBlockTitle>{match[1]}</CodeBlockTitle>
-                      <CodeBlockActions>
-                        <CodeBlockCopyButton value={raw} />
-                      </CodeBlockActions>
-                    </CodeBlockHeader>
-                  )}
-                  {!match && (
-                    <CodeBlockActions>
-                      <CodeBlockCopyButton value={raw} />
-                    </CodeBlockActions>
-                  )}
-                  <CodeBlockContent>{raw}</CodeBlockContent>
-                </CodeBlock>
-              );
-            }
-            return (
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">
-                {children}
-              </code>
-            );
-          },
-          pre: ({ children }) => <>{children}</>,
-          blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-primary/50 pl-3 text-muted-foreground italic">
-              {children}
-            </blockquote>
-          ),
-          table: ({ children }) => (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">{children}</table>
-            </div>
-          ),
-          th: ({ children }) => (
-            <th className="border border-border bg-muted/50 px-2.5 py-1.5 text-left font-medium">
-              {children}
-            </th>
-          ),
-          td: ({ children }) => <td className="border border-border px-2.5 py-1.5">{children}</td>,
-        }}
-      >
-        {content}
-      </Markdown>
-    </div>
   );
 }
 
@@ -358,7 +267,7 @@ function MessageRow({
           {text && (
             <Bubble variant="ghost">
               <BubbleContent className="w-full">
-                <MarkdownBody content={text} />
+                <MarkdownMessage content={text} />
               </BubbleContent>
             </Bubble>
           )}
@@ -717,7 +626,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                     {stream.text && (
                       <Bubble variant="ghost">
                         <BubbleContent className="w-full">
-                          <MarkdownBody content={stream.text} />
+                          <MarkdownMessage content={stream.text} isStreaming={isRunning} />
                         </BubbleContent>
                       </Bubble>
                     )}
