@@ -186,14 +186,50 @@ function statusVariant(status: string | null): "default" | "secondary" | "destru
 function CronFormDialog({
   open,
   onOpenChange,
+  formSession,
   editing,
   notifiers,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  formSession: number;
   editing: CronRecord | null;
   notifiers: string[];
+  onSaved: (msg: string) => void;
+}) {
+  return (
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
+      <ResponsiveDialogContent className="sm:max-w-xl">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>{editing ? "Edit Cron" : "New Cron"}</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
+            Schedule an autonomous agent prompt (with optional zero-token preflight) or a direct
+            shell script.
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
+
+        <CronFormBody
+          key={formSession}
+          editing={editing}
+          notifiers={notifiers}
+          onClose={() => onOpenChange(false)}
+          onSaved={onSaved}
+        />
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  );
+}
+
+function CronFormBody({
+  editing,
+  notifiers,
+  onClose,
+  onSaved,
+}: {
+  editing: CronRecord | null;
+  notifiers: string[];
+  onClose: () => void;
   onSaved: (msg: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -235,7 +271,7 @@ function CronFormDialog({
       if (editing) {
         queryClient.invalidateQueries({ queryKey: ["cron", editing.id] });
       }
-      onOpenChange(false);
+      onClose();
       onSaved(editing ? `Updated cron '${cron.name}'.` : `Created cron '${cron.name}'.`);
     },
     onError: (err) => {
@@ -252,16 +288,6 @@ function CronFormDialog({
   });
 
   return (
-    <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
-      <ResponsiveDialogContent className="sm:max-w-xl">
-        <ResponsiveDialogHeader>
-          <ResponsiveDialogTitle>{editing ? "Edit Cron" : "New Cron"}</ResponsiveDialogTitle>
-          <ResponsiveDialogDescription>
-            Schedule an autonomous agent prompt (with optional zero-token preflight) or a direct
-            shell script.
-          </ResponsiveDialogDescription>
-        </ResponsiveDialogHeader>
-
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -545,7 +571,7 @@ function CronFormDialog({
           </ResponsiveDialogBody>
 
           <ResponsiveDialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" disabled={saveMutation.isPending}>
@@ -553,8 +579,6 @@ function CronFormDialog({
             </Button>
           </ResponsiveDialogFooter>
         </form>
-      </ResponsiveDialogContent>
-    </ResponsiveDialog>
   );
 }
 
@@ -783,6 +807,7 @@ function CronCard({
 
 export function CronsPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [formSession, setFormSession] = useState(0);
   const [editing, setEditing] = useState<CronRecord | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -822,6 +847,7 @@ export function CronsPage() {
             size="sm"
             onClick={() => {
               setEditing(null);
+              setFormSession((n) => n + 1);
               setDialogOpen(true);
             }}
           >
@@ -872,6 +898,7 @@ export function CronsPage() {
                 cron={cron}
                 onEdit={() => {
                   setEditing(cron);
+                  setFormSession((n) => n + 1);
                   setDialogOpen(true);
                 }}
                 onFlash={flashSuccess}
@@ -885,9 +912,9 @@ export function CronsPage() {
         )}
 
         <CronFormDialog
-          key={editing ? `${editing.id}-${editing.updated_at}` : dialogOpen ? "new-open" : "new"}
           open={dialogOpen}
           onOpenChange={setDialogOpen}
+          formSession={formSession}
           editing={editing}
           notifiers={notifiers}
           onSaved={flashSuccess}
