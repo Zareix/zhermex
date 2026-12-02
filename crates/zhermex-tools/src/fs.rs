@@ -13,7 +13,7 @@ use zhermex_core::{Result, ZhermexError};
 
 const MAX_READ_BYTES: usize = 256 * 1024;
 
-pub(crate) fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
+pub fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
     let p = Path::new(raw);
     if p.is_absolute() {
         p.to_path_buf()

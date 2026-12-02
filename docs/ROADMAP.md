@@ -56,10 +56,10 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 
 **Objectif** : parité fonctionnelle avec ton usage Hermes (`donsetch`, `bladebro`, crons `prompt` & `script`).
 
-- [ ] `McpClientManager` via `rmcp` (`stdio` + `Streamable HTTP`) : découverte dynamique, préfixage `mcp__<server>__*`, hot-reload déclenchable par l'agent ou l'API.
-- [ ] `CronEngine` : planification `croner` + timezones, crons `script` (0 token) et `prompt` (skills pré-chargés + `preflight` anti-gaspillage de tokens), historique `cron_runs`, notifications Bark (`on_error`, `on_output`, `always`).
-- [ ] Outil `cron_manage` + endpoints REST `/crons` et `/mcp`.
-- [ ] Webapp : page `/crons` (création, pause/resume, Run now, logs) + statut/reload MCP dans `/settings`.
+- [x] `McpClientManager` via `rmcp` (`stdio` + `Streamable HTTP`) : découverte dynamique, préfixage `mcp__<server>__*`, hot-reload déclenchable par l'agent (`mcp_reload`) ou l'API (`/mcp/reload`).
+- [x] `CronEngine` : planification `croner` + timezones (`chrono-tz`), crons `script` (0 token) et `prompt` (skills pré-chargés + `preflight` anti-gaspillage de tokens), historique `cron_runs`, notifications Bark (`never`, `on_error`, `on_output`, `always`).
+- [x] Outil `cron_manage` + endpoints REST `/crons` et `/mcp`.
+- [x] Webapp : page `/crons` (création, pause/resume, Run now, logs) + statut/reload MCP dans `/settings` (onglet MCP).
 
 ---
 
@@ -70,4 +70,4 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [ ] Compaction automatique des sessions longues (résumé structuré stocké sur la session).
 - [ ] Génération & validation `/api/v1/openapi.json` (`utoipa`) pour génération du client Swift iOS + doc `docs/API.md`.
 - [ ] Switcher multi-profils dans la Webapp + gestion des tokens API personnels (pour app iOS).
-- [ ] Packaging & déploiement : service systemd / module NixOS, doc `docs/DEPLOYMENT.md`.
+- [ ] Packaging & déploiement (CI GitHub Actions) : binaire autonome (releases) + image conteneur (`Dockerfile`, publication GHCR, `compose.yaml`), doc `docs/DEPLOYMENT.md`.

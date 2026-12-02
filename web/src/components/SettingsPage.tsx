@@ -6,6 +6,7 @@ import {
   FloppyDiskIcon,
   KeyIcon,
   PaperPlaneTiltIcon,
+  PlugsConnectedIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   TrashIcon,
@@ -14,6 +15,7 @@ import {
 import { useForm } from "@tanstack/react-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
+import { McpSettingsTab } from "@/components/McpSettingsTab";
 import { ProviderModelField } from "@/components/ModelSelector";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -1076,6 +1078,10 @@ export function SettingsPage() {
               <SlidersHorizontalIcon className="size-3.5" />
               <span>Agent & Profile</span>
             </TabsTrigger>
+            <TabsTrigger value="mcp">
+              <PlugsConnectedIcon className="size-3.5" />
+              <span>MCP</span>
+            </TabsTrigger>
             <TabsTrigger value="global">
               <BellIcon className="size-3.5" />
               <span>Providers & Notifiers</span>
@@ -1100,6 +1106,26 @@ export function SettingsPage() {
                 isSaving={saveConfigMutation.isPending}
                 onSave={async (profile) => {
                   await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                }}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent value="mcp" className="mt-4">
+            {configQuery.isLoading || !configQuery.data ? (
+              <Skeleton className="h-96 w-full rounded-xl" />
+            ) : (
+              <McpSettingsTab
+                key={configQuery.data.profile_yaml}
+                data={configQuery.data}
+                isSaving={saveConfigMutation.isPending}
+                onSaveProfile={async (profile) => {
+                  await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                }}
+                onFlash={flashSuccess}
+                onError={(msg) => {
+                  setStatusMsg(null);
+                  setErrorMsg(msg);
                 }}
               />
             )}

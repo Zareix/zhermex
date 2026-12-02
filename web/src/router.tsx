@@ -22,13 +22,13 @@ import {
 } from "@tanstack/react-router";
 import { AuthGate } from "@/components/AuthGate";
 import { NewChatView, SessionChatView } from "@/components/ChatView";
+import { CronsPage } from "@/components/CronsPage";
 import { MemoryPage } from "@/components/MemoryPage";
 import { SessionSearchDialog } from "@/components/SessionSearchDialog";
 import { SettingsPage } from "@/components/SettingsPage";
 import { SkillsPage } from "@/components/SkillsPage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -323,38 +323,6 @@ function AppShell() {
   );
 }
 
-function PlaceholderPage({
-  title,
-  phase,
-  description,
-}: {
-  title: string;
-  phase: string;
-  description: string;
-}) {
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
-      <div className="mx-auto max-w-3xl space-y-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-lg font-semibold tracking-tight md:text-xl">{title}</h1>
-          <Badge>{phase}</Badge>
-        </div>
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Ready for implementation</CardTitle>
-            <CardDescription>{description}</CardDescription>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Phase 0 & 1 foundation is active: authentication, SQLite WAL + FTS5 storage, profile
-            isolation, OpenAI-compat streaming, resumable SSE, and embedded Base UI delivery are
-            live.
-          </CardContent>
-        </Card>
-      </div>
-    </div>
-  );
-}
-
 function SessionPage() {
   const { sessionId } = sessionRoute.useParams();
   return <SessionChatView key={sessionId} sessionId={sessionId} />;
@@ -391,13 +359,7 @@ const skillsRoute = createRoute({
 const cronsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/crons",
-  component: () => (
-    <PlaceholderPage
-      title="Crons"
-      phase="Phase 3"
-      description="Manage scheduled prompt and script jobs with preflight checks, run logs, and Bark webhooks."
-    />
-  ),
+  component: CronsPage,
 });
 
 const settingsRoute = createRoute({

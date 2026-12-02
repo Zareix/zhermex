@@ -3,11 +3,13 @@ import {
   BellIcon,
   BookOpenIcon,
   BrainIcon,
+  ClockIcon,
   CodeIcon,
   EyeIcon,
   FileTextIcon,
   GearIcon,
   MagnifyingGlassIcon,
+  PlugsConnectedIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
@@ -88,8 +90,12 @@ function toolIconFor(name: string) {
       return <EyeIcon />;
     case "notify":
       return <BellIcon />;
+    case "cron_manage":
+      return <ClockIcon />;
+    case "mcp_reload":
+      return <PlugsConnectedIcon />;
     default:
-      return <WrenchIcon />;
+      return name.startsWith("mcp__") ? <PlugsConnectedIcon /> : <WrenchIcon />;
   }
 }
 
@@ -131,7 +137,15 @@ function summarizeToolCall(name: string, args: unknown): string {
       return str("image") ? `Analyze image ${clip(str("image"), 40)}` : "Analyze image";
     case "notify":
       return str("title") ? `Notify "${clip(str("title"), 40)}"` : "Send notification";
+    case "cron_manage":
+      return `Cron ${str("action")} ${str("name") || str("id")}`.trim();
+    case "mcp_reload":
+      return "Reload MCP servers";
     default:
+      if (name.startsWith("mcp__")) {
+        const parts = name.slice(5).split("__");
+        return parts.length >= 2 ? `MCP ${parts[0]} · ${parts.slice(1).join("__")}` : name;
+      }
       return name;
   }
 }

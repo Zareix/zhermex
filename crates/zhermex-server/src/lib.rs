@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod crons;
 pub mod embed;
 pub mod error;
 pub mod routes;
@@ -24,6 +25,8 @@ pub fn build_router(state: AppState) -> Router {
 
 pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()> {
     let state = AppState::init(home)?;
+    state.cron_engine.spawn_scheduler(state.clone());
+
     let bind = if let Some(addr) = bind_override {
         addr
     } else {
@@ -426,5 +429,214 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e.kind, zhermex_core::RunEventKind::ToolFinished { .. }))
         );
+    }
+
+    #[tokio::test]
+    async fn crons_script_preflight_prompt_and_mcp_endpoints_work() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home)
+            .unwrap()
+            .with_provider_override(Arc::new(MockStreamingProvider));
+        let app = build_router(state.clone());
+
+        // Setup
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 1. Create & run a 0-token script cron
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/crons")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{
+                            "name": "Echo check",
+                            "schedule": "0 * * * *",
+                            "timezone": "Europe/Paris",
+                            "payload": { "kind": "script", "command": "echo script-ok" },
+                            "notify_policy": "never"
+                        }"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let script_cron_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/crons/{script_cron_id}/run"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..40 {
+            if !state
+                .cron_engine
+                .is_running("default", &script_cron_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/crons/{script_cron_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let detail: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail["runs"][0]["status"], "completed");
+        assert_eq!(detail["runs"][0]["exit_code"], 0);
+        assert!(
+            detail["runs"][0]["output_excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("script-ok")
+        );
+
+        // 2. Prompt cron with failing preflight -> skipped (0 LLM tokens!)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/crons")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{
+                            "name": "Preflight gated",
+                            "schedule": "*/15 * * * *",
+                            "timezone": "UTC",
+                            "payload": {
+                                "kind": "prompt",
+                                "prompt": "Should not run",
+                                "preflight": "echo nothing-new && exit 1"
+                            },
+                            "notify_policy": "never"
+                        }"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let gated_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/crons/{gated_id}/run"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        for _ in 0..40 {
+            if !state.cron_engine.is_running("default", &gated_id).await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/crons/{gated_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let gated_detail: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(gated_detail["runs"][0]["status"], "skipped");
+        assert!(gated_detail["runs"][0]["session_id"].is_null());
+
+        // 3. MCP status + reload endpoints
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/mcp")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .oneshot(
+                Request::post("/api/v1/mcp/reload")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 }

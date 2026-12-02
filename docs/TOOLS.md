@@ -22,6 +22,8 @@ Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs 
 | `config_patch` | `scope?`, `patch` | Fusionne un patch JSON sur la config, valide le schéma, crée un backup et recharge. |
 | `vision_analyze` | `image`, `prompt?` | Analyse une image locale (base64) ou URL via `vision_model`. |
 | `notify` | `title`, `body`, `url?`, `group?`, `notifier?` | Envoie une notification push via un notifier configuré (ex: Bark). |
+| `cron_manage` | `action`, `id?`, `name?`, `schedule?`, `timezone?`, `kind?`, `prompt?`, `command?`, `preflight?`, `skills?` | Crée, met à jour, met en pause, reprend, supprime, consulte l'historique ou déclenche manuellement les crons (`prompt` ou `script` 0 token). |
+| `mcp_reload` | *(aucun)* | Reconnecte tous les serveurs MCP de `profile.yaml` (`stdio` & `Streamable HTTP`) et rafraîchit les outils `mcp__<server>__*`. |
 
 ## Streaming & UI
 Chaque appel d'outil émet des événements séquencés `tool_started`, `tool_output` (batché 80ms) et `tool_finished`, persistés dans `run_events` et affichés dans la webapp via les composants shadcn/ui AI Elements `Trace` + `CodeBlock` (**repliés par défaut**).

@@ -1,0 +1,281 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zhermex_core::traits::{Tool, ToolContext, ToolDefinition, ToolOutput};
+use zhermex_core::{Result, ZhermexError};
+use zhermex_storage::{
+    CreateCronInput, CronNotifyPolicy, CronPayload, ProfileStore, UpdateCronInput,
+};
+
+pub type CronTriggerFn = Arc<dyn Fn(String, String) + Send + Sync>;
+
+pub struct CronManageTool {
+    profile_slug: String,
+    store: ProfileStore,
+    on_trigger: Option<CronTriggerFn>,
+}
+
+impl CronManageTool {
+    pub fn new(
+        profile_slug: String,
+        store: ProfileStore,
+        on_trigger: Option<CronTriggerFn>,
+    ) -> Self {
+        Self {
+            profile_slug,
+            store,
+            on_trigger,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CronAction {
+    List,
+    Create,
+    Update,
+    Delete,
+    Pause,
+    Resume,
+    History,
+    RunNow,
+}
+
+#[derive(Deserialize)]
+struct CronManageArgs {
+    action: CronAction,
+    id: Option<String>,
+    name: Option<String>,
+    schedule: Option<String>,
+    timezone: Option<String>,
+    kind: Option<String>,
+    prompt: Option<String>,
+    skills: Option<Vec<String>>,
+    preflight: Option<String>,
+    model_override: Option<String>,
+    command: Option<String>,
+    cwd: Option<String>,
+    notify_policy: Option<CronNotifyPolicy>,
+    notifier_name: Option<String>,
+    enabled: Option<bool>,
+    limit: Option<i64>,
+}
+
+fn build_payload(args: &CronManageArgs) -> Result<CronPayload> {
+    let kind = args.kind.as_deref().unwrap_or("prompt").trim();
+    match kind {
+        "script" => {
+            let command = args.command.clone().unwrap_or_default();
+            Ok(CronPayload::Script {
+                command,
+                cwd: args.cwd.clone().filter(|s| !s.trim().is_empty()),
+            })
+        }
+        "prompt" => {
+            let prompt = args.prompt.clone().unwrap_or_default();
+            Ok(CronPayload::Prompt {
+                prompt,
+                skills: args.skills.clone().unwrap_or_default(),
+                preflight: args.preflight.clone().filter(|s| !s.trim().is_empty()),
+                model_override: args.model_override.clone().filter(|s| !s.trim().is_empty()),
+            })
+        }
+        other => Err(ZhermexError::Validation(format!(
+            "invalid cron kind '{other}' (expected 'prompt' or 'script')"
+        ))),
+    }
+}
+
+#[async_trait]
+impl Tool for CronManageTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "cron_manage".to_string(),
+            description: "List, create, update, pause, resume, delete, inspect history, or manually trigger scheduled crons ('prompt' or zero-token 'script').".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "update", "delete", "pause", "resume", "history", "run_now"]
+                    },
+                    "id": { "type": "string", "description": "Cron ID (required for update/delete/pause/resume/history/run_now)" },
+                    "name": { "type": "string", "description": "Human-readable name of the cron" },
+                    "schedule": { "type": "string", "description": "5-field cron expression (e.g. '0 8 * * *' or '*/15 * * * *')" },
+                    "timezone": { "type": "string", "description": "IANA timezone (e.g. 'Europe/Paris', default 'UTC')" },
+                    "kind": { "type": "string", "enum": ["prompt", "script"], "description": "prompt (agent run) or script (shell command, 0 tokens)" },
+                    "prompt": { "type": "string", "description": "Prompt text for kind='prompt'" },
+                    "skills": { "type": "array", "items": { "type": "string" }, "description": "Skill slugs pre-loaded for kind='prompt'" },
+                    "preflight": { "type": "string", "description": "Optional shell preflight command for kind='prompt'; non-zero exit skips LLM run (0 tokens)" },
+                    "model_override": { "type": "string", "description": "Optional model ID override for kind='prompt'" },
+                    "command": { "type": "string", "description": "Shell command for kind='script'" },
+                    "cwd": { "type": "string", "description": "Optional working directory for kind='script'" },
+                    "notify_policy": { "type": "string", "enum": ["never", "on_error", "on_output", "always"] },
+                    "notifier_name": { "type": "string", "description": "Optional notifier name override (e.g. 'bark')" },
+                    "enabled": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max history rows (default 10)" }
+                },
+                "required": ["action"]
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+        let parsed: CronManageArgs = serde_json::from_value(args)
+            .map_err(|e| ZhermexError::Validation(format!("invalid cron_manage args: {e}")))?;
+
+        match parsed.action {
+            CronAction::List => {
+                let crons = self.store.list_crons()?;
+                Ok(ToolOutput {
+                    content: serde_json::to_string_pretty(&crons).unwrap_or_else(|_| "[]".into()),
+                    is_error: false,
+                })
+            }
+            CronAction::Create => {
+                let payload = build_payload(&parsed)?;
+                let created = self.store.create_cron(CreateCronInput {
+                    name: parsed.name.unwrap_or_default(),
+                    enabled: parsed.enabled.unwrap_or(true),
+                    schedule: parsed.schedule.unwrap_or_default(),
+                    timezone: parsed.timezone.unwrap_or_else(|| "UTC".to_string()),
+                    payload,
+                    notify_policy: parsed.notify_policy.unwrap_or_default(),
+                    notifier_name: parsed.notifier_name,
+                })?;
+                Ok(ToolOutput {
+                    content: serde_json::to_string_pretty(&created).unwrap_or_default(),
+                    is_error: false,
+                })
+            }
+            CronAction::Update => {
+                let Some(id) = parsed.id.as_deref() else {
+                    return Ok(ToolOutput {
+                        content: "id is required for action='update'".to_string(),
+                        is_error: true,
+                    });
+                };
+                let payload = if parsed.kind.is_some()
+                    || parsed.prompt.is_some()
+                    || parsed.command.is_some()
+                    || parsed.preflight.is_some()
+                    || parsed.skills.is_some()
+                {
+                    Some(build_payload(&parsed)?)
+                } else {
+                    None
+                };
+                let updated = self.store.update_cron(
+                    id,
+                    UpdateCronInput {
+                        name: parsed.name,
+                        enabled: parsed.enabled,
+                        schedule: parsed.schedule,
+                        timezone: parsed.timezone,
+                        payload,
+                        notify_policy: parsed.notify_policy,
+                        notifier_name: parsed.notifier_name.map(Some),
+                    },
+                )?;
+                match updated {
+                    Some(c) => Ok(ToolOutput {
+                        content: serde_json::to_string_pretty(&c).unwrap_or_default(),
+                        is_error: false,
+                    }),
+                    None => Ok(ToolOutput {
+                        content: format!("cron '{id}' not found"),
+                        is_error: true,
+                    }),
+                }
+            }
+            CronAction::Pause | CronAction::Resume => {
+                let Some(id) = parsed.id.as_deref() else {
+                    return Ok(ToolOutput {
+                        content: "id is required".to_string(),
+                        is_error: true,
+                    });
+                };
+                let enabled = matches!(parsed.action, CronAction::Resume);
+                match self.store.update_cron(
+                    id,
+                    UpdateCronInput {
+                        enabled: Some(enabled),
+                        ..Default::default()
+                    },
+                )? {
+                    Some(c) => Ok(ToolOutput {
+                        content: serde_json::to_string_pretty(&c).unwrap_or_default(),
+                        is_error: false,
+                    }),
+                    None => Ok(ToolOutput {
+                        content: format!("cron '{id}' not found"),
+                        is_error: true,
+                    }),
+                }
+            }
+            CronAction::Delete => {
+                let Some(id) = parsed.id.as_deref() else {
+                    return Ok(ToolOutput {
+                        content: "id is required for action='delete'".to_string(),
+                        is_error: true,
+                    });
+                };
+                if self.store.delete_cron(id)? {
+                    Ok(ToolOutput {
+                        content: format!("Deleted cron '{id}'."),
+                        is_error: false,
+                    })
+                } else {
+                    Ok(ToolOutput {
+                        content: format!("cron '{id}' not found"),
+                        is_error: true,
+                    })
+                }
+            }
+            CronAction::History => {
+                let Some(id) = parsed.id.as_deref() else {
+                    return Ok(ToolOutput {
+                        content: "id is required for action='history'".to_string(),
+                        is_error: true,
+                    });
+                };
+                let runs = self
+                    .store
+                    .list_cron_runs(id, parsed.limit.unwrap_or(10).clamp(1, 50))?;
+                Ok(ToolOutput {
+                    content: serde_json::to_string_pretty(&runs).unwrap_or_else(|_| "[]".into()),
+                    is_error: false,
+                })
+            }
+            CronAction::RunNow => {
+                let Some(id) = parsed.id.as_deref() else {
+                    return Ok(ToolOutput {
+                        content: "id is required for action='run_now'".to_string(),
+                        is_error: true,
+                    });
+                };
+                if self.store.get_cron(id)?.is_none() {
+                    return Ok(ToolOutput {
+                        content: format!("cron '{id}' not found"),
+                        is_error: true,
+                    });
+                }
+                if let Some(cb) = &self.on_trigger {
+                    cb(self.profile_slug.clone(), id.to_string());
+                    Ok(ToolOutput {
+                        content: format!("Triggered cron '{id}' in background."),
+                        is_error: false,
+                    })
+                } else {
+                    Ok(ToolOutput {
+                        content: "Cron engine trigger callback is not attached.".to_string(),
+                        is_error: true,
+                    })
+                }
+            }
+        }
+    }
+}

@@ -233,6 +233,73 @@ export interface TestNotifyResponse {
   notifier: string;
 }
 
+export interface McpToolInfo {
+  name: string;
+  full_name: string;
+  description: string;
+}
+
+export interface McpServerStatus {
+  name: string;
+  transport: "stdio" | "streamable_http";
+  enabled: boolean;
+  connected: boolean;
+  tools: McpToolInfo[];
+  error: string | null;
+}
+
+export type CronKind = "prompt" | "script";
+export type CronNotifyPolicy = "never" | "on_error" | "on_output" | "always";
+
+export type CronPayload =
+  | {
+      kind: "prompt";
+      prompt: string;
+      skills: string[];
+      preflight: string | null;
+      model_override: string | null;
+    }
+  | {
+      kind: "script";
+      command: string;
+      cwd: string | null;
+    };
+
+export interface CronRecord {
+  id: string;
+  name: string;
+  enabled: boolean;
+  schedule: string;
+  timezone: string;
+  kind: CronKind;
+  payload: CronPayload;
+  notify_policy: CronNotifyPolicy;
+  notifier_name: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CronRunRecord {
+  id: string;
+  cron_id: string;
+  run_id: string | null;
+  session_id: string | null;
+  status: string;
+  exit_code: number | null;
+  output_excerpt: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface CronDetailResponse {
+  cron: CronRecord;
+  runs: CronRunRecord[];
+  is_running: boolean;
+}
+
 export type SessionEvent = {
   seq: number;
   run_id: string;
@@ -370,5 +437,44 @@ export const api = {
     request<TestNotifyResponse>("/notify/test", {
       method: "POST",
       body: JSON.stringify(body ?? {}),
+    }),
+  listMcpServers: () => request<McpServerStatus[]>("/mcp"),
+  reloadMcpServers: () => request<McpServerStatus[]>("/mcp/reload", { method: "POST" }),
+  listCrons: () => request<CronRecord[]>("/crons"),
+  getCron: (id: string) => request<CronDetailResponse>(`/crons/${encodeURIComponent(id)}`),
+  createCron: (body: {
+    name: string;
+    enabled: boolean;
+    schedule: string;
+    timezone: string;
+    payload: CronPayload;
+    notify_policy: CronNotifyPolicy;
+    notifier_name?: string | null;
+  }) =>
+    request<CronRecord>("/crons", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateCron: (
+    id: string,
+    body: {
+      name?: string;
+      enabled?: boolean;
+      schedule?: string;
+      timezone?: string;
+      payload?: CronPayload;
+      notify_policy?: CronNotifyPolicy;
+      notifier_name?: string;
+    },
+  ) =>
+    request<CronRecord>(`/crons/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteCron: (id: string) =>
+    request<void>(`/crons/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runCronNow: (id: string) =>
+    request<{ triggered: boolean; cron_id: string }>(`/crons/${encodeURIComponent(id)}/run`, {
+      method: "POST",
     }),
 };

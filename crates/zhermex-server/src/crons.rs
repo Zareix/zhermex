@@ -1,0 +1,473 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use tokio::process::Command;
+use tokio::sync::RwLock;
+use zhermex_core::config::{ProfileConfig, interpolate_env};
+use zhermex_core::traits::{ContentPart, MessageRole, Notification};
+use zhermex_core::{Result, ZhermexError};
+use zhermex_storage::{CronNotifyPolicy, CronPayload, CronRecord, compute_next_run};
+use zhermex_tools::fs::resolve_path;
+use zhermex_tools::notify::build_notifier;
+use zhermex_tools::skills::read_skill_detail;
+
+use crate::state::AppState;
+
+const SCHEDULER_TICK_SECS: u64 = 15;
+const SCRIPT_TIMEOUT_SECS: u64 = 300;
+const PREFLIGHT_TIMEOUT_SECS: u64 = 60;
+
+#[derive(Default, Clone)]
+pub struct CronEngine {
+    active_crons: Arc<RwLock<HashSet<(String, String)>>>,
+}
+
+impl CronEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn is_running(&self, profile_slug: &str, cron_id: &str) -> bool {
+        self.active_crons
+            .read()
+            .await
+            .contains(&(profile_slug.to_string(), cron_id.to_string()))
+    }
+
+    /// Spawns the background scheduler loop waking every 15s across all enabled profiles.
+    pub fn spawn_scheduler(&self, state: AppState) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(SCHEDULER_TICK_SECS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if let Err(err) = engine.tick_once(&state).await {
+                    tracing::warn!(error = %err, "cron scheduler tick error");
+                }
+            }
+        });
+    }
+
+    /// Scans all enabled profiles and fires any due crons once.
+    pub async fn tick_once(&self, state: &AppState) -> Result<()> {
+        let profiles = state.global_store.list_all_profiles()?;
+        let now = Utc::now();
+        let now_iso = now.to_rfc3339();
+
+        for profile in profiles {
+            if !profile.enabled {
+                continue;
+            }
+            let Ok(store) = state.profile_store(&profile.slug).await else {
+                continue;
+            };
+            let Ok(due) = store.list_due_crons(&now_iso) else {
+                continue;
+            };
+            for cron in due {
+                // Immediately advance next_run_at so slow crons don't double-fire on next tick.
+                let next_iso = compute_next_run(&cron.schedule, &cron.timezone, now)
+                    .ok()
+                    .map(|dt| dt.to_rfc3339());
+                let _ = store.set_cron_next_run(&cron.id, next_iso.as_deref());
+
+                if let Err(err) = self
+                    .spawn_execution(state.clone(), profile.slug.clone(), cron, false)
+                    .await
+                {
+                    tracing::debug!(error = %err, "skipped overlapping scheduled cron execution");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Triggers an immediate detached run of a cron (e.g. from UI "Run now" or `cron_manage`).
+    pub fn trigger_now(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        cron_id: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        let engine = self.clone();
+        Box::pin(async move {
+            let store = state.profile_store(&profile_slug).await?;
+            let cron = store
+                .get_cron(&cron_id)?
+                .ok_or_else(|| ZhermexError::NotFound(format!("cron '{cron_id}' not found")))?;
+            engine
+                .spawn_execution(state, profile_slug, cron, true)
+                .await
+        })
+    }
+
+    async fn spawn_execution(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        cron: CronRecord,
+        is_manual: bool,
+    ) -> Result<()> {
+        let key = (profile_slug.clone(), cron.id.clone());
+        {
+            let mut active = self.active_crons.write().await;
+            if active.contains(&key) {
+                return Err(ZhermexError::Conflict(format!(
+                    "cron '{}' is already running",
+                    cron.name
+                )));
+            }
+            active.insert(key.clone());
+        }
+
+        let engine = self.clone();
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                let outcome = execute_cron(&state, &profile_slug, &cron, is_manual).await;
+                if let Err(err) = outcome {
+                    tracing::warn!(
+                        profile = %profile_slug,
+                        cron_id = %cron.id,
+                        cron_name = %cron.name,
+                        error = %err,
+                        "cron execution failed unexpectedly"
+                    );
+                }
+                engine.active_crons.write().await.remove(&key);
+            });
+        tokio::spawn(fut);
+
+        Ok(())
+    }
+}
+
+async fn execute_cron(
+    state: &AppState,
+    profile_slug: &str,
+    cron: &CronRecord,
+    is_manual: bool,
+) -> Result<()> {
+    let store = state.profile_store(profile_slug).await?;
+    let layout = state.home.profile(profile_slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+
+    let cron_run = store.start_cron_run(&cron.id, None, None)?;
+    let next_run_iso = if !is_manual && cron.enabled {
+        compute_next_run(&cron.schedule, &cron.timezone, Utc::now())
+            .ok()
+            .map(|dt| dt.to_rfc3339())
+    } else {
+        None
+    };
+
+    match &cron.payload {
+        CronPayload::Script { command, cwd } => {
+            let workdir = cwd
+                .as_deref()
+                .map(|c| resolve_path(&layout.workspace_dir(), c))
+                .unwrap_or_else(|| layout.workspace_dir());
+
+            let (exit_code, output, timed_out) = run_shell_command(
+                command,
+                &workdir,
+                &profile_cfg.env,
+                Duration::from_secs(SCRIPT_TIMEOUT_SECS),
+            )
+            .await;
+
+            let is_error = timed_out || exit_code != Some(0);
+            let status = if is_error { "failed" } else { "completed" };
+            let trimmed_out = output.trim().to_string();
+
+            store.finish_cron_run(
+                &cron_run.id,
+                &cron.id,
+                status,
+                exit_code,
+                if trimmed_out.is_empty() {
+                    None
+                } else {
+                    Some(trimmed_out.as_str())
+                },
+                None,
+                None,
+                next_run_iso.as_deref(),
+            )?;
+
+            maybe_notify_cron(state, &profile_cfg, cron, status, is_error, &trimmed_out).await;
+        }
+        CronPayload::Prompt {
+            prompt,
+            skills,
+            preflight,
+            model_override,
+        } => {
+            let mut prompt_sections = Vec::new();
+
+            // Optional zero-token preflight check
+            if let Some(pf_cmd) = preflight
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (exit_code, pf_out, timed_out) = run_shell_command(
+                    pf_cmd,
+                    &layout.workspace_dir(),
+                    &profile_cfg.env,
+                    Duration::from_secs(PREFLIGHT_TIMEOUT_SECS),
+                )
+                .await;
+                if timed_out || exit_code != Some(0) {
+                    let excerpt = if pf_out.trim().is_empty() {
+                        format!(
+                            "Preflight skipped LLM run (exit {:?}{}).",
+                            exit_code,
+                            if timed_out { ", timed out" } else { "" }
+                        )
+                    } else {
+                        pf_out.trim().to_string()
+                    };
+                    store.finish_cron_run(
+                        &cron_run.id,
+                        &cron.id,
+                        "skipped",
+                        exit_code,
+                        Some(&excerpt),
+                        None,
+                        None,
+                        next_run_iso.as_deref(),
+                    )?;
+                    return Ok(());
+                }
+                if !pf_out.trim().is_empty() {
+                    prompt_sections.push(format!(
+                        "<preflight_output>\n{}\n</preflight_output>",
+                        pf_out.trim()
+                    ));
+                }
+            }
+
+            // Pre-loaded skills
+            for slug in skills {
+                if let Ok(detail) = read_skill_detail(&layout, slug) {
+                    prompt_sections.push(format!(
+                        "<preloaded_skill name=\"{}\">\n{}\n</preloaded_skill>",
+                        detail.slug, detail.content
+                    ));
+                }
+            }
+
+            prompt_sections.push(prompt.clone());
+            let full_prompt = prompt_sections.join("\n\n");
+
+            let session = store.create_session_for_cron(
+                &format!("[Cron] {}", cron.name),
+                &cron.id,
+                model_override.as_deref(),
+            )?;
+
+            let started = state
+                .run_manager
+                .start_user_message_run(
+                    state.clone(),
+                    profile_slug.to_string(),
+                    session.id.clone(),
+                    vec![ContentPart::Text { text: full_prompt }],
+                )
+                .await;
+
+            let run = match started {
+                Ok((run, _msg)) => run,
+                Err(err) => {
+                    let err_str = err.to_string();
+                    store.finish_cron_run(
+                        &cron_run.id,
+                        &cron.id,
+                        "failed",
+                        None,
+                        Some(&err_str),
+                        Some(&session.id),
+                        None,
+                        next_run_iso.as_deref(),
+                    )?;
+                    maybe_notify_cron(state, &profile_cfg, cron, "failed", true, &err_str).await;
+                    return Ok(());
+                }
+            };
+
+            // Wait for the detached agent run to finish
+            loop {
+                if !state
+                    .run_manager
+                    .is_session_running(profile_slug, &session.id)
+                    .await
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+
+            let final_run = store.get_run(&run.id)?;
+            let run_status = final_run
+                .as_ref()
+                .map(|r| r.status.as_str())
+                .unwrap_or("completed");
+            let is_error = run_status == "failed" || run_status == "cancelled";
+            let status = if is_error { "failed" } else { "completed" };
+
+            let excerpt = if let Some(err) = final_run.as_ref().and_then(|r| r.error.clone()) {
+                err
+            } else {
+                store
+                    .list_messages(&session.id)?
+                    .into_iter()
+                    .rev()
+                    .filter(|m| m.role == MessageRole::Assistant)
+                    .find_map(|m| {
+                        let txt: String = m
+                            .parts
+                            .iter()
+                            .filter_map(|p| match p {
+                                ContentPart::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let trimmed = txt.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    })
+                    .unwrap_or_default()
+            };
+
+            store.finish_cron_run(
+                &cron_run.id,
+                &cron.id,
+                status,
+                None,
+                if excerpt.is_empty() {
+                    None
+                } else {
+                    Some(excerpt.as_str())
+                },
+                Some(&session.id),
+                Some(&run.id),
+                next_run_iso.as_deref(),
+            )?;
+
+            maybe_notify_cron(state, &profile_cfg, cron, status, is_error, &excerpt).await;
+        }
+    }
+
+    Ok(())
+}
+
+async fn run_shell_command(
+    command: &str,
+    cwd: &Path,
+    profile_env: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> (Option<i32>, String, bool) {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in profile_env {
+        cmd.env(k, interpolate_env(v));
+    }
+
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (None, format!("failed to spawn command: {e}"), false),
+    };
+
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => {
+            let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
+            let err_str = String::from_utf8_lossy(&output.stderr);
+            if !err_str.is_empty() {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&err_str);
+            }
+            (output.status.code(), combined, false)
+        }
+        Ok(Err(e)) => (None, format!("command I/O error: {e}"), false),
+        Err(_) => (
+            None,
+            format!("command timed out after {}s", timeout.as_secs()),
+            true,
+        ),
+    }
+}
+
+async fn maybe_notify_cron(
+    state: &AppState,
+    profile_cfg: &ProfileConfig,
+    cron: &CronRecord,
+    status: &str,
+    is_error: bool,
+    output: &str,
+) {
+    let should_send = match cron.notify_policy {
+        CronNotifyPolicy::Never => false,
+        CronNotifyPolicy::OnError => is_error,
+        CronNotifyPolicy::OnOutput => is_error || !output.trim().is_empty(),
+        CronNotifyPolicy::Always => true,
+    } || (is_error && profile_cfg.notifications.on_cron_failure);
+
+    if !should_send {
+        return;
+    }
+
+    let notifier_name = cron
+        .notifier_name
+        .as_deref()
+        .or(profile_cfg.notifications.default_notifier.as_deref());
+
+    let notifier_cfg = {
+        let global = state.config.read().await;
+        if let Some(name) = notifier_name {
+            global.notifiers.get(name).cloned()
+        } else {
+            global.notifiers.values().next().cloned()
+        }
+    };
+
+    let Some(cfg) = notifier_cfg else {
+        return;
+    };
+
+    if let Ok(notifier) = build_notifier(&cfg) {
+        let title = if is_error {
+            format!("Cron failed: {}", cron.name)
+        } else {
+            format!("Cron {status}: {}", cron.name)
+        };
+        let body = if output.trim().is_empty() {
+            format!("Cron '{}' finished with status '{status}'.", cron.name)
+        } else {
+            output.chars().take(500).collect()
+        };
+        let _ = notifier
+            .send(Notification {
+                title,
+                body,
+                url: None,
+                group: Some("Zhermex Crons".to_string()),
+            })
+            .await;
+    }
+}

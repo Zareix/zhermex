@@ -5,7 +5,9 @@ use tokio::sync::RwLock;
 use zhermex_core::traits::LlmProvider;
 use zhermex_core::{GlobalConfig, HomeLayout, Result};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
+use zhermex_tools::mcp::McpClientManager;
 
+use crate::crons::CronEngine;
 use crate::runs::RunManager;
 
 #[derive(Clone)]
@@ -14,6 +16,8 @@ pub struct AppState {
     pub config: Arc<RwLock<GlobalConfig>>,
     pub global_store: GlobalStore,
     pub run_manager: RunManager,
+    pub mcp_manager: McpClientManager,
+    pub cron_engine: CronEngine,
     profile_stores: Arc<RwLock<HashMap<String, ProfileStore>>>,
     provider_override: Option<Arc<dyn LlmProvider>>,
 }
@@ -28,6 +32,8 @@ impl AppState {
             config: Arc::new(RwLock::new(config)),
             global_store,
             run_manager: RunManager::new(),
+            mcp_manager: McpClientManager::new(),
+            cron_engine: CronEngine::new(),
             profile_stores: Arc::new(RwLock::new(HashMap::new())),
             provider_override: None,
         };

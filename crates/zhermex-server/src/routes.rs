@@ -22,9 +22,12 @@ use zhermex_core::traits::{
 };
 use zhermex_providers::OpenAiCompatProvider;
 use zhermex_storage::{
-    AuthTokenRecord, MessageRecord, ProfileRecord, RunRecord, SessionRecord, UserRecord, UserRole,
+    AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
+    CronRunRecord, MessageRecord, ProfileRecord, RunRecord, SessionRecord, UpdateCronInput,
+    UserRecord, UserRole,
 };
 use zhermex_tools::config::redact_global_config;
+use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
 use zhermex_tools::memory::MarkdownMemoryStore;
 use zhermex_tools::notify::build_notifier;
 use zhermex_tools::skills::{
@@ -74,6 +77,14 @@ use crate::state::AppState;
         put_config,
         list_provider_models,
         test_notify,
+        list_mcp_servers,
+        reload_mcp_servers,
+        list_crons,
+        create_cron,
+        get_cron,
+        update_cron,
+        delete_cron,
+        run_cron_now,
     ),
     components(schemas(
         ErrorBody,
@@ -103,6 +114,17 @@ use crate::state::AppState;
         ProviderModelInfo,
         TestNotifyRequest,
         TestNotifyResponse,
+        McpServerStatus,
+        McpToolInfo,
+        CronKind,
+        CronNotifyPolicy,
+        CronPayload,
+        CronRecord,
+        CronRunRecord,
+        CreateCronRequest,
+        UpdateCronRequest,
+        CronDetailResponse,
+        TriggerCronResponse,
         UserRecord,
         UserRole,
         ProfileRecord,
@@ -156,6 +178,14 @@ pub fn api_router() -> Router<AppState> {
         .route("/config", get(get_config).put(put_config))
         .route("/providers/{name}/models", get(list_provider_models))
         .route("/notify/test", post(test_notify))
+        .route("/mcp", get(list_mcp_servers))
+        .route("/mcp/reload", post(reload_mcp_servers))
+        .route("/crons", get(list_crons).post(create_cron))
+        .route(
+            "/crons/{id}",
+            get(get_cron).patch(update_cron).delete(delete_cron),
+        )
+        .route("/crons/{id}/run", post(run_cron_now))
 }
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
@@ -1394,4 +1424,243 @@ async fn list_provider_models(
             error: Some(e.to_string()),
         })),
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/mcp",
+    responses((status = 200, body = Vec<McpServerStatus>))
+)]
+async fn list_mcp_servers(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Vec<McpServerStatus>>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let statuses = state
+        .mcp_manager
+        .status_for_profile(&auth.active_profile.slug, &cfg.mcp_servers)
+        .await;
+    Ok(Json(statuses))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/mcp/reload",
+    responses((status = 200, body = Vec<McpServerStatus>))
+)]
+async fn reload_mcp_servers(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Vec<McpServerStatus>>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let statuses = state
+        .mcp_manager
+        .reload_profile(&auth.active_profile.slug, &cfg.mcp_servers, &cfg.env)
+        .await;
+    Ok(Json(statuses))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCronRequest {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub schedule: String,
+    #[serde(default = "default_tz")]
+    pub timezone: String,
+    pub payload: CronPayload,
+    #[serde(default)]
+    pub notify_policy: CronNotifyPolicy,
+    #[serde(default)]
+    pub notifier_name: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_tz() -> String {
+    "UTC".to_string()
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateCronRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub payload: Option<CronPayload>,
+    #[serde(default)]
+    pub notify_policy: Option<CronNotifyPolicy>,
+    #[serde(default)]
+    pub notifier_name: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CronDetailResponse {
+    pub cron: CronRecord,
+    pub runs: Vec<CronRunRecord>,
+    pub is_running: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TriggerCronResponse {
+    pub triggered: bool,
+    pub cron_id: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/crons",
+    responses((status = 200, body = Vec<CronRecord>))
+)]
+async fn list_crons(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Vec<CronRecord>>, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    Ok(Json(store.list_crons()?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/crons",
+    request_body = CreateCronRequest,
+    responses((status = 201, body = CronRecord), (status = 400, body = ErrorBody))
+)]
+async fn create_cron(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<CreateCronRequest>,
+) -> Result<(StatusCode, Json<CronRecord>), ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let cron = store.create_cron(CreateCronInput {
+        name: req.name,
+        enabled: req.enabled,
+        schedule: req.schedule,
+        timezone: req.timezone,
+        payload: req.payload,
+        notify_policy: req.notify_policy,
+        notifier_name: req.notifier_name,
+    })?;
+    Ok((StatusCode::CREATED, Json(cron)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/crons/{id}",
+    params(("id" = String, Path, description = "Cron ID")),
+    responses((status = 200, body = CronDetailResponse), (status = 404, body = ErrorBody))
+)]
+async fn get_cron(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Json<CronDetailResponse>, ApiError> {
+    let slug = &auth.active_profile.slug;
+    let store = state.profile_store(slug).await?;
+    let cron = store
+        .get_cron(&id)?
+        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("cron '{id}' not found"))))?;
+    let runs = store.list_cron_runs(&id, 25)?;
+    let is_running = state.cron_engine.is_running(slug, &id).await;
+    Ok(Json(CronDetailResponse {
+        cron,
+        runs,
+        is_running,
+    }))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/crons/{id}",
+    params(("id" = String, Path, description = "Cron ID")),
+    request_body = UpdateCronRequest,
+    responses((status = 200, body = CronRecord), (status = 404, body = ErrorBody))
+)]
+async fn update_cron(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateCronRequest>,
+) -> Result<Json<CronRecord>, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let notifier_patch = req.notifier_name.map(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+    let updated = store
+        .update_cron(
+            &id,
+            UpdateCronInput {
+                name: req.name,
+                enabled: req.enabled,
+                schedule: req.schedule,
+                timezone: req.timezone,
+                payload: req.payload,
+                notify_policy: req.notify_policy,
+                notifier_name: notifier_patch,
+            },
+        )?
+        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("cron '{id}' not found"))))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/crons/{id}",
+    params(("id" = String, Path, description = "Cron ID")),
+    responses((status = 204), (status = 404, body = ErrorBody))
+)]
+async fn delete_cron(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    if !store.delete_cron(&id)? {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "cron '{id}' not found"
+        ))));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/crons/{id}/run",
+    params(("id" = String, Path, description = "Cron ID")),
+    responses(
+        (status = 202, body = TriggerCronResponse),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)
+    )
+)]
+async fn run_cron_now(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<TriggerCronResponse>), ApiError> {
+    state
+        .cron_engine
+        .trigger_now(state.clone(), auth.active_profile.slug, id.clone())
+        .await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(TriggerCronResponse {
+            triggered: true,
+            cron_id: id,
+        }),
+    ))
 }

@@ -65,7 +65,7 @@ pub struct SessionSearchHit {
 
 #[derive(Clone)]
 pub struct ProfileStore {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 impl ProfileStore {
@@ -218,6 +218,13 @@ impl ProfileStore {
             "UPDATE runs
              SET status = 'failed', finished_at = ?1, error = 'server restarted while run was active'
              WHERE status IN ('running', 'queued')",
+            params![now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.execute(
+            "UPDATE cron_runs
+             SET status = 'failed', finished_at = ?1, output_excerpt = COALESCE(output_excerpt, 'server restarted while cron run was active')
+             WHERE status = 'running'",
             params![now],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -438,6 +445,18 @@ impl ProfileStore {
             model_used: Some(model_used.to_string()),
             usage: None,
         })
+    }
+
+    pub fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.query_row(
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json
+             FROM runs WHERE id = ?1",
+            params![run_id],
+            map_run_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
     pub fn get_active_run_for_session(&self, session_id: &str) -> Result<Option<RunRecord>> {

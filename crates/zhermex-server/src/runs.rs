@@ -274,13 +274,34 @@ async fn execute_run(
         let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())
             .unwrap_or_else(|_| initial_profile_cfg.clone());
         let provider = resolve_provider(state, &profile_cfg).await?;
-        let registry = build_builtin_registry(
+        let cron_state = state.clone();
+        let cron_trigger = Arc::new(move |slug: String, cron_id: String| {
+            let st = cron_state.clone();
+            tokio::spawn(async move {
+                let _ = st.cron_engine.trigger_now(st.clone(), slug, cron_id).await;
+            });
+        });
+
+        let mut registry = build_builtin_registry(
             state.home.clone(),
             layout.clone(),
             state.config.clone(),
             profile_cfg.clone(),
             store.clone(),
+            Some(state.mcp_manager.clone()),
+            Some(cron_trigger),
         );
+
+        // Attach live MCP server tools (`mcp__<server>__*`)
+        if !profile_cfg.mcp_servers.is_empty() {
+            let mcp_tools = state
+                .mcp_manager
+                .tools_for_profile(profile_slug, &profile_cfg.mcp_servers, &profile_cfg.env)
+                .await;
+            for tool in mcp_tools {
+                registry.register(tool);
+            }
+        }
 
         let history_records = store.list_messages(session_id)?;
         let history = history_records

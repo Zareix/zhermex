@@ -1,6 +1,8 @@
 pub mod config;
+pub mod cron;
 pub mod exec;
 pub mod fs;
+pub mod mcp;
 pub mod memory;
 pub mod notify;
 pub mod sessions;
@@ -47,6 +49,8 @@ pub fn build_builtin_registry(
     global_cfg: Arc<RwLock<GlobalConfig>>,
     profile_cfg: ProfileConfig,
     store: ProfileStore,
+    mcp_manager: Option<mcp::McpClientManager>,
+    cron_trigger: Option<cron::CronTriggerFn>,
 ) -> ToolRegistry {
     let mut reg = ToolRegistry::new();
 
@@ -73,7 +77,19 @@ pub fn build_builtin_registry(
 
     // Session history & FTS5 search
     reg.register(Arc::new(sessions::SessionSearchTool::new(store.clone())));
-    reg.register(Arc::new(sessions::SessionReadTool::new(store)));
+    reg.register(Arc::new(sessions::SessionReadTool::new(store.clone())));
+
+    // Crons
+    reg.register(Arc::new(cron::CronManageTool::new(
+        layout.slug().to_string(),
+        store,
+        cron_trigger,
+    )));
+
+    // MCP hot-reload
+    if let Some(mcp_mgr) = mcp_manager {
+        reg.register(Arc::new(mcp::McpReloadTool::new(layout.clone(), mcp_mgr)));
+    }
 
     // Self-config
     reg.register(Arc::new(config::ConfigReadTool::new(
