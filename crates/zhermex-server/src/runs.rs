@@ -15,7 +15,7 @@ use zhermex_core::traits::{
     TokenUsage, ToolContext, ToolOutput,
 };
 use zhermex_core::{Result, ZhermexError};
-use zhermex_storage::{MessageRecord, ProfileStore, RunRecord};
+use zhermex_storage::{MessageRecord, ProfileStore, RunRecord, SessionRecord};
 use zhermex_tools::build_builtin_registry;
 use zhermex_tools::notify::build_notifier;
 use zhermex_tools::sessions::SessionLifecycleHook;
@@ -255,21 +255,24 @@ impl RunManager {
                 }
             }
 
-            let latest_title = store
-                .get_session(&session_id)
-                .ok()
-                .flatten()
-                .map(|s| s.title)
+            let session_record = store.get_session(&session_id).ok().flatten();
+            let latest_title = session_record
+                .as_ref()
+                .map(|s| s.title.clone())
                 .unwrap_or(session_title);
 
-            maybe_notify_long_run(
-                &state,
-                &profile_cfg,
-                &latest_title,
-                started_at.elapsed(),
-                failed_err.as_deref(),
-            )
-            .await;
+            // Cron runs already notify through their own `notify_policy`; the generic
+            // long-run notification would only duplicate it.
+            if !is_cron_session(session_record.as_ref()) {
+                maybe_notify_long_run(
+                    &state,
+                    &profile_cfg,
+                    &latest_title,
+                    started_at.elapsed(),
+                    failed_err.as_deref(),
+                )
+                .await;
+            }
 
             manager.active_runs.write().await.remove(&run_id);
             let mut sessions_map = manager.active_sessions.write().await;
@@ -830,6 +833,12 @@ async fn execute_single_tool(
     drop(ctx);
     let _ = output_pump.await;
     result
+}
+
+/// Cron-backed sessions have their own notification policy, so the generic
+/// long-run notification must not fire a second time for them.
+fn is_cron_session(session: Option<&SessionRecord>) -> bool {
+    session.is_some_and(|s| s.source == "cron" || s.cron_id.is_some())
 }
 
 async fn maybe_notify_long_run(
@@ -1536,5 +1545,28 @@ mod tests {
             "Configuration Docker Multi-Arch"
         );
         assert_eq!(sanitize_generated_title("   \n  "), "");
+    }
+
+    fn session(source: &str, cron_id: Option<&str>) -> SessionRecord {
+        SessionRecord {
+            id: "s".to_string(),
+            title: "t".to_string(),
+            source: source.to_string(),
+            cron_id: cron_id.map(str::to_string),
+            model_override: None,
+            archived: false,
+            summary: None,
+            summary_through_message_id: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn cron_sessions_skip_the_long_run_notification() {
+        assert!(is_cron_session(Some(&session("cron", Some("c1")))));
+        assert!(is_cron_session(Some(&session("cron", None))));
+        assert!(!is_cron_session(Some(&session("web", None))));
+        assert!(!is_cron_session(None));
     }
 }
