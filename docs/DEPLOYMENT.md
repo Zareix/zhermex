@@ -35,6 +35,59 @@ docker compose up -d
   - Soit en mode HTTP Streamable (`donsetch mcp --http --port 8765`) dans un service sidecar Compose sur le même réseau Docker (`http://donsetch:8765/mcp`).
   - Soit en montant un binaire local en lecture seule dans `/usr/local/bin/`.
 
+### Installer des runtimes & outils supplémentaires (`mise.toml` / `ZHERMEX_TOOLS`)
+
+L'image embarque [`mise`](https://mise.jdx.dev) (**100 % non-root**, sans rebuild d'image). Les outils et caches restent dans `/home/zhermex/.local` (hors `/data` pour garder les backups propres) et sont réinstallés automatiquement au démarrage lors d'une recréation de conteneur.
+
+Trois façons cumulables d'ajouter des outils (ex: `bun`, `node@22`, `jq`, `ripgrep`, `gh`, packages `npm:` / `pipx:` / `aqua:`…) :
+
+1. **Via un fichier `mise.toml` monté (recommandé, déclaratif et versionné)** :
+   ```toml
+   # mise.toml
+   [tools]
+   bun = "latest"
+   node = "22"
+   jq = "latest"
+   "npm:@modelcontextprotocol/server-filesystem" = "latest"
+
+   [env]
+   NODE_ENV = "production"
+   ```
+   Puis dans `compose.yaml` :
+   ```yaml
+   volumes:
+     - zhermex_data:/data
+     - ./mise.toml:/data/mise.toml:ro
+   ```
+   *(Chemin personnalisable via `ZHERMEX_MISE_CONFIG` si le fichier est monté ailleurs.)*
+
+2. **Via la variable d'environnement `ZHERMEX_TOOLS`** (sans fichier dédié, séparés par espaces ou virgules) :
+   ```yaml
+   environment:
+     ZHERMEX_TOOLS: "bun@latest node@22 jq"
+   ```
+
+3. **À chaud dans un conteneur en cours d'exécution** (immédiatement visible via les shims dans le `PATH`, sans redémarrer) :
+   ```bash
+   docker exec zhermex mise use -g node@22 bun@latest
+   # ou pour des CLI Python via uv :
+   docker exec zhermex uv tool install ruff
+   ```
+
+> **Besoin de paquets système Debian (`apt`, ex: `ffmpeg`, `tesseract-ocr`) ?**
+> Étendez l'image directement dans `compose.yaml` avec `dockerfile_inline` (Docker Compose v2.17+) tout en restant non-root au runtime :
+> ```yaml
+> services:
+>   zhermex:
+>     build:
+>       dockerfile_inline: |
+>         FROM ghcr.io/zareix/zhermex:latest
+>         USER root
+>         RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+>             && rm -rf /var/lib/apt/lists/*
+>         USER 1000:1000
+> ```
+
 ---
 
 ## 2. Déploiement en binaire autonome

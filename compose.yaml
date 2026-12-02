@@ -15,14 +15,18 @@ services:
       ZHERMEX_HOME: /data
       ZHERMEX_BIND: 0.0.0.0:8787
       ZHERMEX_LOG: zhermex=info
+      # Optionnel : outils installés automatiquement au démarrage via mise
+      # ZHERMEX_TOOLS: "bun@latest node@22"
     volumes:
       - zhermex_data:/data
+      # Optionnel : déclarer vos runtimes/CLI dans un mise.toml dédié
+      # - ./mise.toml:/data/mise.toml:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/v1/health"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 30s
 
 volumes:
   zhermex_data:

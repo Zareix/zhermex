@@ -35,12 +35,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
       git \
+      libatomic1 \
       python3 \
       tini \
-    && rm -rf /var/lib/apt/lists/*
+      unzip \
+      xz-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 
 COPY --link --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 COPY --link --from=rust-builder /usr/local/bin/zhermex /usr/local/bin/zhermex
+COPY --link --chmod=755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN groupadd --gid 1000 zhermex \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/sh zhermex \
@@ -51,15 +56,18 @@ WORKDIR /data
 
 ENV ZHERMEX_HOME=/data \
     ZHERMEX_BIND=0.0.0.0:8787 \
-    ZHERMEX_LOG=zhermex=info
+    ZHERMEX_LOG=zhermex=info \
+    MISE_TRUSTED_CONFIG_PATHS=/data \
+    MISE_YES=1 \
+    PATH="/home/zhermex/.local/share/mise/shims:/home/zhermex/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 EXPOSE 8787
 VOLUME ["/data"]
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8787/api/v1/health >/dev/null || exit 1
 
 USER 1000:1000
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/zhermex"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve", "--bind", "0.0.0.0:8787"]
