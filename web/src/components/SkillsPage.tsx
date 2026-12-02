@@ -13,14 +13,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+  ResponsiveDialogTrigger,
+} from "@/components/ui/responsive-dialog";
 import {
   Empty,
   EmptyDescription,
@@ -130,52 +131,54 @@ export function SkillsPage() {
             </p>
           </div>
 
-          <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-            <DialogTrigger render={<Button size="sm" />}>
+          <ResponsiveDialog open={createOpen} onOpenChange={setCreateOpen}>
+            <ResponsiveDialogTrigger render={<Button size="sm" />}>
               <PlusIcon className="size-4" />
               <span>New skill</span>
-            </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Create skill</DialogTitle>
-                <DialogDescription>
+            </ResponsiveDialogTrigger>
+            <ResponsiveDialogContent>
+              <ResponsiveDialogHeader>
+                <ResponsiveDialogTitle>Create skill</ResponsiveDialogTitle>
+                <ResponsiveDialogDescription>
                   Create a new <code>skills/&lt;slug&gt;/SKILL.md</code> in the active profile.
-                </DialogDescription>
-              </DialogHeader>
+                </ResponsiveDialogDescription>
+              </ResponsiveDialogHeader>
               <form
-                className="space-y-3"
+                className="flex min-h-0 flex-1 flex-col md:gap-4"
                 onSubmit={(e: FormEvent) => {
                   e.preventDefault();
                   createMutation.mutate();
                 }}
               >
-                <div className="space-y-1.5">
-                  <Label htmlFor="skill-slug">Slug</Label>
-                  <Input
-                    id="skill-slug"
-                    required
-                    value={newSlug}
-                    onChange={(e) => setNewSlug(e.target.value)}
-                    placeholder="nixos-rebuild"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="skill-desc">Description</Label>
-                  <Input
-                    id="skill-desc"
-                    value={newDesc}
-                    onChange={(e) => setNewDesc(e.target.value)}
-                    placeholder="Safely validate and apply NixOS flake changes"
-                  />
-                </div>
-                <DialogFooter>
+                <ResponsiveDialogBody className="space-y-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="skill-slug">Slug</Label>
+                    <Input
+                      id="skill-slug"
+                      required
+                      value={newSlug}
+                      onChange={(e) => setNewSlug(e.target.value)}
+                      placeholder="nixos-rebuild"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="skill-desc">Description</Label>
+                    <Input
+                      id="skill-desc"
+                      value={newDesc}
+                      onChange={(e) => setNewDesc(e.target.value)}
+                      placeholder="Safely validate and apply NixOS flake changes"
+                    />
+                  </div>
+                </ResponsiveDialogBody>
+                <ResponsiveDialogFooter>
                   <Button type="submit" disabled={!newSlug.trim() || createMutation.isPending}>
                     {createMutation.isPending ? "Creating..." : "Create"}
                   </Button>
-                </DialogFooter>
+                </ResponsiveDialogFooter>
               </form>
-            </DialogContent>
-          </Dialog>
+            </ResponsiveDialogContent>
+          </ResponsiveDialog>
         </div>
 
         {error && (

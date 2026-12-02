@@ -64,6 +64,7 @@ zhermex/
   - Sidebar séparée en 2 zones : **Chat & N dernières sessions** en haut, **Configuration** (`Memory & Soul`, `Skills`, `Crons`, `Settings`) en bas.
   - Ne jamais créer de session vide `"New chat"` en base au clic sur *New chat* (naviguer sur `/`, créer la session à l'envoi du premier message).
   - Mobile / Safari iOS : utiliser `h-dvh` / `min-h-dvh`, `viewport-fit=cover`, `env(safe-area-inset-bottom)`, et `text-base md:text-sm` (`>= 16px` sur mobile) sur tous les `<input>` et `<textarea>` pour éviter le zoom auto Safari.
+  - Modales responsives : utiliser systématiquement `ResponsiveDialog` (`web/src/components/ui/responsive-dialog.tsx`) plutôt que `Dialog` seul — rendu en `Dialog` centré sur desktop (`>= 768px`) et en `Drawer` (`@base-ui/react/drawer`) avec swipe handle sur mobile (`< 768px`).
 
 ---
 

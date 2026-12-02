@@ -22,13 +22,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog";
 import {
   Empty,
   EmptyDescription,
@@ -251,15 +252,15 @@ function CronFormDialog({
   });
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>{editing ? "Edit Cron" : "New Cron"}</DialogTitle>
-          <DialogDescription>
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange}>
+      <ResponsiveDialogContent className="sm:max-w-xl">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>{editing ? "Edit Cron" : "New Cron"}</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
             Schedule an autonomous agent prompt (with optional zero-token preflight) or a direct
             shell script.
-          </DialogDescription>
-        </DialogHeader>
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
 
         <form
           onSubmit={(e) => {
@@ -267,16 +268,17 @@ function CronFormDialog({
             e.stopPropagation();
             void form.handleSubmit();
           }}
-          className="space-y-4"
+          className="flex min-h-0 flex-1 flex-col md:gap-4"
         >
-          {formError && (
-            <Alert variant="destructive">
-              <WarningCircleIcon className="size-4" />
-              <AlertDescription>{formError}</AlertDescription>
-            </Alert>
-          )}
+          <ResponsiveDialogBody className="space-y-4">
+            {formError && (
+              <Alert variant="destructive">
+                <WarningCircleIcon className="size-4" />
+                <AlertDescription>{formError}</AlertDescription>
+              </Alert>
+            )}
 
-          <FieldGroup>
+            <FieldGroup>
             <div className="grid gap-4 sm:grid-cols-2">
               <form.Field name="name">
                 {(field) => (
@@ -540,18 +542,19 @@ function CronFormDialog({
               )}
             </form.Field>
           </FieldGroup>
+          </ResponsiveDialogBody>
 
-          <DialogFooter>
+          <ResponsiveDialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button type="submit" disabled={saveMutation.isPending}>
               {saveMutation.isPending ? "Saving..." : editing ? "Save changes" : "Create cron"}
             </Button>
-          </DialogFooter>
+          </ResponsiveDialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
   );
 }
 
