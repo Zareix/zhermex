@@ -84,3 +84,7 @@ zhermex user create alice --password "change-me" --admin
 zhermex profile list
 zhermex openapi --output wiki/openapi.json
 ```
+
+## License
+
+[MIT](./LICENSE) © Zhermex Contributors

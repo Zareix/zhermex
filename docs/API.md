@@ -38,7 +38,7 @@ import createClient from "openapi-fetch";
 import type { paths } from "./schema";
 
 export const zhermex = createClient<paths>({
-  baseUrl: "https://zhermex.mon-tailnet.ts.net",
+  baseUrl: "https://zhermex.example.com",
   headers: {
     Authorization: `Bearer ${token}`,
     "X-Zhermex-Profile": activeProfileSlug,
