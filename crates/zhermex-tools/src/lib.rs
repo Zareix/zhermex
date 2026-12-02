@@ -105,7 +105,11 @@ pub fn build_builtin_registry(
     )));
 
     // Vision, Web & Notifications
-    reg.register(Arc::new(web::WebFetchTool));
+    if let Some(web_fetch) =
+        web::WebFetchTool::from_config(&profile_cfg.tools.web_fetch, profile_cfg.env.clone())
+    {
+        reg.register(Arc::new(web_fetch));
+    }
     reg.register(Arc::new(vision::VisionAnalyzeTool::new(
         global_cfg.clone(),
         profile_cfg.clone(),

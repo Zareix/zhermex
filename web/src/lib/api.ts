@@ -194,6 +194,11 @@ export interface ProfileConfig {
   };
   env: Record<string, string>;
   tools: {
+    web_fetch: {
+      provider: "builtin" | "donsetch" | "none";
+      donsetch_command: string;
+      donsetch_args: string[];
+    };
     web_search: {
       provider: string;
     };

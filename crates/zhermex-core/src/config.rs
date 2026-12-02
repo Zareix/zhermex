@@ -171,7 +171,36 @@ impl Default for ContextConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct ToolsConfig {
+    pub web_fetch: WebFetchToolConfig,
     pub web_search: WebSearchToolConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebFetchProviderKind {
+    #[default]
+    Builtin,
+    Donsetch,
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct WebFetchToolConfig {
+    pub provider: WebFetchProviderKind,
+    pub donsetch_command: String,
+    #[serde(default)]
+    pub donsetch_args: Vec<String>,
+}
+
+impl Default for WebFetchToolConfig {
+    fn default() -> Self {
+        Self {
+            provider: WebFetchProviderKind::Builtin,
+            donsetch_command: "donsetch".to_string(),
+            donsetch_args: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -166,6 +166,47 @@ pub trait MemoryStore: Send + Sync {
     async fn patch(&self, target: MemoryTarget, old: &str, new: &str) -> Result<()>;
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct WebFetchRequest {
+    pub url: String,
+    #[serde(default)]
+    pub max_chars: Option<usize>,
+    #[serde(default)]
+    pub raw: bool,
+    #[serde(default)]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub toc: bool,
+    #[serde(default)]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub must_contain: Vec<String>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub links: bool,
+    #[serde(default)]
+    pub transcript: Option<String>,
+    #[serde(default)]
+    pub tier2: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WebFetchResult {
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[async_trait]
+pub trait WebFetchProvider: Send + Sync {
+    fn name(&self) -> &'static str;
+    async fn fetch(
+        &self,
+        req: WebFetchRequest,
+        cancel: CancellationToken,
+    ) -> Result<WebFetchResult>;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SearchResult {
     pub title: String,

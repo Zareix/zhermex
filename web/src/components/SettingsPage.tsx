@@ -66,12 +66,21 @@ interface ProfileFormValues {
   visionProvider: string;
   visionModelName: string;
   compactionThreshold: number;
+  webFetchProvider: "builtin" | "donsetch" | "none";
+  donsetchCommand: string;
+  donsetchArgs: string;
   webSearchProvider: string;
   defaultNotifier: string;
   onLongRunSecs: string;
   onCronFailure: boolean;
   envRows: EnvRow[];
 }
+
+const WEB_FETCH_PROVIDER_ITEMS: Record<ProfileFormValues["webFetchProvider"], string> = {
+  builtin: "Built-in (Rust HTTP + HTML→Markdown)",
+  donsetch: "DonSeTch (CLI — stealth, PDF, focus/toc)",
+  none: "Disabled (use MCP server instead)",
+};
 
 function profileToFormValues(p: ProfileConfig): ProfileFormValues {
   return {
@@ -83,6 +92,9 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
     visionProvider: p.vision_model?.provider ?? p.model.provider,
     visionModelName: p.vision_model?.name ?? p.model.name,
     compactionThreshold: p.context.compaction_threshold_tokens,
+    webFetchProvider: p.tools.web_fetch?.provider ?? "builtin",
+    donsetchCommand: p.tools.web_fetch?.donsetch_command ?? "donsetch",
+    donsetchArgs: (p.tools.web_fetch?.donsetch_args ?? []).join(" "),
     webSearchProvider: p.tools.web_search.provider,
     defaultNotifier: p.notifications.default_notifier ?? "__none__",
     onLongRunSecs:
@@ -123,6 +135,14 @@ function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): Profile
       compaction_threshold_tokens: Number(v.compactionThreshold) || 100000,
     },
     tools: {
+      web_fetch: {
+        provider: v.webFetchProvider,
+        donsetch_command: v.donsetchCommand.trim() || "donsetch",
+        donsetch_args: v.donsetchArgs
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean),
+      },
       web_search: {
         provider: v.webSearchProvider,
       },
@@ -346,6 +366,101 @@ function ProfileSettingsForm({
                         </form.Field>
                       )}
                     </form.Subscribe>
+                  </div>
+                ) : null
+              }
+            </form.Subscribe>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* Web Tools Card */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Web Fetch</CardTitle>
+          <CardDescription>
+            Choose the backend provider for the agent's <code>web_fetch</code> tool.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <form.Field name="webFetchProvider">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="web-fetch-provider">Web Fetch provider</FieldLabel>
+                  <Select
+                    value={field.state.value}
+                    items={WEB_FETCH_PROVIDER_ITEMS}
+                    onValueChange={(val) => {
+                      if (val === "builtin" || val === "donsetch" || val === "none") {
+                        field.handleChange(val);
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="web-fetch-provider" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="builtin">
+                        Built-in (Rust HTTP + HTML→Markdown)
+                      </SelectItem>
+                      <SelectItem value="donsetch">
+                        DonSeTch (CLI — stealth, PDF, focus/toc)
+                      </SelectItem>
+                      <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <FieldDescription>
+                    <code>builtin</code> uses native Rust HTTP extraction;{" "}
+                    <code>donsetch</code> delegates to the local <code>donsetch fetch</code> binary
+                    with <code>focus</code>, <code>toc</code>, <code>section</code>, PDF &amp;
+                    YouTube transcript support.
+                  </FieldDescription>
+                </Field>
+              )}
+            </form.Field>
+
+            <form.Subscribe selector={(s) => s.values.webFetchProvider}>
+              {(provider) =>
+                provider === "donsetch" ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <form.Field name="donsetchCommand">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor="donsetch-command">DonSeTch command</FieldLabel>
+                          <Input
+                            id="donsetch-command"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder="donsetch"
+                            className="font-mono"
+                          />
+                          <FieldDescription>
+                            Executable in <code>PATH</code> or absolute path to the{" "}
+                            <code>donsetch</code> binary.
+                          </FieldDescription>
+                        </Field>
+                      )}
+                    </form.Field>
+                    <form.Field name="donsetchArgs">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor="donsetch-args">
+                            Extra CLI arguments (optional)
+                          </FieldLabel>
+                          <Input
+                            id="donsetch-args"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder="--tier2 auto"
+                            className="font-mono"
+                          />
+                          <FieldDescription>
+                            Space-separated flags appended to <code>donsetch fetch</code>.
+                          </FieldDescription>
+                        </Field>
+                      )}
+                    </form.Field>
                   </div>
                 ) : null
               }

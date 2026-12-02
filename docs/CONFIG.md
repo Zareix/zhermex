@@ -45,6 +45,16 @@ notifiers:
       }
 ```
 
+## Exemple `profile.yaml` (`tools.web_fetch`)
+
+```yaml
+tools:
+  web_fetch:
+    provider: donsetch         # builtin (défaut) | donsetch | none
+    donsetch_command: donsetch # binaire dans PATH ou chemin absolu
+    donsetch_args: []          # flags supplémentaires optionnels (ex: ["--tier2", "off"])
+```
+
 ## Backups automatiques & Validation
 
 Toute modification via l'UI (`/settings`) ou via l'outil agent `config_patch` :
