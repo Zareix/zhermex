@@ -36,6 +36,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -146,7 +147,7 @@ function MessageRow({ message }: { message: MessageRecord }) {
 
   if (isUser) {
     return (
-      <MessageScrollerItem scrollAnchor>
+      <MessageScrollerItem messageId={message.id} scrollAnchor>
         <Message align="end">
           <MessageContent>
             <Bubble align="end" variant="default">
@@ -159,7 +160,7 @@ function MessageRow({ message }: { message: MessageRecord }) {
   }
 
   return (
-    <MessageScrollerItem>
+    <MessageScrollerItem messageId={message.id}>
       <Message align="start">
         <MessageContent>
           {thinking && <ReasoningTrace text={thinking} />}
@@ -211,59 +212,61 @@ function PromptComposer({
   };
 
   return (
-    <div className="shrink-0 pt-3">
-      {error && (
-        <Alert variant="destructive" className="mb-2.5">
-          <WarningCircleIcon className="size-4" />
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-      <form
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-          onSubmit();
-        }}
-      >
-        <InputGroup className="bg-card shadow-xs">
-          <InputGroupTextarea
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onKeyDown={onKeyDown}
-            disabled={isRunning}
-            placeholder={isRunning ? "Agent is running..." : placeholder}
-            className="max-h-40 min-h-12 px-3 pt-2.5 pb-1"
-          />
-          <InputGroupAddon align="block-end" className="justify-between pt-1 pb-2">
-            <InputGroupText className="text-[11px]">
-              Enter to send · Shift+Enter for newline
-            </InputGroupText>
-            {isRunning && onStop ? (
-              <InputGroupButton
-                type="button"
-                variant="destructive"
-                size="icon-sm"
-                className="rounded-full"
-                title="Stop generation"
-                aria-label="Stop generation"
-                onClick={onStop}
-              >
-                <StopIcon className="size-4" weight="fill" />
-              </InputGroupButton>
-            ) : (
-              <InputGroupButton
-                type="submit"
-                variant="default"
-                size="icon-sm"
-                className="rounded-full"
-                disabled={!value.trim() || isSubmitting}
-                aria-label="Send message"
-              >
-                <ArrowUpIcon className="size-4" weight="bold" />
-              </InputGroupButton>
-            )}
-          </InputGroupAddon>
-        </InputGroup>
-      </form>
+    <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-6 md:pb-5">
+      <div className="mx-auto w-full max-w-3xl">
+        {error && (
+          <Alert variant="destructive" className="mb-2.5">
+            <WarningCircleIcon className="size-4" />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            onSubmit();
+          }}
+        >
+          <InputGroup className="bg-card shadow-xs">
+            <InputGroupTextarea
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              onKeyDown={onKeyDown}
+              disabled={isRunning}
+              placeholder={isRunning ? "Agent is running..." : placeholder}
+              className="max-h-40 min-h-12 px-3 pt-2.5 pb-1"
+            />
+            <InputGroupAddon align="block-end" className="justify-between pt-1 pb-2">
+              <InputGroupText className="text-[11px]">
+                Enter to send · Shift+Enter for newline
+              </InputGroupText>
+              {isRunning && onStop ? (
+                <InputGroupButton
+                  type="button"
+                  variant="destructive"
+                  size="icon-sm"
+                  className="rounded-full"
+                  title="Stop generation"
+                  aria-label="Stop generation"
+                  onClick={onStop}
+                >
+                  <StopIcon className="size-4" weight="fill" />
+                </InputGroupButton>
+              ) : (
+                <InputGroupButton
+                  type="submit"
+                  variant="default"
+                  size="icon-sm"
+                  className="rounded-full"
+                  disabled={!value.trim() || isSubmitting}
+                  aria-label="Send message"
+                >
+                  <ArrowUpIcon className="size-4" weight="bold" />
+                </InputGroupButton>
+              )}
+            </InputGroupAddon>
+          </InputGroup>
+        </form>
+      </div>
     </div>
   );
 }
@@ -298,19 +301,21 @@ export function NewChatView() {
   };
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col justify-between">
-      <Empty className="border-0">
-        <EmptyHeader>
-          <EmptyMedia variant="icon" className="size-12 rounded-xl bg-primary/15 text-primary">
-            <BrainIcon className="size-6" weight="duotone" />
-          </EmptyMedia>
-          <EmptyTitle className="text-lg">Zhermex</EmptyTitle>
-          <EmptyDescription>
-            Ask anything. Runs execute asynchronously on the server — you can switch tabs or lose
-            connection without interrupting the agent.
-          </EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+    <div className="flex h-full min-h-0 flex-1 flex-col justify-between overflow-hidden">
+      <div className="flex min-h-0 flex-1 items-center justify-center px-4">
+        <Empty className="border-0">
+          <EmptyHeader>
+            <EmptyMedia variant="icon" className="size-12 rounded-xl bg-primary/15 text-primary">
+              <BrainIcon className="size-6" weight="duotone" />
+            </EmptyMedia>
+            <EmptyTitle className="text-lg">Zhermex</EmptyTitle>
+            <EmptyDescription>
+              Ask anything. Runs execute asynchronously on the server — you can switch tabs or lose
+              connection without interrupting the agent.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </div>
 
       <PromptComposer
         value={draft}
@@ -323,9 +328,10 @@ export function NewChatView() {
   );
 }
 
-export function SessionChatView({ sessionId }: { sessionId: string }) {
+function SessionChatInner({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { scrollToEnd } = useMessageScroller();
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
 
@@ -355,6 +361,7 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
       setSendError(null);
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      requestAnimationFrame(() => scrollToEnd({ behavior: "smooth" }));
     },
     onError: (err) => {
       setSendError(err instanceof ApiClientError ? err.message : "Failed to send message");
@@ -375,7 +382,7 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
 
   if (detailQuery.isLoading) {
     return (
-      <div className="mx-auto flex h-full max-w-3xl flex-col gap-4 py-4">
+      <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
         <Skeleton className="h-6 w-48" />
         <Separator />
         <Skeleton className="ml-auto h-10 w-56 rounded-2xl" />
@@ -386,7 +393,7 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
 
   if (detailQuery.isError || !detailQuery.data) {
     return (
-      <div className="mx-auto max-w-2xl py-8">
+      <div className="mx-auto w-full max-w-2xl p-4 py-8 md:p-6">
         <Alert variant="destructive">
           <WarningCircleIcon className="size-4" />
           <AlertDescription>Session not found or failed to load.</AlertDescription>
@@ -407,86 +414,91 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
   };
 
   return (
-    <div className="mx-auto flex h-full max-w-3xl flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       {/* Session Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 pb-3">
-        <div className="min-w-0">
-          <h1 className="truncate text-base font-semibold tracking-tight">{session.title}</h1>
-          <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
-            {isRunning && (
-              <span className="inline-flex items-center gap-1.5 text-primary">
-                <span className="size-2 animate-pulse rounded-full bg-primary" />
-                Running
-              </span>
-            )}
-            {(stream.activeModel ?? session.model_override) && (
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {stream.activeModel ?? session.model_override}
-              </Badge>
-            )}
+      <div className="shrink-0 px-4 pt-3 md:px-6 md:pt-4">
+        <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-2 pb-3">
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold tracking-tight">{session.title}</h1>
+            <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+              {isRunning && (
+                <span className="inline-flex items-center gap-1.5 text-primary">
+                  <span className="size-2 animate-pulse rounded-full bg-primary" />
+                  Running
+                </span>
+              )}
+              {(stream.activeModel ?? session.model_override) && (
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {stream.activeModel ?? session.model_override}
+                </Badge>
+              )}
+            </div>
           </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="Delete session"
+            aria-label="Delete session"
+            disabled={deleteMutation.isPending}
+            onClick={() => deleteMutation.mutate()}
+          >
+            <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+          </Button>
         </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          title="Delete session"
-          aria-label="Delete session"
-          disabled={deleteMutation.isPending}
-          onClick={() => deleteMutation.mutate()}
-        >
-          <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
-        </Button>
+        <Separator className="mx-auto max-w-3xl" />
       </div>
 
-      <Separator className="mb-3 shrink-0" />
-
       {/* Messages via official shadcn AI Elements MessageScroller */}
-      <MessageScrollerProvider>
-        <MessageScroller className="min-h-0 flex-1">
-          <MessageScrollerViewport className="pr-1">
-            <MessageScrollerContent className="pb-6">
-              {messages.length === 0 && !isRunning ? (
-                <Empty className="border-0 py-12">
-                  <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
-                </Empty>
-              ) : (
-                messages.map((msg) => <MessageRow key={msg.id} message={msg} />)
-              )}
+      <MessageScroller className="min-h-0 flex-1">
+        <MessageScrollerViewport aria-label="Chat messages" className="px-4 md:px-6">
+          <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4 pb-8">
+            {messages.length === 0 && !isRunning ? (
+              <Empty className="border-0 py-12">
+                <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
+              </Empty>
+            ) : (
+              messages.map((msg) => <MessageRow key={msg.id} message={msg} />)
+            )}
 
-              {isRunning && (
-                <MessageScrollerItem>
-                  <Message align="start">
-                    <MessageContent>
-                      {stream.thinking ? (
-                        <ReasoningTrace text={stream.thinking} streaming />
-                      ) : (
-                        !stream.text && (
-                          <Trace>
-                            <TraceLine status="running">
-                              <TraceIcon>
-                                <BrainIcon weight="duotone" />
-                              </TraceIcon>
-                              <TraceTitle>Thinking</TraceTitle>
-                            </TraceLine>
-                          </Trace>
-                        )
-                      )}
-                      {stream.text && (
-                        <Bubble variant="ghost">
-                          <BubbleContent className="w-full">
-                            <MarkdownBody content={stream.text} />
-                          </BubbleContent>
-                        </Bubble>
-                      )}
-                    </MessageContent>
-                  </Message>
-                </MessageScrollerItem>
-              )}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <MessageScrollerButton />
-        </MessageScroller>
-      </MessageScrollerProvider>
+            {isRunning && (
+              <MessageScrollerItem
+                messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
+              >
+                <Message align="start">
+                  <MessageContent>
+                    {stream.thinking ? (
+                      <ReasoningTrace text={stream.thinking} streaming />
+                    ) : (
+                      !stream.text && (
+                        <Trace>
+                          <TraceLine status="running">
+                            <TraceIcon>
+                              <BrainIcon weight="duotone" />
+                            </TraceIcon>
+                            <TraceTitle>Thinking</TraceTitle>
+                          </TraceLine>
+                        </Trace>
+                      )
+                    )}
+                    {stream.text && (
+                      <Bubble variant="ghost">
+                        <BubbleContent className="w-full">
+                          <MarkdownBody content={stream.text} />
+                        </BubbleContent>
+                      </Bubble>
+                    )}
+                  </MessageContent>
+                </Message>
+              </MessageScrollerItem>
+            )}
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <MessageScrollerButton
+          direction="end"
+          behavior="smooth"
+          className="rounded-full shadow-md"
+        />
+      </MessageScroller>
 
       {/* Error + Composer */}
       <PromptComposer
@@ -499,5 +511,13 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
         error={displayError}
       />
     </div>
+  );
+}
+
+export function SessionChatView({ sessionId }: { sessionId: string }) {
+  return (
+    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+      <SessionChatInner sessionId={sessionId} />
+    </MessageScrollerProvider>
   );
 }

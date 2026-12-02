@@ -308,7 +308,7 @@ function AppShell() {
       />
       <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
         <MobileHeader />
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet />
         </main>
       </SidebarInset>
@@ -326,21 +326,24 @@ function PlaceholderPage({
   description: string;
 }) {
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <h1 className="text-lg font-semibold tracking-tight md:text-xl">{title}</h1>
-        <Badge>{phase}</Badge>
+    <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
+      <div className="mx-auto max-w-3xl space-y-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-lg font-semibold tracking-tight md:text-xl">{title}</h1>
+          <Badge>{phase}</Badge>
+        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Ready for implementation</CardTitle>
+            <CardDescription>{description}</CardDescription>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Phase 0 & 1 foundation is active: authentication, SQLite WAL + FTS5 storage, profile
+            isolation, OpenAI-compat streaming, resumable SSE, and embedded Base UI delivery are
+            live.
+          </CardContent>
+        </Card>
       </div>
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Ready for implementation</CardTitle>
-          <CardDescription>{description}</CardDescription>
-        </CardHeader>
-        <CardContent className="text-xs text-muted-foreground">
-          Phase 0 & 1 foundation is active: authentication, SQLite WAL + FTS5 storage, profile
-          isolation, OpenAI-compat streaming, resumable SSE, and embedded Base UI delivery are live.
-        </CardContent>
-      </Card>
     </div>
   );
 }
