@@ -200,7 +200,13 @@ export interface ProfileConfig {
       args: string[];
     };
     web_search: {
-      provider: string;
+      provider: "none" | "builtin" | "http" | "command";
+      method: string;
+      url: string;
+      headers: Record<string, string>;
+      body_template: string | null;
+      command: string;
+      args: string[];
     };
   };
   mcp_servers: Record<string, McpServerConfig>;

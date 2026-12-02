@@ -90,6 +90,7 @@ function toolIconFor(name: string) {
     case "vision_analyze":
       return <EyeIcon />;
     case "web_fetch":
+    case "web_search":
       return <GlobeIcon />;
     case "notify":
       return <BellIcon />;
@@ -140,6 +141,8 @@ function summarizeToolCall(name: string, args: unknown): string {
       return str("image") ? `Analyze image ${clip(str("image"), 40)}` : "Analyze image";
     case "web_fetch":
       return str("url") ? `Fetch ${clip(str("url"), 48)}` : "Fetch web page";
+    case "web_search":
+      return str("query") ? `Search web "${clip(str("query"), 44)}"` : "Web search";
     case "notify":
       return str("title") ? `Notify "${clip(str("title"), 40)}"` : "Send notification";
     case "cron_manage":

@@ -18,6 +18,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  redirect,
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
@@ -26,7 +27,7 @@ import { NewChatView, SessionChatView } from "@/components/ChatView";
 import { CronsPage } from "@/components/CronsPage";
 import { MemoryPage } from "@/components/MemoryPage";
 import { SessionSearchDialog } from "@/components/SessionSearchDialog";
-import { SettingsPage } from "@/components/SettingsPage";
+import { isSettingsTab, SettingsPage } from "@/components/SettingsPage";
 import { SkillsPage } from "@/components/SkillsPage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -232,7 +233,7 @@ function AppSidebar({
               {configNavItems.map(({ to, label, icon: Icon }) => (
                 <SidebarMenuItem key={to}>
                   <SidebarMenuButton
-                    isActive={pathname === to}
+                    isActive={pathname === to || pathname.startsWith(`${to}/`)}
                     render={<Link to={to} onClick={closeMobile} />}
                   >
                     <Icon className="size-4" />
@@ -406,10 +407,36 @@ const cronsRoute = createRoute({
   component: CronsPage,
 });
 
+function SettingsTabPage() {
+  const { tab } = settingsTabRoute.useParams();
+  return <SettingsPage tab={isSettingsTab(tab) ? tab : "profile"} />;
+}
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
-  component: SettingsPage,
+  beforeLoad: () => {
+    throw redirect({
+      to: "/settings/$tab",
+      params: { tab: "profile" },
+      replace: true,
+    });
+  },
+});
+
+const settingsTabRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/$tab",
+  beforeLoad: ({ params }) => {
+    if (!isSettingsTab(params.tab)) {
+      throw redirect({
+        to: "/settings/$tab",
+        params: { tab: "profile" },
+        replace: true,
+      });
+    }
+  },
+  component: SettingsTabPage,
 });
 
 const routeTree = rootRoute.addChildren([
@@ -419,6 +446,7 @@ const routeTree = rootRoute.addChildren([
   skillsRoute,
   cronsRoute,
   settingsRoute,
+  settingsTabRoute,
 ]);
 
 export const router = createRouter({ routeTree });

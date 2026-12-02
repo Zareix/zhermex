@@ -110,6 +110,11 @@ pub fn build_builtin_registry(
     {
         reg.register(Arc::new(web_fetch));
     }
+    if let Some(web_search) =
+        web::WebSearchTool::from_config(&profile_cfg.tools.web_search, profile_cfg.env.clone())
+    {
+        reg.register(Arc::new(web_search));
+    }
     reg.register(Arc::new(vision::VisionAnalyzeTool::new(
         global_cfg.clone(),
         profile_cfg.clone(),

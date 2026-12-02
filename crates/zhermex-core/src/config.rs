@@ -195,16 +195,48 @@ pub struct WebFetchToolConfig {
     pub args: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchProviderKind {
+    None,
+    #[default]
+    Builtin,
+    Http,
+    Command,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct WebSearchToolConfig {
-    pub provider: String,
+    pub provider: WebSearchProviderKind,
+    #[serde(default = "default_get_method")]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_template: Option<String>,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+fn default_get_method() -> String {
+    "GET".to_string()
 }
 
 impl Default for WebSearchToolConfig {
     fn default() -> Self {
         Self {
-            provider: "none".to_string(),
+            provider: WebSearchProviderKind::Builtin,
+            method: default_get_method(),
+            url: String::new(),
+            headers: BTreeMap::new(),
+            body_template: None,
+            command: String::new(),
+            args: Vec::new(),
         }
     }
 }

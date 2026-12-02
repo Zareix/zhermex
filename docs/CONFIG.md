@@ -45,7 +45,7 @@ notifiers:
       }
 ```
 
-## Exemple `profile.yaml` (`tools.web_fetch`)
+## Exemple `profile.yaml` (`tools.web_fetch` & `tools.web_search`)
 
 ```yaml
 tools:
@@ -53,6 +53,14 @@ tools:
     provider: builtin          # builtin (défaut) | command | none
     command: ""                # pour provider: command (ex: "curl -sL ${URL}" ou "defuddle parse ${URL} --md")
     args: []                   # arguments supplémentaires optionnels (supporte ${URL} et ${ENV_VAR})
+  web_search:
+    provider: builtin          # builtin (DuckDuckGo HTML, défaut) | http | command | none
+    method: GET                # GET ou POST (provider: http)
+    url: ""                    # ex: "https://searx.example.com/search?q=${QUERY}&format=json"
+    headers: {}                # ex: { Authorization: "Bearer ${TAVILY_API_KEY}" }
+    body_template: null        # optionnel pour POST (supporte ${QUERY}, ${LIMIT}, ${ENV_VAR})
+    command: ""                # pour provider: command (ex: "ddgr --json -n ${LIMIT} ${QUERY}")
+    args: []
 ```
 
 ## Backups automatiques & Validation

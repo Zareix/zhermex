@@ -4,6 +4,7 @@ import {
   CodeIcon,
   CopyIcon,
   FloppyDiskIcon,
+  GlobeIcon,
   KeyIcon,
   PaperPlaneTiltIcon,
   PlugsConnectedIcon,
@@ -14,9 +15,11 @@ import {
 } from "@phosphor-icons/react";
 import { useForm } from "@tanstack/react-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useState } from "react";
 import { McpSettingsTab } from "@/components/McpSettingsTab";
 import { ProviderModelField } from "@/components/ModelSelector";
+import { WebSettingsTab } from "@/components/WebSettingsTab";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -52,6 +55,13 @@ import {
   api,
 } from "@/lib/api";
 
+export const SETTINGS_TABS = ["profile", "web", "mcp", "global", "tokens", "yaml"] as const;
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
+
+export function isSettingsTab(value: string): value is SettingsTab {
+  return (SETTINGS_TABS as readonly string[]).includes(value);
+}
+
 interface EnvRow {
   key: string;
   value: string;
@@ -66,21 +76,11 @@ interface ProfileFormValues {
   visionProvider: string;
   visionModelName: string;
   compactionThreshold: number;
-  webFetchProvider: "builtin" | "command" | "none";
-  webFetchCommand: string;
-  webFetchArgs: string;
-  webSearchProvider: string;
   defaultNotifier: string;
   onLongRunSecs: string;
   onCronFailure: boolean;
   envRows: EnvRow[];
 }
-
-const WEB_FETCH_PROVIDER_ITEMS: Record<ProfileFormValues["webFetchProvider"], string> = {
-  builtin: "Built-in (Rust HTTP + HTML→Markdown)",
-  command: "Custom CLI command",
-  none: "Disabled (use MCP server instead)",
-};
 
 function profileToFormValues(p: ProfileConfig): ProfileFormValues {
   return {
@@ -92,10 +92,6 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
     visionProvider: p.vision_model?.provider ?? p.model.provider,
     visionModelName: p.vision_model?.name ?? p.model.name,
     compactionThreshold: p.context.compaction_threshold_tokens,
-    webFetchProvider: p.tools.web_fetch?.provider ?? "builtin",
-    webFetchCommand: p.tools.web_fetch?.command ?? "",
-    webFetchArgs: (p.tools.web_fetch?.args ?? []).join(" "),
-    webSearchProvider: p.tools.web_search.provider,
     defaultNotifier: p.notifications.default_notifier ?? "__none__",
     onLongRunSecs:
       p.notifications.on_long_run_secs != null ? String(p.notifications.on_long_run_secs) : "",
@@ -133,19 +129,6 @@ function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): Profile
       : null,
     context: {
       compaction_threshold_tokens: Number(v.compactionThreshold) || 100000,
-    },
-    tools: {
-      web_fetch: {
-        provider: v.webFetchProvider,
-        command: v.webFetchCommand.trim(),
-        args: v.webFetchArgs
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean),
-      },
-      web_search: {
-        provider: v.webSearchProvider,
-      },
     },
     notifications: {
       default_notifier: v.defaultNotifier === "__none__" ? null : v.defaultNotifier,
@@ -366,102 +349,6 @@ function ProfileSettingsForm({
                         </form.Field>
                       )}
                     </form.Subscribe>
-                  </div>
-                ) : null
-              }
-            </form.Subscribe>
-          </FieldGroup>
-        </CardContent>
-      </Card>
-
-      {/* Web Tools Card */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Web Fetch</CardTitle>
-          <CardDescription>
-            Choose the backend provider for the agent's <code>web_fetch</code> tool.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <FieldGroup>
-            <form.Field name="webFetchProvider">
-              {(field) => (
-                <Field>
-                  <FieldLabel htmlFor="web-fetch-provider">Web Fetch provider</FieldLabel>
-                  <Select
-                    value={field.state.value}
-                    items={WEB_FETCH_PROVIDER_ITEMS}
-                    onValueChange={(val) => {
-                      if (val === "builtin" || val === "command" || val === "none") {
-                        field.handleChange(val);
-                      }
-                    }}
-                  >
-                    <SelectTrigger id="web-fetch-provider" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="builtin">
-                        Built-in (Rust HTTP + HTML→Markdown)
-                      </SelectItem>
-                      <SelectItem value="command">Custom CLI command</SelectItem>
-                      <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FieldDescription>
-                    <code>builtin</code> uses native Rust HTTP extraction;{" "}
-                    <code>command</code> runs any CLI tool (supports{" "}
-                    <code>{"${URL}"}</code> placeholder or appends the URL at the end);{" "}
-                    <code>none</code> disables the built-in tool (e.g. when using DonSeTch via MCP).
-                  </FieldDescription>
-                </Field>
-              )}
-            </form.Field>
-
-            <form.Subscribe selector={(s) => s.values.webFetchProvider}>
-              {(provider) =>
-                provider === "command" ? (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <form.Field name="webFetchCommand">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="web-fetch-command">Command</FieldLabel>
-                          <Input
-                            id="web-fetch-command"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="curl -sL ${URL}"
-                            className="font-mono"
-                          />
-                          <FieldDescription>
-                            Any executable or multi-word command (e.g.{" "}
-                            <code>{"defuddle parse ${URL} --md"}</code>,{" "}
-                            <code>npx -y donsetch fetch</code>). Also exposes{" "}
-                            <code>ZHERMEX_FETCH_URL</code>.
-                          </FieldDescription>
-                        </Field>
-                      )}
-                    </form.Field>
-                    <form.Field name="webFetchArgs">
-                      {(field) => (
-                        <Field>
-                          <FieldLabel htmlFor="web-fetch-args">
-                            Extra arguments (optional)
-                          </FieldLabel>
-                          <Input
-                            id="web-fetch-args"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="--md"
-                            className="font-mono"
-                          />
-                          <FieldDescription>
-                            Space-separated flags appended to the command (supports{" "}
-                            <code>{"${URL}"}</code> and <code>{"${ENV_VAR}"}</code>).
-                          </FieldDescription>
-                        </Field>
-                      )}
-                    </form.Field>
                   </div>
                 ) : null
               }
@@ -1080,7 +967,8 @@ function GlobalSettingsForm({
   );
 }
 
-export function SettingsPage() {
+export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [profileYaml, setProfileYaml] = useState("");
   const [globalYaml, setGlobalYaml] = useState("");
@@ -1188,11 +1076,22 @@ export function SettingsPage() {
           </Alert>
         )}
 
-        <Tabs defaultValue="profile">
-          <TabsList className="grid h-auto! w-full grid-cols-2 sm:inline-flex sm:h-8! sm:w-auto">
+        <Tabs
+          value={tab}
+          onValueChange={(next) => {
+            if (typeof next === "string" && isSettingsTab(next) && next !== tab) {
+              navigate({ to: "/settings/$tab", params: { tab: next } });
+            }
+          }}
+        >
+          <TabsList className="grid h-auto! w-full grid-cols-2 sm:grid-cols-3 lg:inline-flex lg:h-8! lg:w-auto">
             <TabsTrigger value="profile">
               <SlidersHorizontalIcon className="size-3.5" />
               <span>Agent & Profile</span>
+            </TabsTrigger>
+            <TabsTrigger value="web">
+              <GlobeIcon className="size-3.5" />
+              <span>Web</span>
             </TabsTrigger>
             <TabsTrigger value="mcp">
               <PlugsConnectedIcon className="size-3.5" />
@@ -1217,6 +1116,21 @@ export function SettingsPage() {
               <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
               <ProfileSettingsForm
+                key={configQuery.data.profile_yaml}
+                data={configQuery.data}
+                isSaving={saveConfigMutation.isPending}
+                onSave={async (profile) => {
+                  await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                }}
+              />
+            )}
+          </TabsContent>
+
+          <TabsContent value="web" className="mt-4">
+            {configQuery.isLoading || !configQuery.data ? (
+              <Skeleton className="h-96 w-full rounded-xl" />
+            ) : (
+              <WebSettingsTab
                 key={configQuery.data.profile_yaml}
                 data={configQuery.data}
                 isSaving={saveConfigMutation.isPending}
