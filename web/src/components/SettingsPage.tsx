@@ -1,32 +1,1101 @@
 import {
   BellIcon,
   CheckIcon,
+  CodeIcon,
   CopyIcon,
   FloppyDiskIcon,
   KeyIcon,
+  PaperPlaneTiltIcon,
   PlusIcon,
+  SlidersHorizontalIcon,
   TrashIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
+import { useForm } from "@tanstack/react-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { ApiClientError, api } from "@/lib/api";
+import {
+  ApiClientError,
+  type ConfigResponse,
+  type GlobalConfig,
+  type NotifierConfig,
+  type ProfileConfig,
+  type ProviderConfig,
+  api,
+} from "@/lib/api";
+
+interface EnvRow {
+  key: string;
+  value: string;
+}
+
+interface ProfileFormValues {
+  modelProvider: string;
+  modelName: string;
+  temperature: string;
+  maxTokens: string;
+  useVisionOverride: boolean;
+  visionProvider: string;
+  visionModelName: string;
+  memoryMaxChars: number;
+  userMaxChars: number;
+  compactionThreshold: number;
+  terminalTimeout: number;
+  terminalMaxBytes: number;
+  pythonRunner: string;
+  pythonTimeout: number;
+  webSearchProvider: string;
+  defaultNotifier: string;
+  onLongRunSecs: string;
+  onCronFailure: boolean;
+  envRows: EnvRow[];
+}
+
+function profileToFormValues(p: ProfileConfig): ProfileFormValues {
+  return {
+    modelProvider: p.model.provider,
+    modelName: p.model.name,
+    temperature: p.model.temperature != null ? String(p.model.temperature) : "",
+    maxTokens: p.model.max_tokens != null ? String(p.model.max_tokens) : "",
+    useVisionOverride: p.vision_model != null,
+    visionProvider: p.vision_model?.provider ?? p.model.provider,
+    visionModelName: p.vision_model?.name ?? p.model.name,
+    memoryMaxChars: p.context.memory_max_chars,
+    userMaxChars: p.context.user_max_chars,
+    compactionThreshold: p.context.compaction_threshold_tokens,
+    terminalTimeout: p.tools.terminal.timeout_secs,
+    terminalMaxBytes: p.tools.terminal.max_output_bytes,
+    pythonRunner: p.tools.execute_code.runner,
+    pythonTimeout: p.tools.execute_code.timeout_secs,
+    webSearchProvider: p.tools.web_search.provider,
+    defaultNotifier: p.notifications.default_notifier ?? "__none__",
+    onLongRunSecs:
+      p.notifications.on_long_run_secs != null ? String(p.notifications.on_long_run_secs) : "",
+    onCronFailure: p.notifications.on_cron_failure,
+    envRows: Object.entries(p.env).map(([key, value]) => ({ key, value })),
+  };
+}
+
+function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): ProfileConfig {
+  const temp = v.temperature.trim() === "" ? null : Number(v.temperature);
+  const maxTokens = v.maxTokens.trim() === "" ? null : Number(v.maxTokens);
+  const longRunSecs = v.onLongRunSecs.trim() === "" ? null : Number(v.onLongRunSecs);
+
+  const env: Record<string, string> = {};
+  for (const row of v.envRows) {
+    const k = row.key.trim();
+    if (k) env[k] = row.value;
+  }
+
+  return {
+    ...base,
+    model: {
+      provider: v.modelProvider,
+      name: v.modelName.trim(),
+      temperature: temp !== null && !Number.isNaN(temp) ? temp : null,
+      max_tokens: maxTokens !== null && !Number.isNaN(maxTokens) ? maxTokens : null,
+    },
+    vision_model: v.useVisionOverride
+      ? {
+          provider: v.visionProvider,
+          name: v.visionModelName.trim(),
+          temperature: 0.3,
+          max_tokens: 4096,
+        }
+      : null,
+    context: {
+      memory_max_chars: Number(v.memoryMaxChars) || 12000,
+      user_max_chars: Number(v.userMaxChars) || 6000,
+      compaction_threshold_tokens: Number(v.compactionThreshold) || 100000,
+    },
+    tools: {
+      terminal: {
+        timeout_secs: Number(v.terminalTimeout) || 120,
+        max_output_bytes: Number(v.terminalMaxBytes) || 65536,
+      },
+      execute_code: {
+        runner: v.pythonRunner,
+        timeout_secs: Number(v.pythonTimeout) || 120,
+      },
+      web_search: {
+        provider: v.webSearchProvider,
+      },
+    },
+    notifications: {
+      default_notifier: v.defaultNotifier === "__none__" ? null : v.defaultNotifier,
+      on_long_run_secs: longRunSecs !== null && !Number.isNaN(longRunSecs) ? longRunSecs : null,
+      on_cron_failure: v.onCronFailure,
+    },
+    env,
+  };
+}
+
+function ProfileSettingsForm({
+  data,
+  onSave,
+  isSaving,
+}: {
+  data: ConfigResponse;
+  onSave: (profile: ProfileConfig) => Promise<void>;
+  isSaving: boolean;
+}) {
+  const form = useForm({
+    defaultValues: profileToFormValues(data.profile),
+    onSubmit: async ({ value }) => {
+      await onSave(formValuesToProfile(value, data.profile));
+    },
+  });
+
+  const providerOptions = Array.from(
+    new Set([...data.providers, data.profile.model.provider].filter(Boolean)),
+  );
+  const notifierOptions = Array.from(
+    new Set(
+      [...data.notifiers, data.profile.notifications.default_notifier ?? ""].filter(Boolean),
+    ),
+  );
+  const notifierItems: Record<string, string> = {
+    __none__: "None (disabled)",
+    ...Object.fromEntries(notifierOptions.map((n) => [n, n])),
+  };
+  const pythonRunnerItems: Record<string, string> = {
+    python3: "python3 (system)",
+    uv: "uv (uv run python)",
+  };
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void form.handleSubmit();
+      }}
+      className="space-y-4"
+    >
+      {/* Model Card */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Model & Vision</CardTitle>
+          <CardDescription>
+            Primary inference model and optional dedicated vision model for this profile.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="modelProvider">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="model-provider">Provider</FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      onValueChange={(val) => val && field.handleChange(val)}
+                    >
+                      <SelectTrigger id="model-provider" className="w-full">
+                        <SelectValue placeholder="Select provider" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {providerOptions.map((p) => (
+                          <SelectItem key={p} value={p}>
+                            {p}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
+
+              <form.Field name="modelName">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="model-name">Model ID</FieldLabel>
+                    <Input
+                      id="model-name"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="deepseek-v4.1-flash"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="temperature">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="model-temp">Temperature</FieldLabel>
+                    <Input
+                      id="model-temp"
+                      type="number"
+                      step="any"
+                      min="0"
+                      max="2"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="0.7"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+
+              <form.Field name="maxTokens">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="model-max-tokens">Max output tokens</FieldLabel>
+                    <Input
+                      id="model-max-tokens"
+                      type="number"
+                      min="256"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="8192"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <Separator />
+
+            <form.Field name="useVisionOverride">
+              {(field) => (
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldContent>
+                    <FieldLabel htmlFor="vision-override">Dedicated vision model</FieldLabel>
+                    <FieldDescription>
+                      Override the model used by <code>vision_analyze</code>.
+                    </FieldDescription>
+                  </FieldContent>
+                  <Switch
+                    id="vision-override"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+
+            <form.Subscribe selector={(s) => s.values.useVisionOverride}>
+              {(useVision) =>
+                useVision ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <form.Field name="visionProvider">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor="vision-provider">Vision provider</FieldLabel>
+                          <Select
+                            value={field.state.value}
+                            onValueChange={(val) => val && field.handleChange(val)}
+                          >
+                            <SelectTrigger id="vision-provider" className="w-full">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {providerOptions.map((p) => (
+                                <SelectItem key={p} value={p}>
+                                  {p}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </Field>
+                      )}
+                    </form.Field>
+                    <form.Field name="visionModelName">
+                      {(field) => (
+                        <Field>
+                          <FieldLabel htmlFor="vision-model-name">Vision model ID</FieldLabel>
+                          <Input
+                            id="vision-model-name"
+                            value={field.state.value}
+                            onBlur={field.handleBlur}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                          />
+                        </Field>
+                      )}
+                    </form.Field>
+                  </div>
+                ) : null
+              }
+            </form.Subscribe>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* Context & Tools Card */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Context & Execution Tools</CardTitle>
+          <CardDescription>
+            Character limits for injected memory and execution limits for shell & Python tools.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <form.Field name="memoryMaxChars">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="mem-max">MEMORY.md budget</FieldLabel>
+                    <Input
+                      id="mem-max"
+                      type="number"
+                      min="1000"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="userMaxChars">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="user-max">USER.md budget</FieldLabel>
+                    <Input
+                      id="user-max"
+                      type="number"
+                      min="1000"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="compactionThreshold">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="compact-tokens">Compaction tokens</FieldLabel>
+                    <Input
+                      id="compact-tokens"
+                      type="number"
+                      min="10000"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <Separator />
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="terminalTimeout">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="term-timeout">Terminal timeout (s)</FieldLabel>
+                    <Input
+                      id="term-timeout"
+                      type="number"
+                      min="5"
+                      max="600"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="terminalMaxBytes">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="term-bytes">Terminal max output (bytes)</FieldLabel>
+                    <Input
+                      id="term-bytes"
+                      type="number"
+                      min="4096"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="pythonRunner">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="py-runner">
+                      Python runner <code className="text-xs font-normal">execute_code</code>
+                    </FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      items={pythonRunnerItems}
+                      onValueChange={(val) => val && field.handleChange(val)}
+                    >
+                      <SelectTrigger id="py-runner" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="python3">python3 (system)</SelectItem>
+                        <SelectItem value="uv">uv (uv run python)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="pythonTimeout">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="py-timeout">Python timeout (s)</FieldLabel>
+                    <Input
+                      id="py-timeout"
+                      type="number"
+                      min="5"
+                      max="600"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* Notifications & Env Card */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Notifications & Environment</CardTitle>
+          <CardDescription>
+            Push notification rules (Bark/webhooks) and profile-scoped environment variables.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="defaultNotifier">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="default-notifier">Default notifier</FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      items={notifierItems}
+                      onValueChange={(val) => val && field.handleChange(val)}
+                    >
+                      <SelectTrigger id="default-notifier" className="w-full">
+                        <SelectValue placeholder="None (disabled)" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">None (disabled)</SelectItem>
+                        {notifierOptions.map((n) => (
+                          <SelectItem key={n} value={n}>
+                            {n}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="onLongRunSecs">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="long-run-secs">Notify on long runs (s)</FieldLabel>
+                    <Input
+                      id="long-run-secs"
+                      type="number"
+                      min="0"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="60 (empty to disable)"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <form.Field name="onCronFailure">
+              {(field) => (
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldContent>
+                    <FieldLabel htmlFor="cron-failure">Notify on cron failure</FieldLabel>
+                    <FieldDescription>
+                      Automatically push an alert if a scheduled prompt or script fails.
+                    </FieldDescription>
+                  </FieldContent>
+                  <Switch
+                    id="cron-failure"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+
+            <Separator />
+
+            <form.Field name="envRows" mode="array">
+              {(field) => (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-medium">Profile environment variables</p>
+                      <p className="text-xs text-muted-foreground">
+                        Passed to <code>terminal</code> and <code>execute_code</code>. Supports{" "}
+                        <code>{"${ENV_VAR}"}</code>.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => field.pushValue({ key: "", value: "" })}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      <span>Add var</span>
+                    </Button>
+                  </div>
+
+                  {field.state.value.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No custom profile variables.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {field.state.value.map((_, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <form.Field name={`envRows[${idx}].key`}>
+                            {(sub) => (
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="KEY"
+                                className="font-mono"
+                              />
+                            )}
+                          </form.Field>
+                          <form.Field name={`envRows[${idx}].value`}>
+                            {(sub) => (
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="value or ${ENV_VAR}"
+                                className="font-mono"
+                              />
+                            )}
+                          </form.Field>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Remove variable"
+                            onClick={() => field.removeValue(idx)}
+                          >
+                            <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      <div className="flex justify-end">
+        <Button type="submit" disabled={isSaving}>
+          <FloppyDiskIcon className="size-4" />
+          <span>{isSaving ? "Saving..." : "Save profile settings"}</span>
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface ProviderRow {
+  name: string;
+  base_url: string;
+  api_key: string;
+  default_headers: Record<string, string>;
+}
+
+interface NotifierRow {
+  name: string;
+  method: string;
+  url: string;
+  body_template: string;
+  headers: Record<string, string>;
+}
+
+interface GlobalFormValues {
+  bind: string;
+  cookieSecure: boolean;
+  sessionTtlDays: number;
+  providers: ProviderRow[];
+  notifiers: NotifierRow[];
+}
+
+function globalToFormValues(g: GlobalConfig): GlobalFormValues {
+  return {
+    bind: g.server.bind,
+    cookieSecure: g.server.cookie_secure,
+    sessionTtlDays: g.server.session_ttl_days,
+    providers: Object.entries(g.providers).map(([name, cfg]) => ({
+      name,
+      base_url: cfg.base_url,
+      api_key: cfg.api_key,
+      default_headers: cfg.default_headers ?? {},
+    })),
+    notifiers: Object.entries(g.notifiers).map(([name, cfg]) => ({
+      name,
+      method: cfg.method || "POST",
+      url: cfg.url,
+      body_template: cfg.body_template ?? "",
+      headers: cfg.headers ?? {},
+    })),
+  };
+}
+
+function formValuesToGlobal(v: GlobalFormValues): GlobalConfig {
+  const providers: Record<string, ProviderConfig> = {};
+  for (const p of v.providers) {
+    const key = p.name.trim();
+    if (!key) continue;
+    providers[key] = {
+      kind: "openai_compat",
+      base_url: p.base_url.trim(),
+      api_key: p.api_key,
+      default_headers: p.default_headers,
+    };
+  }
+
+  const notifiers: Record<string, NotifierConfig> = {};
+  for (const n of v.notifiers) {
+    const key = n.name.trim();
+    if (!key) continue;
+    notifiers[key] = {
+      kind: "webhook",
+      method: n.method || "POST",
+      url: n.url.trim(),
+      headers: n.headers,
+      body_template: n.body_template.trim() === "" ? null : n.body_template,
+    };
+  }
+
+  return {
+    server: {
+      bind: v.bind.trim() || "127.0.0.1:8787",
+      cookie_secure: v.cookieSecure,
+      session_ttl_days: Number(v.sessionTtlDays) || 30,
+    },
+    providers,
+    notifiers,
+  };
+}
+
+const BARK_TEMPLATE = `{
+  "title": {{title | json}},
+  "body": {{body | json}},
+  "group": {{group | json}},
+  "sound": "minuet"
+}`;
+
+function GlobalSettingsForm({
+  data,
+  onSave,
+  onTestNotify,
+  isSaving,
+  isTestingNotify,
+}: {
+  data: ConfigResponse;
+  onSave: (global: GlobalConfig) => Promise<void>;
+  onTestNotify: (notifier: string) => void;
+  isSaving: boolean;
+  isTestingNotify: boolean;
+}) {
+  const form = useForm({
+    defaultValues: globalToFormValues(data.global),
+    onSubmit: async ({ value }) => {
+      await onSave(formValuesToGlobal(value));
+    },
+  });
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void form.handleSubmit();
+      }}
+      className="space-y-4"
+    >
+      {/* Providers */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">LLM Providers</CardTitle>
+            <CardDescription>
+              OpenAI-compatible endpoints shared across profiles. Reference API keys via{" "}
+              <code>{"${ENV_VAR}"}</code>.
+            </CardDescription>
+          </div>
+          <form.Field name="providers" mode="array">
+            {(field) => (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  field.pushValue({
+                    name: "",
+                    base_url: "https://api.openai.com/v1",
+                    api_key: "${OPENAI_API_KEY}",
+                    default_headers: {},
+                  })
+                }
+              >
+                <PlusIcon className="size-3.5" />
+                <span>Add provider</span>
+              </Button>
+            )}
+          </form.Field>
+        </CardHeader>
+        <CardContent>
+          <form.Field name="providers" mode="array">
+            {(field) => (
+              <div className="space-y-4">
+                {field.state.value.map((prov, idx) => (
+                  <div
+                    key={idx}
+                    className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        openai_compat
+                      </Badge>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Remove provider"
+                        onClick={() => field.removeValue(idx)}
+                      >
+                        <TrashIcon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                      </Button>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <form.Field name={`providers[${idx}].name`}>
+                        {(sub) => (
+                          <Field>
+                            <FieldLabel>Name</FieldLabel>
+                            <Input
+                              value={sub.state.value}
+                              onChange={(e) => sub.handleChange(e.target.value)}
+                              placeholder="opencode_go"
+                              className="font-mono"
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                      <form.Field name={`providers[${idx}].base_url`}>
+                        {(sub) => (
+                          <Field className="sm:col-span-2">
+                            <FieldLabel>Base URL</FieldLabel>
+                            <Input
+                              value={sub.state.value}
+                              onChange={(e) => sub.handleChange(e.target.value)}
+                              placeholder="https://opencode.ai/zen/go/v1"
+                              className="font-mono"
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                    </div>
+                    <form.Field name={`providers[${idx}].api_key`}>
+                      {(sub) => (
+                        <Field>
+                          <FieldLabel>API Key / Env reference</FieldLabel>
+                          <Input
+                            value={sub.state.value}
+                            onChange={(e) => sub.handleChange(e.target.value)}
+                            placeholder="${OPENCODE_GO_API_KEY}"
+                            className="font-mono"
+                          />
+                        </Field>
+                      )}
+                    </form.Field>
+                    {prov.name === "" && (
+                      <p className="text-[11px] text-muted-foreground">
+                        Give this provider a short slug name (e.g. <code>openrouter</code>).
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </form.Field>
+        </CardContent>
+      </Card>
+
+      {/* Notifiers / Bark */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">Notifiers (Bark & Webhooks)</CardTitle>
+            <CardDescription>
+              Configure push webhooks for long-running tasks, crons, and the <code>notify</code>{" "}
+              tool.
+            </CardDescription>
+          </div>
+          <form.Field name="notifiers" mode="array">
+            {(field) => (
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    field.pushValue({
+                      name: "bark",
+                      method: "POST",
+                      url: "${BARK_WEBHOOK_URL}",
+                      headers: { "Content-Type": "application/json" },
+                      body_template: BARK_TEMPLATE,
+                    })
+                  }
+                >
+                  <BellIcon className="size-3.5" />
+                  <span>Add Bark preset</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    field.pushValue({
+                      name: "",
+                      method: "POST",
+                      url: "",
+                      headers: { "Content-Type": "application/json" },
+                      body_template: "",
+                    })
+                  }
+                >
+                  <PlusIcon className="size-3.5" />
+                  <span>Add webhook</span>
+                </Button>
+              </div>
+            )}
+          </form.Field>
+        </CardHeader>
+        <CardContent>
+          <form.Field name="notifiers" mode="array">
+            {(field) =>
+              field.state.value.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No notifiers yet. Click <strong>Add Bark preset</strong> to wire up Bark in one
+                  click.
+                </p>
+              ) : (
+                <div className="space-y-4">
+                  {field.state.value.map((notif, idx) => (
+                    <div
+                      key={idx}
+                      className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          webhook
+                        </Badge>
+                        <div className="flex items-center gap-1">
+                          {notif.name && data.notifiers.includes(notif.name) && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              disabled={isTestingNotify}
+                              onClick={() => onTestNotify(notif.name)}
+                            >
+                              <PaperPlaneTiltIcon className="size-3.5" />
+                              <span>Test</span>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="Remove notifier"
+                            onClick={() => field.removeValue(idx)}
+                          >
+                            <TrashIcon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-4">
+                        <form.Field name={`notifiers[${idx}].name`}>
+                          {(sub) => (
+                            <Field>
+                              <FieldLabel>Name</FieldLabel>
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="bark"
+                                className="font-mono"
+                              />
+                            </Field>
+                          )}
+                        </form.Field>
+                        <form.Field name={`notifiers[${idx}].method`}>
+                          {(sub) => (
+                            <Field>
+                              <FieldLabel>Method</FieldLabel>
+                              <Select
+                                value={sub.state.value}
+                                onValueChange={(val) => val && sub.handleChange(val)}
+                              >
+                                <SelectTrigger className="w-full">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="POST">POST</SelectItem>
+                                  <SelectItem value="PUT">PUT</SelectItem>
+                                  <SelectItem value="GET">GET</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </Field>
+                          )}
+                        </form.Field>
+                        <form.Field name={`notifiers[${idx}].url`}>
+                          {(sub) => (
+                            <Field className="sm:col-span-2">
+                              <FieldLabel>URL</FieldLabel>
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="${BARK_WEBHOOK_URL}"
+                                className="font-mono"
+                              />
+                            </Field>
+                          )}
+                        </form.Field>
+                      </div>
+
+                      <form.Field name={`notifiers[${idx}].body_template`}>
+                        {(sub) => (
+                          <Field>
+                            <FieldLabel>JSON body template (optional)</FieldLabel>
+                            <Textarea
+                              value={sub.state.value}
+                              onChange={(e) => sub.handleChange(e.target.value)}
+                              rows={4}
+                              placeholder={BARK_TEMPLATE}
+                              className="min-h-20 font-mono text-base md:text-xs"
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                    </div>
+                  ))}
+                </div>
+              )
+            }
+          </form.Field>
+        </CardContent>
+      </Card>
+
+      {/* Server */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Server & Auth</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="bind">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="srv-bind">Bind address</FieldLabel>
+                    <Input
+                      id="srv-bind"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="sessionTtlDays">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="srv-ttl">Session TTL (days)</FieldLabel>
+                    <Input
+                      id="srv-ttl"
+                      type="number"
+                      min="1"
+                      max="365"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+            <form.Field name="cookieSecure">
+              {(field) => (
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldContent>
+                    <FieldLabel htmlFor="cookie-secure">Secure session cookies</FieldLabel>
+                    <FieldDescription>
+                      Enable when Zhermex is served behind HTTPS.
+                    </FieldDescription>
+                  </FieldContent>
+                  <Switch
+                    id="cookie-secure"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      <div className="flex justify-end">
+        <Button type="submit" disabled={isSaving}>
+          <FloppyDiskIcon className="size-4" />
+          <span>{isSaving ? "Saving..." : "Save & reload global config"}</span>
+        </Button>
+      </div>
+    </form>
+  );
+}
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const [profileYaml, setProfileYaml] = useState("");
   const [globalYaml, setGlobalYaml] = useState("");
-  const [profileDirty, setProfileDirty] = useState(false);
-  const [globalDirty, setGlobalDirty] = useState(false);
+  const [yamlScope, setYamlScope] = useState<"profile" | "global">("profile");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -47,21 +1116,24 @@ export function SettingsPage() {
 
   useEffect(() => {
     if (configQuery.data) {
-      if (!profileDirty) setProfileYaml(configQuery.data.profile_yaml);
-      if (!globalDirty) setGlobalYaml(configQuery.data.global_yaml);
+      setProfileYaml(configQuery.data.profile_yaml);
+      setGlobalYaml(configQuery.data.global_yaml);
     }
-  }, [configQuery.data, profileDirty, globalDirty]);
+  }, [configQuery.data]);
+
+  const flashSuccess = (msg: string) => {
+    setErrorMsg(null);
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(null), 3500);
+  };
 
   const saveConfigMutation = useMutation({
-    mutationFn: ({ scope, yaml }: { scope: "profile" | "global"; yaml: string }) =>
-      api.putConfig(scope, yaml),
+    mutationFn: api.putConfig,
     onSuccess: (updated, vars) => {
       queryClient.setQueryData(["config"], updated);
-      if (vars.scope === "profile") setProfileDirty(false);
-      if (vars.scope === "global") setGlobalDirty(false);
-      setErrorMsg(null);
-      setStatusMsg(`Saved ${vars.scope}.yaml (validated & backed up).`);
-      setTimeout(() => setStatusMsg(null), 3000);
+      flashSuccess(
+        `Saved ${vars.scope === "global" ? "config.yaml" : "profile.yaml"} (validated & backed up).`,
+      );
     },
     onError: (err) => {
       setStatusMsg(null);
@@ -72,9 +1144,7 @@ export function SettingsPage() {
   const testNotifyMutation = useMutation({
     mutationFn: (notifier?: string) => api.testNotify({ notifier }),
     onSuccess: (res) => {
-      setErrorMsg(null);
-      setStatusMsg(`Test notification sent via '${res.notifier}'.`);
-      setTimeout(() => setStatusMsg(null), 3000);
+      flashSuccess(`Test notification sent via '${res.notifier}'.`);
     },
     onError: (err) => {
       setStatusMsg(null);
@@ -108,8 +1178,8 @@ export function SettingsPage() {
         <div>
           <h1 className="text-lg font-semibold tracking-tight md:text-xl">Settings</h1>
           <p className="text-xs text-muted-foreground">
-            Manage YAML configuration (with schema validation & automatic backups), Bark/webhook
-            notifications, and Bearer API tokens for iOS or CLI clients.
+            Structured configuration forms backed by validated YAML files (with automatic backups),
+            Bark/webhook notifications, and Bearer API tokens.
           </p>
         </div>
 
@@ -127,126 +1197,58 @@ export function SettingsPage() {
         )}
 
         <Tabs defaultValue="profile">
-          <TabsList>
-            <TabsTrigger value="profile">Profile YAML</TabsTrigger>
-            <TabsTrigger value="global">Global YAML</TabsTrigger>
-            <TabsTrigger value="notifications">Notifications</TabsTrigger>
-            <TabsTrigger value="tokens">API Tokens</TabsTrigger>
+          <TabsList className="grid h-auto! w-full grid-cols-2 sm:inline-flex sm:h-8! sm:w-auto">
+            <TabsTrigger value="profile">
+              <SlidersHorizontalIcon className="size-3.5" />
+              <span>Agent & Profile</span>
+            </TabsTrigger>
+            <TabsTrigger value="global">
+              <BellIcon className="size-3.5" />
+              <span>Providers & Notifiers</span>
+            </TabsTrigger>
+            <TabsTrigger value="tokens">
+              <KeyIcon className="size-3.5" />
+              <span>API Tokens</span>
+            </TabsTrigger>
+            <TabsTrigger value="yaml">
+              <CodeIcon className="size-3.5" />
+              <span>Raw YAML</span>
+            </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="profile" className="mt-3">
-            {configQuery.isLoading ? (
-              <Skeleton className="h-80 w-full rounded-xl" />
+          <TabsContent value="profile" className="mt-4">
+            {configQuery.isLoading || !configQuery.data ? (
+              <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
-              <Card>
-                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <CardTitle className="font-mono text-sm">profile.yaml</CardTitle>
-                    <CardDescription>
-                      Model selection, context budgets, tool timeouts, profile env vars, and MCP
-                      servers.
-                    </CardDescription>
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={!profileDirty || saveConfigMutation.isPending}
-                    onClick={() =>
-                      saveConfigMutation.mutate({ scope: "profile", yaml: profileYaml })
-                    }
-                  >
-                    <FloppyDiskIcon className="size-4" />
-                    <span>Save profile.yaml</span>
-                  </Button>
-                </CardHeader>
-                <CardContent>
-                  <Textarea
-                    value={profileYaml}
-                    onChange={(e) => {
-                      setProfileYaml(e.target.value);
-                      setProfileDirty(true);
-                    }}
-                    rows={18}
-                    className="min-h-80 font-mono text-base md:text-xs"
-                  />
-                </CardContent>
-              </Card>
+              <ProfileSettingsForm
+                key={configQuery.data.profile_yaml}
+                data={configQuery.data}
+                isSaving={saveConfigMutation.isPending}
+                onSave={async (profile) => {
+                  await saveConfigMutation.mutateAsync({ scope: "profile", profile });
+                }}
+              />
             )}
           </TabsContent>
 
-          <TabsContent value="global" className="mt-3">
-            {configQuery.isLoading ? (
-              <Skeleton className="h-80 w-full rounded-xl" />
+          <TabsContent value="global" className="mt-4">
+            {configQuery.isLoading || !configQuery.data ? (
+              <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
-              <Card>
-                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <CardTitle className="font-mono text-sm">config.yaml</CardTitle>
-                    <CardDescription>
-                      Shared providers & webhook notifiers. Reference secrets with{" "}
-                      <code>{"${ENV_VAR}"}</code>.
-                    </CardDescription>
-                  </div>
-                  <Button
-                    size="sm"
-                    disabled={!globalDirty || saveConfigMutation.isPending}
-                    onClick={() =>
-                      saveConfigMutation.mutate({ scope: "global", yaml: globalYaml })
-                    }
-                  >
-                    <FloppyDiskIcon className="size-4" />
-                    <span>Save & reload</span>
-                  </Button>
-                </CardHeader>
-                <CardContent>
-                  <Textarea
-                    value={globalYaml}
-                    onChange={(e) => {
-                      setGlobalYaml(e.target.value);
-                      setGlobalDirty(true);
-                    }}
-                    rows={18}
-                    className="min-h-80 font-mono text-base md:text-xs"
-                  />
-                </CardContent>
-              </Card>
+              <GlobalSettingsForm
+                key={configQuery.data.global_yaml}
+                data={configQuery.data}
+                isSaving={saveConfigMutation.isPending}
+                isTestingNotify={testNotifyMutation.isPending}
+                onTestNotify={(name) => testNotifyMutation.mutate(name)}
+                onSave={async (global) => {
+                  await saveConfigMutation.mutateAsync({ scope: "global", global });
+                }}
+              />
             )}
           </TabsContent>
 
-          <TabsContent value="notifications" className="mt-3">
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Webhooks & Bark</CardTitle>
-                <CardDescription>
-                  Configure notifiers under <code>notifiers:</code> in <code>config.yaml</code> (use{" "}
-                  <code>{"${BARK_WEBHOOK_URL}"}</code> for Bark) and test delivery here.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {(configQuery.data?.notifiers ?? []).length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    No notifiers configured yet in <code>config.yaml</code>.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {configQuery.data!.notifiers.map((name) => (
-                      <Button
-                        key={name}
-                        variant="outline"
-                        size="sm"
-                        disabled={testNotifyMutation.isPending}
-                        onClick={() => testNotifyMutation.mutate(name)}
-                      >
-                        <BellIcon className="size-4" />
-                        <span>Test &ldquo;{name}&rdquo;</span>
-                      </Button>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="tokens" className="mt-3 space-y-4">
+          <TabsContent value="tokens" className="mt-4 space-y-4">
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Create API Token</CardTitle>
@@ -290,7 +1292,11 @@ export function SettingsPage() {
                         setTimeout(() => setCopiedToken(false), 2000);
                       }}
                     >
-                      {copiedToken ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+                      {copiedToken ? (
+                        <CheckIcon className="size-3.5" />
+                      ) : (
+                        <CopyIcon className="size-3.5" />
+                      )}
                       <span>{copiedToken ? "Copied" : "Copy"}</span>
                     </Button>
                   </div>
@@ -337,6 +1343,56 @@ export function SettingsPage() {
                     </Button>
                   </div>
                 ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="yaml" className="mt-4">
+            <Card>
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={yamlScope === "profile" ? "default" : "outline"}
+                    onClick={() => setYamlScope("profile")}
+                  >
+                    profile.yaml
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={yamlScope === "global" ? "default" : "outline"}
+                    onClick={() => setYamlScope("global")}
+                  >
+                    config.yaml
+                  </Button>
+                </div>
+                <Button
+                  size="sm"
+                  disabled={saveConfigMutation.isPending}
+                  onClick={() =>
+                    saveConfigMutation.mutate({
+                      scope: yamlScope,
+                      yaml: yamlScope === "profile" ? profileYaml : globalYaml,
+                    })
+                  }
+                >
+                  <FloppyDiskIcon className="size-4" />
+                  <span>Save {yamlScope === "profile" ? "profile.yaml" : "config.yaml"}</span>
+                </Button>
+              </CardHeader>
+              <CardContent>
+                <Textarea
+                  value={yamlScope === "profile" ? profileYaml : globalYaml}
+                  onChange={(e) =>
+                    yamlScope === "profile"
+                      ? setProfileYaml(e.target.value)
+                      : setGlobalYaml(e.target.value)
+                  }
+                  rows={18}
+                  className="min-h-80 font-mono text-base md:text-xs"
+                />
               </CardContent>
             </Card>
           </TabsContent>

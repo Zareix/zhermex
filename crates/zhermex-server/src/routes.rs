@@ -113,6 +113,8 @@ use crate::state::AppState;
         MemoryTarget,
         SkillInfo,
         SkillDetail,
+        GlobalConfig,
+        ProfileConfig,
     ))
 )]
 pub struct ApiDoc;
@@ -1112,6 +1114,8 @@ async fn delete_skill(
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ConfigResponse {
+    pub profile: ProfileConfig,
+    pub global: GlobalConfig,
     pub profile_yaml: String,
     pub global_yaml: String,
     pub providers: Vec<String>,
@@ -1135,10 +1139,13 @@ async fn get_config(
     let global_cfg = state.config.read().await.clone();
     let providers = global_cfg.providers.keys().cloned().collect();
     let notifiers = global_cfg.notifiers.keys().cloned().collect();
-    let global_yaml = serde_yaml_ng::to_string(&redact_global_config(&global_cfg))
+    let global_redacted = redact_global_config(&global_cfg);
+    let global_yaml = serde_yaml_ng::to_string(&global_redacted)
         .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
 
     Ok(Json(ConfigResponse {
+        profile: profile_cfg,
+        global: global_redacted,
         profile_yaml,
         global_yaml,
         providers,
@@ -1149,7 +1156,36 @@ async fn get_config(
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PutConfigRequest {
     pub scope: String,
-    pub yaml: String,
+    #[serde(default)]
+    pub yaml: Option<String>,
+    #[serde(default)]
+    pub profile: Option<ProfileConfig>,
+    #[serde(default)]
+    pub global: Option<GlobalConfig>,
+}
+
+fn preserve_redacted_secrets(existing: &GlobalConfig, incoming: &mut GlobalConfig) {
+    for (name, provider) in incoming.providers.iter_mut() {
+        if provider.api_key == "***REDACTED***"
+            && let Some(prev) = existing.providers.get(name)
+        {
+            provider.api_key = prev.api_key.clone();
+        }
+    }
+    for (name, notifier) in incoming.notifiers.iter_mut() {
+        if let Some(prev) = existing.notifiers.get(name) {
+            if notifier.url.ends_with("***") {
+                notifier.url = prev.url.clone();
+            }
+            for (hk, hv) in notifier.headers.iter_mut() {
+                if hv == "***REDACTED***"
+                    && let Some(prev_v) = prev.headers.get(hk)
+                {
+                    *hv = prev_v.clone();
+                }
+            }
+        }
+    }
 }
 
 #[utoipa::path(
@@ -1166,11 +1202,19 @@ async fn put_config(
     let layout = state.home.profile(&auth.active_profile.slug)?;
     match req.scope.as_str() {
         "profile" => {
-            let parsed: ProfileConfig = serde_yaml_ng::from_str(&req.yaml).map_err(|e| {
-                ApiError(ZhermexError::Validation(format!(
-                    "invalid profile YAML: {e}"
-                )))
-            })?;
+            let parsed: ProfileConfig = if let Some(p) = req.profile {
+                p
+            } else if let Some(yaml) = req.yaml {
+                serde_yaml_ng::from_str(&yaml).map_err(|e| {
+                    ApiError(ZhermexError::Validation(format!(
+                        "invalid profile YAML: {e}"
+                    )))
+                })?
+            } else {
+                return Err(ApiError(ZhermexError::Validation(
+                    "either 'profile' or 'yaml' is required".to_string(),
+                )));
+            };
             parsed.save(&layout.config_path(), Some(&layout.backups_dir()))?;
         }
         "global" => {
@@ -1179,11 +1223,23 @@ async fn put_config(
                     "admin role required to edit global config.yaml".to_string(),
                 )));
             }
-            let parsed: GlobalConfig = serde_yaml_ng::from_str(&req.yaml).map_err(|e| {
-                ApiError(ZhermexError::Validation(format!(
-                    "invalid global YAML: {e}"
-                )))
-            })?;
+            let mut parsed: GlobalConfig = if let Some(g) = req.global {
+                g
+            } else if let Some(yaml) = req.yaml {
+                serde_yaml_ng::from_str(&yaml).map_err(|e| {
+                    ApiError(ZhermexError::Validation(format!(
+                        "invalid global YAML: {e}"
+                    )))
+                })?
+            } else {
+                return Err(ApiError(ZhermexError::Validation(
+                    "either 'global' or 'yaml' is required".to_string(),
+                )));
+            };
+            {
+                let existing = state.config.read().await;
+                preserve_redacted_secrets(&existing, &mut parsed);
+            }
             parsed.save(&state.home.config_path(), Some(&state.home.backups_dir()))?;
             *state.config.write().await = parsed;
         }

@@ -47,7 +47,7 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] Multimodal & Notifications :
   - `vision_analyze` (appel `vision_model` sur fichier local / URL)
   - `Notifier` trait + `WebhookNotifier` (templating JSON compatible **Bark**) + outil `notify` + hook `on_long_run_secs`.
-- [x] Webapp : affichage riche des tool calls dans le chat (`Trace` + `CodeBlock` repliés par défaut), recherche globale FTS5, pages `/memory`, `/skills`, `/settings`.
+- [x] Webapp : affichage riche des tool calls dans le chat (`Trace` + `CodeBlock` repliés par défaut), recherche globale FTS5, pages `/memory`, `/skills`, `/settings` (formulaires structurés TanStack Form + shadcn Base UI + onglet Raw YAML).
 - [x] Mise à jour doc : `docs/CONFIG.md` et `docs/TOOLS.md`.
 
 ---

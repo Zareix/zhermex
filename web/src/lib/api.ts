@@ -142,7 +142,83 @@ export interface SkillDetail {
   files: string[];
 }
 
+export interface ServerConfig {
+  bind: string;
+  cookie_secure: boolean;
+  session_ttl_days: number;
+}
+
+export interface ProviderConfig {
+  kind: "openai_compat";
+  base_url: string;
+  api_key: string;
+  default_headers: Record<string, string>;
+}
+
+export interface NotifierConfig {
+  kind: "webhook";
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body_template: string | null;
+}
+
+export interface GlobalConfig {
+  server: ServerConfig;
+  providers: Record<string, ProviderConfig>;
+  notifiers: Record<string, NotifierConfig>;
+}
+
+export interface ModelConfig {
+  provider: string;
+  name: string;
+  temperature: number | null;
+  max_tokens: number | null;
+}
+
+export interface McpServerConfig {
+  transport: "stdio" | "streamable_http";
+  command?: string | null;
+  args: string[];
+  url?: string | null;
+  headers: Record<string, string>;
+  env: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface ProfileConfig {
+  model: ModelConfig;
+  vision_model: ModelConfig | null;
+  context: {
+    memory_max_chars: number;
+    user_max_chars: number;
+    compaction_threshold_tokens: number;
+  };
+  env: Record<string, string>;
+  tools: {
+    terminal: {
+      timeout_secs: number;
+      max_output_bytes: number;
+    };
+    execute_code: {
+      runner: string;
+      timeout_secs: number;
+    };
+    web_search: {
+      provider: string;
+    };
+  };
+  mcp_servers: Record<string, McpServerConfig>;
+  notifications: {
+    default_notifier: string | null;
+    on_long_run_secs: number | null;
+    on_cron_failure: boolean;
+  };
+}
+
 export interface ConfigResponse {
+  profile: ProfileConfig;
+  global: GlobalConfig;
   profile_yaml: string;
   global_yaml: string;
   providers: string[];
@@ -275,10 +351,15 @@ export const api = {
   deleteSkill: (name: string) =>
     request<void>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
   getConfig: () => request<ConfigResponse>("/config"),
-  putConfig: (scope: "profile" | "global", yaml: string) =>
+  putConfig: (body: {
+    scope: "profile" | "global";
+    yaml?: string;
+    profile?: ProfileConfig;
+    global?: GlobalConfig;
+  }) =>
     request<ConfigResponse>("/config", {
       method: "PUT",
-      body: JSON.stringify({ scope, yaml }),
+      body: JSON.stringify(body),
     }),
   testNotify: (body?: { notifier?: string; title?: string; body?: string }) =>
     request<TestNotifyResponse>("/notify/test", {
