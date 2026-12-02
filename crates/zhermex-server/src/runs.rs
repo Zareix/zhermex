@@ -390,6 +390,7 @@ async fn execute_run(
             match summarize_messages_with_llm(
                 provider.as_ref(),
                 model_name,
+                session_id,
                 current_summary.as_deref(),
                 &active_records[..split],
                 &cancel,
@@ -1073,7 +1074,7 @@ async fn auto_rename_session_in_background(
     let provider = match resolve_provider(&state, &profile_cfg).await {
         Ok(p) => p,
         Err(err) => {
-            tracing::debug!(
+            tracing::warn!(
                 session_id = %session_id,
                 error = %err,
                 "skipping parallel auto-rename: failed to resolve provider"
@@ -1084,13 +1085,18 @@ async fn auto_rename_session_in_background(
 
     let generated = match tokio::time::timeout(
         AUTO_TITLE_TIMEOUT,
-        generate_session_title_with_llm(provider.as_ref(), &model_name, &first_user_text),
+        generate_session_title_with_llm(
+            provider.as_ref(),
+            &model_name,
+            &session_id,
+            &first_user_text,
+        ),
     )
     .await
     {
         Ok(Ok(raw)) => sanitize_generated_title(&raw),
         Ok(Err(err)) => {
-            tracing::debug!(
+            tracing::warn!(
                 session_id = %session_id,
                 error = %err,
                 "parallel auto-rename LLM call failed; keeping fallback title"
@@ -1098,7 +1104,7 @@ async fn auto_rename_session_in_background(
             return;
         }
         Err(_) => {
-            tracing::debug!(
+            tracing::warn!(
                 session_id = %session_id,
                 "parallel auto-rename timed out; keeping fallback title"
             );
@@ -1107,6 +1113,12 @@ async fn auto_rename_session_in_background(
     };
 
     if generated.is_empty() || generated == placeholder_title {
+        if generated.is_empty() {
+            tracing::warn!(
+                session_id = %session_id,
+                "parallel auto-rename returned empty title; keeping fallback title"
+            );
+        }
         return;
     }
 
@@ -1140,6 +1152,7 @@ async fn auto_rename_session_in_background(
 async fn generate_session_title_with_llm(
     provider: &dyn LlmProvider,
     model_name: &str,
+    session_id: &str,
     first_user_text: &str,
 ) -> Result<String> {
     let clipped_prompt: String = first_user_text.chars().take(1500).collect();
@@ -1164,7 +1177,7 @@ async fn generate_session_title_with_llm(
         // No max_tokens: reasoning models spend the whole budget on hidden reasoning
         // tokens and never emit the title (visible text stays empty).
         max_tokens: None,
-        session_id: None,
+        session_id: Some(session_id.to_string()),
     };
 
     let mut stream = provider.stream_chat(req).await?;
@@ -1343,6 +1356,7 @@ pub async fn compact_session_now(
     let new_summary = summarize_messages_with_llm(
         provider.as_ref(),
         &model_name,
+        session_id,
         session.summary.as_deref(),
         &active_records[..split],
         &cancel,
@@ -1409,6 +1423,7 @@ fn estimate_message_tokens(msg: &ChatMessage) -> usize {
 async fn summarize_messages_with_llm(
     provider: &dyn LlmProvider,
     model_name: &str,
+    session_id: &str,
     previous_summary: Option<&str>,
     records: &[MessageRecord],
     cancel: &CancellationToken,
@@ -1490,7 +1505,7 @@ async fn summarize_messages_with_llm(
         // No max_tokens: reasoning models spend the whole budget on hidden reasoning
         // tokens and never emit the summary.
         max_tokens: None,
-        session_id: None,
+        session_id: Some(session_id.to_string()),
     };
 
     let mut stream = tokio::select! {

@@ -59,7 +59,11 @@ impl OpenAiCompatProvider {
         })
     }
 
-    fn build_headers(&self, session_id: Option<&str>) -> Result<HeaderMap> {
+    fn build_headers(
+        &self,
+        session_id: Option<&str>,
+        ensure_opencode_session: bool,
+    ) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
@@ -71,9 +75,18 @@ impl OpenAiCompatProvider {
             headers.insert(AUTHORIZATION, val);
         }
 
+        let effective_sid = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                (ensure_opencode_session && self.endpoint.contains("opencode.ai"))
+                    .then(|| uuid::Uuid::now_v7().to_string())
+            });
+
         let mut has_opencode_session = false;
         for (k, raw_v) in &self.default_headers {
-            let v = if let Some(sid) = session_id {
+            let v = if let Some(sid) = effective_sid.as_deref() {
                 interpolate_env(&raw_v.replace("${SESSION_ID}", sid))
             } else {
                 interpolate_env(raw_v)
@@ -95,7 +108,7 @@ impl OpenAiCompatProvider {
 
         if !has_opencode_session
             && self.endpoint.contains("opencode.ai")
-            && let Some(sid) = session_id
+            && let Some(sid) = effective_sid.as_deref()
             && let Ok(val) = HeaderValue::from_str(sid)
         {
             headers.insert(HeaderName::from_static("x-opencode-session"), val);
@@ -109,7 +122,7 @@ impl OpenAiCompatProvider {
 impl LlmProvider for OpenAiCompatProvider {
     async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
         let payload = build_openai_payload(&req);
-        let headers = self.build_headers(req.session_id.as_deref())?;
+        let headers = self.build_headers(req.session_id.as_deref(), true)?;
 
         let response = self
             .client
@@ -156,7 +169,7 @@ impl LlmProvider for OpenAiCompatProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ProviderModelInfo>> {
-        let headers = self.build_headers(None)?;
+        let headers = self.build_headers(None, false)?;
         let response = self
             .client
             .get(&self.models_endpoint)
@@ -548,5 +561,47 @@ mod tests {
         assert_eq!(models[1].id, "raw-id");
         assert_eq!(models[1].name, None);
         assert_eq!(models[2].id, "z-model");
+    }
+
+    #[test]
+    fn opencode_headers_always_include_session_id_on_chat() {
+        use std::collections::BTreeMap;
+        use zhermex_core::config::ProviderKind;
+
+        let opencode = OpenAiCompatProvider::from_config(&ProviderConfig {
+            kind: ProviderKind::OpenAiCompat,
+            base_url: "https://opencode.ai/zen/go/v1".to_string(),
+            api_key: "test-key".to_string(),
+            default_headers: BTreeMap::new(),
+        })
+        .unwrap();
+
+        let explicit = opencode.build_headers(Some("sess-123"), true).unwrap();
+        assert_eq!(
+            explicit
+                .get("x-opencode-session")
+                .and_then(|v| v.to_str().ok()),
+            Some("sess-123")
+        );
+
+        let fallback = opencode.build_headers(None, true).unwrap();
+        let generated = fallback
+            .get("x-opencode-session")
+            .and_then(|v| v.to_str().ok())
+            .expect("expected generated x-opencode-session fallback");
+        assert!(!generated.is_empty());
+
+        let models_headers = opencode.build_headers(None, false).unwrap();
+        assert!(models_headers.get("x-opencode-session").is_none());
+
+        let other = OpenAiCompatProvider::from_config(&ProviderConfig {
+            kind: ProviderKind::OpenAiCompat,
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: "test-key".to_string(),
+            default_headers: BTreeMap::new(),
+        })
+        .unwrap();
+        let other_headers = other.build_headers(None, true).unwrap();
+        assert!(other_headers.get("x-opencode-session").is_none());
     }
 }

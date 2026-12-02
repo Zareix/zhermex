@@ -844,6 +844,9 @@ mod tests {
         // Verify the final LLM call received `<conversation_summary>` and trimmed history
         let reqs = seen.lock().unwrap();
         assert_eq!(reqs.len(), 2);
+        // Both compaction and main turn must propagate session_id (required by e.g. OpenCode Go).
+        assert_eq!(reqs[0].session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(reqs[1].session_id.as_deref(), Some(session.id.as_str()));
         let final_sys = match &reqs[1].messages[0].parts[0] {
             ContentPart::Text { text } => text.as_str(),
             _ => "",
@@ -875,6 +878,8 @@ mod tests {
                 if is_title_gen {
                     // Reasoning models burn any max_tokens budget before emitting text.
                     assert!(req.max_tokens.is_none());
+                    // Session ID must be propagated so providers like OpenCode Go accept the request.
+                    assert!(req.session_id.as_deref().is_some_and(|s| !s.is_empty()));
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     let events = vec![
                         Ok(LlmEvent::TextDelta {
