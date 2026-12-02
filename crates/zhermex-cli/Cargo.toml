@@ -1,0 +1,19 @@
+[package]
+name = "zhermex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zhermex"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zhermex-core.workspace = true
+zhermex-server.workspace = true
+zhermex-storage.workspace = true

@@ -1,0 +1,160 @@
+use std::path::PathBuf;
+use std::pin::Pin;
+
+use async_trait::async_trait;
+use futures::Stream;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::error::Result;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentPart {
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    ImageUrl {
+        url: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
+    ToolResult {
+        tool_call_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ChatMessage {
+    pub role: MessageRole,
+    pub parts: Vec<ContentPart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatRequest {
+    pub model: String,
+    pub messages: Vec<ChatMessage>,
+    pub tools: Vec<ToolDefinition>,
+    pub temperature: Option<f32>,
+    pub max_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct TokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LlmEvent {
+    ThinkingDelta {
+        delta: String,
+    },
+    TextDelta {
+        delta: String,
+    },
+    ToolCallDelta {
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        arguments_delta: String,
+    },
+    Usage(TokenUsage),
+    Done {
+        finish_reason: Option<String>,
+    },
+}
+
+pub type LlmEventStream = Pin<Box<dyn Stream<Item = Result<LlmEvent>> + Send>>;
+
+#[async_trait]
+pub trait LlmProvider: Send + Sync {
+    async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolContext {
+    pub profile_slug: String,
+    pub workspace_dir: PathBuf,
+    pub session_id: Option<String>,
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolOutput {
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn definition(&self) -> ToolDefinition;
+    async fn execute(&self, ctx: &ToolContext, args: serde_json::Value) -> Result<ToolOutput>;
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryTarget {
+    Memory,
+    User,
+    Soul,
+}
+
+#[async_trait]
+pub trait MemoryStore: Send + Sync {
+    async fn render_for_prompt(&self) -> Result<String>;
+    async fn read(&self, target: MemoryTarget) -> Result<String>;
+    async fn write(&self, target: MemoryTarget, content: &str) -> Result<()>;
+    async fn patch(&self, target: MemoryTarget, old: &str, new: &str) -> Result<()>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[async_trait]
+pub trait SearchProvider: Send + Sync {
+    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Notification {
+    pub title: String,
+    pub body: String,
+    pub url: Option<String>,
+    pub group: Option<String>,
+}
+
+#[async_trait]
+pub trait Notifier: Send + Sync {
+    async fn send(&self, msg: Notification) -> Result<()>;
+}

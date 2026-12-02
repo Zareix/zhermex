@@ -1,0 +1,370 @@
+# Zhermex — Architecture Technique
+
+## 1. Vision & Principes directeurs
+
+Zhermex est un **agent IA personnel** autonome, léger et optimisé, écrit en **Rust** avec une **webapp embarquée** dans le binaire final.
+
+Principes fondamentaux :
+1. **Lite & performant** : un binaire unique autonome (webapp embarquée via `rust-embed`), SQLite embarqué (WAL + FTS5), pas de bots messagerie (Telegram/Discord/etc.), pas de navigateur embarqué (délégué au MCP `bladebro`).
+2. **100 % async & déconnexion-proof** : les tours d'agent s'exécutent dans des tâches Tokio indépendantes des connexions HTTP. Perdre la connexion en cours de route ne coupe rien ; la reconnexion rejoue les événements manqués puis reprend le streaming temps réel.
+3. **Modulaire par traits & YAML** : chaque composant (`LlmProvider`, `Tool`, `MemoryStore`, `SkillStore`, `SearchProvider`, `Notifier`) est interchangeable via un trait simple ou la configuration YAML.
+4. **Auto-piloté par l'agent** : l'agent peut consulter et modifier sa config (validée + backupée), sa mémoire, son `SOUL.md`, ses skills, ses MCPs et ses crons.
+5. **Auth simple & Multi-profils natif** : authentification `username`/`password` légère ; chaque utilisateur possède un ou plusieurs profils totalement isolés (dossier, env, mémoire, soul, skills, historique SQLite, crons).
+6. **Confiance & garde-fous techniques** : exécution directe des outils sans friction d'approbation, protégée par timeouts, troncature propre, validation de schéma YAML et backup atomique.
+
+---
+
+## 2. Architecture globale
+
+```mermaid
+flowchart TD
+    Web["Webapp React + TanStack (Bun -> rust-embed)"] -->|"REST + SSE (Cookie / Bearer)"| Api["Axum HTTP / SSE Server"]
+    Ios["Futur Client iOS / CLI"] -->|"REST + SSE (Bearer)"| Api
+
+    Api --> Auth["Auth Middleware (Argon2id + Session Tokens)"]
+    Auth --> GlobalDb["global.db (users, auth_sessions, profiles)"]
+    Auth --> ProfileMgr["ProfileManager (isolation par profil)"]
+
+    ProfileMgr --> RunMgr["RunManager (Tokio tasks + broadcast)"]
+    ProfileMgr --> CronEng["CronEngine (prompt & script)"]
+    ProfileMgr --> CfgMgr["ConfigManager (YAML + Hot Reload)"]
+
+    RunMgr --> Loop["AgentLoop"]
+    CronEng -->|"type: prompt"| RunMgr
+    CronEng -->|"type: script"| Shell["Runner Shell / Python"]
+
+    Loop --> Ctx["ContextBuilder (SOUL + MEMORY + USER + Skills index)"]
+    Loop --> Llm["LlmProvider (OpenAI-compat SSE)"]
+    Loop --> Tools["ToolRegistry"]
+
+    Tools --> Builtins["Outils Natifs (fs, terminal, python, memory, skills, cron, config, fts5, vision, notify)"]
+    Tools --> Mcp["McpClientManager (rmcp: donsetch, bladebro, ...)"]
+
+    RunMgr --> StateDb["profiles/<id>/state.db (SQLite WAL + FTS5)"]
+    CronEng --> StateDb
+    RunMgr --> Notifier["Notifier (Webhook / Bark)"]
+    CronEng --> Notifier
+```
+
+---
+
+## 3. Exécution asynchrone & Streaming résilient
+
+La boucle d'agent est totalement découplée du cycle de vie HTTP :
+
+```mermaid
+sequenceDiagram
+    participant C as Client (Webapp / iOS)
+    participant A as Axum API
+    participant R as RunManager (Tokio)
+    participant DB as state.db (SQLite WAL)
+    participant LLM as LlmProvider / Tools
+
+    C->>A: POST /api/v1/sessions/{id}/messages
+    A->>DB: Insert user message + run (status=running)
+    A->>R: tokio::spawn(agent_loop)
+    A-->>C: 202 Accepted { run_id, message_id }
+
+    C->>A: GET /api/v1/sessions/{id}/stream?after_seq=0
+    A->>DB: Replay events where seq > 0
+    A->>R: Subscribe broadcast(session_id)
+    loop Execution
+        R->>LLM: Stream tokens / Execute tools
+        R->>DB: Persist RunEvent (seq = N)
+        R-->>A: Broadcast RunEvent (seq = N)
+        A-->>C: SSE event (id: N, data: JSON)
+    end
+
+    Note over C: Coupure reseau / fermeture onglet
+    Note over R,LLM: Le run poursuit son execution normalement
+
+    C->>A: Reconnexion: GET /stream?after_seq=42
+    A->>DB: Replay events where seq > 42
+    A->>R: Subscribe live stream si run actif
+    A-->>C: Rattrapage sans perte + temps reel
+```
+
+### Détails clés
+- **Séquence monotone** : chaque événement d'une session porte un `seq` strictement croissant.
+- **Événements typés** : `run.started`, `thinking.delta`, `text.delta`, `tool.started`, `tool.output`, `tool.finished`, `message.committed`, `run.completed`, `run.failed`, `run.cancelled`.
+- **Coalescing intelligent** : les deltas haute fréquence (`text.delta`, `thinking.delta`, `tool.output`) sont diffusés immédiatement en mémoire sur le `broadcast` et flushés par lots courts (~100 ms ou avant chaque transition d'état) dans `run_events` pour ménager SQLite tout en assurant une reprise propre.
+- **Multi-clients simultané** : la webapp et l'app iOS peuvent observer le même run en direct.
+
+---
+
+## 4. Structure du dépôt & Stack technique
+
+```text
+zhermex/
+├── Cargo.toml                   # Workspace Cargo
+├── Justfile                     # Commandes dev/build/test cross-platform (macOS + NixOS)
+├── flake.nix                    # DevShell NixOS optionnel (Rust, cc, just, bun, python3, uv)
+├── docs/                        # Documentation locale (futur wiki + lisible par l'agent)
+├── crates/
+│   ├── zhermex-core/            # Traits, types domaine, AgentLoop, ContextBuilder, Config, Profiles
+│   ├── zhermex-providers/       # OpenAiCompatProvider (streaming, tools, reasoning, vision)
+│   ├── zhermex-storage/         # SQLite global.db + state.db (rusqlite bundled + WAL + FTS5)
+│   ├── zhermex-tools/           # Outils natifs + McpClientManager (rmcp) + Notifier (Webhook/Bark)
+│   ├── zhermex-server/          # Axum API, Auth, OpenAPI (utoipa), RunManager, CronEngine, rust-embed
+│   └── zhermex-cli/             # Binaire final `zhermex` (serve, init, user, profile, doctor)
+└── web/                         # Bun + Vite + React + TanStack Router/Query + Tailwind v4 + shadcn/ui
+    ├── package.json
+    ├── vite.config.ts
+    └── src/
+```
+
+### Dépendances Rust principales
+- **Runtime & Web** : `tokio`, `axum`, `tower-http`, `utoipa` (OpenAPI 3.1).
+- **Auth** : `argon2` (hash Argon2id des mots de passe), `rand`, `sha2` (tokens de session opaques).
+- **Stockage** : `rusqlite` (`bundled`, `modern_sqlite`) + WAL + FTS5.
+- **HTTP & LLM** : `reqwest` (`rustls-tls`, `stream`, `json`), `eventsource-stream`.
+- **Config** : `serde`, `serde_yml` (ou `serde_yaml_ng`), `schemars`.
+- **Outils & MCP** : `rmcp` (SDK officiel MCP Rust), `ignore` + `grep-searcher` + `grep-regex` (ripgrep in-process), `croner` + `chrono-tz`.
+- **Assets embarqués** : `rust-embed` + `mime_guess`.
+- **Logs** : `tracing` + `tracing-subscriber`.
+
+---
+
+## 5. Arborescence Runtime, Auth & Multi-Profils
+
+Racine configurable via `ZHERMEX_HOME` (défaut : `~/.zhermex`).
+
+```text
+$ZHERMEX_HOME/
+├── config.yaml                  # Config globale (server, providers partages, notifiers)
+├── global.db                    # SQLite (WAL): users, auth_sessions, profiles
+└── profiles/
+    └── <profile_id>/            # Un dossier par profil, 100 % isole (ex: "default")
+        ├── profile.yaml         # Overrides (modele, MCPs, outils, env, limites, notifs)
+        ├── SOUL.md              # Personnalite & directives permanentes
+        ├── MEMORY.md            # Memoire long terme curate par l'agent (injectee)
+        ├── USER.md              # Preferences & contexte utilisateur (injectee)
+        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/)
+        ├── workspace/           # CWD par defaut pour terminal et execute_code
+        ├── state.db             # SQLite (WAL + FTS5): sessions, messages, runs, events, crons
+        └── backups/             # Snapshots automatiques avant mutation config
+```
+
+### Authentification & Isolation Utilisateur / Profil
+
+- **Utilisateurs (`global.db`)** :
+  - `users(id, username UNIQUE, password_hash, role ['admin'|'user'], default_profile_id, created_at)`
+  - `auth_sessions(id, user_id, token_hash UNIQUE, label, expires_at, last_used_at, created_at)`
+  - `profiles(id, owner_user_id, slug, display_name, enabled, created_at)`
+- **Bootstrap premier démarrage** :
+  - Si `users` est vide : possibilité de créer le premier compte admin via `zhermex init`, `zhermex user create`, variables d'env `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD`, ou endpoint unique `POST /api/v1/auth/setup` (verrouillé dès qu'un utilisateur existe).
+  - La création d'un utilisateur provisionne automatiquement son profil personnel dédié (`profiles/<slug>/`).
+- **Transport du token** :
+  - **Webapp** : cookie `HttpOnly; SameSite=Lax` posé par `POST /api/v1/auth/login` (plus `Secure` si HTTPS).
+  - **iOS / API / CLI** : header `Authorization: Bearer <token>` retourné par `/api/v1/auth/login` (ou token longue durée créé via `/api/v1/auth/tokens`).
+- **Sélection du profil** :
+  - Par défaut : `user.default_profile_id`.
+  - En multi-profils : header optionnel `X-Zhermex-Profile: <profile_id>` (vérifié contre `owner_user_id == auth.user_id`).
+
+---
+
+## 6. Configuration YAML & Variables d'Environnement
+
+### Variables d'environnement supportées
+- `ZHERMEX_HOME` : dossier racine des données (défaut `~/.zhermex`).
+- `ZHERMEX_BIND` : override `host:port` (défaut `127.0.0.1:8787`).
+- `ZHERMEX_LOG` : filtre de logs `tracing` (défaut `zhermex=info`).
+- `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : bootstrap optionnel du premier utilisateur admin.
+- **Interpolation `${VAR_NAME}`** : résolue à la lecture dans les champs YAML (API keys, URLs Bark) sans jamais écrire les secrets résolus sur disque lors d'un `config_patch`.
+
+### Exemple `config.yaml` (global)
+
+```yaml
+server:
+  bind: "0.0.0.0:8787"
+  cookie_secure: false          # true derriere reverse proxy HTTPS
+  session_ttl_days: 30
+
+providers:
+  openrouter:
+    kind: "openai_compat"
+    base_url: "https://openrouter.ai/api/v1"
+    api_key: "${OPENROUTER_API_KEY}"
+    default_headers:
+      HTTP-Referer: "https://zhermex.local"
+      X-Title: "Zhermex"
+  local_llm:
+    kind: "openai_compat"
+    base_url: "http://127.0.0.1:8080/v1"
+    api_key: "none"
+
+notifiers:
+  bark:
+    kind: "webhook"
+    method: "POST"
+    url: "${BARK_WEBHOOK_URL}"
+    headers:
+      Content-Type: "application/json"
+    body_template: |
+      {
+        "title": {{title | json}},
+        "body": {{body | json}},
+        "group": "Zhermex",
+        "sound": "minuet"
+      }
+```
+
+### Exemple `profiles/<id>/profile.yaml`
+
+```yaml
+model:
+  provider: "openrouter"
+  name: "anthropic/claude-sonnet-4"
+  temperature: 0.7
+  max_tokens: 8192
+
+vision_model:
+  provider: "openrouter"
+  name: "anthropic/claude-sonnet-4"
+
+context:
+  memory_max_chars: 12000
+  user_max_chars: 6000
+  compaction_threshold_tokens: 100000
+
+env: {}
+
+tools:
+  terminal:
+    timeout_secs: 120
+    max_output_bytes: 65536
+  execute_code:
+    runner: "python3"           # "uv" ou "python3"
+    timeout_secs: 120
+  web_search:
+    provider: "none"            # Pluggable (searxng/brave/tavily) ou via MCP donsetch
+
+mcp_servers:
+  donsetch:
+    transport: "stdio"
+    command: "donsetch-mcp"
+    args: []
+    env: {}
+  bladebro:
+    transport: "stdio"
+    command: "bladebro-mcp"
+    args: []
+
+notifications:
+  default_notifier: "bark"
+  on_long_run_secs: 60
+  on_cron_failure: true
+```
+
+---
+
+## 7. Traits Modulaires (`zhermex-core`)
+
+```rust
+#[async_trait]
+pub trait LlmProvider: Send + Sync {
+    async fn stream_chat(
+        &self,
+        req: ChatRequest,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmEvent>> + Send>>>;
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn definition(&self) -> ToolDefinition;
+    async fn execute(&self, ctx: &ToolContext, args: serde_json::Value) -> Result<ToolOutput>;
+}
+
+#[async_trait]
+pub trait MemoryStore: Send + Sync {
+    async fn render_for_prompt(&self) -> Result<String>;
+    async fn read(&self, target: MemoryTarget) -> Result<String>;
+    async fn write(&self, target: MemoryTarget, content: &str) -> Result<()>;
+    async fn patch(&self, target: MemoryTarget, old: &str, new: &str) -> Result<()>;
+}
+
+#[async_trait]
+pub trait SearchProvider: Send + Sync {
+    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>>;
+}
+
+#[async_trait]
+pub trait Notifier: Send + Sync {
+    async fn send(&self, msg: Notification) -> Result<()>;
+}
+```
+
+---
+
+## 8. Catalogue des Outils
+
+| Catégorie | Outil | Description |
+| :--- | :--- | :--- |
+| **Fichiers** | `read_file` | Lecture par plages de lignes avec garde-fou de taille. |
+| | `write_file` | Écriture atomique + création des dossiers parents. |
+| | `patch` | Remplacement exact search/replace (vérification d'unicité). |
+| | `search_files` | Recherche regex/glob native (`ignore` + `grep-searcher`, perf ripgrep). |
+| **Exécution** | `terminal` | Exécution shell dans `workspace` + env profil, timeout, streaming live vers SSE. |
+| | `execute_code` | Exécution de script Python (`python3` / `uv`) dans `workspace` + env profil. |
+| **Mémoire** | `memory_read` | Lecture de `MEMORY.md`, `USER.md` ou `SOUL.md`. |
+| | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères. |
+| **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |
+| | `skill_manage` | Création, édition, patch ou suppression d'un skill + rafraîchissement index. |
+| **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`. |
+| **Sessions** | `session_search` | Recherche FTS5 dans les anciennes sessions du profil. |
+| | `session_read` | Lecture des messages d'une session passée. |
+| **Config** | `config_read` | Lecture de la config (secrets masqués). |
+| | `config_patch` | Patch YAML validé + backup auto (`backups/`) + hot-reload (modèle, MCPs, env, notifs). |
+| **Vision** | `vision_analyze` | Analyse d'images locales ou URLs via `vision_model`. |
+| **Notifs** | `notify` | Envoi d'une notification via le `Notifier` configuré (ex: Bark). |
+| **MCP** | `mcp__<srv>__*` | Exposition dynamique des outils des serveurs MCP (`donsetch`, `bladebro`, etc.). |
+| **Web** | `web_search` | Optionnel si un `SearchProvider` natif est configuré, sinon via MCP `donsetch`. |
+
+---
+
+## 9. Modèle SQLite (`state.db` par profil)
+
+- **`sessions`** : `id`, `title`, `created_at`, `updated_at`, `source` (`chat` | `cron`), `cron_id`, `model_override`, `archived`, `summary`.
+- **`messages`** : `id`, `session_id`, `run_id`, `role`, `content_json`, `token_usage_json`, `created_at`.
+- **`messages_fts`** *(FTS5)* : indexe `session_id`, `message_id`, `plain_text` via triggers sur `messages`.
+- **`runs`** : `id`, `session_id`, `status` (`queued` | `running` | `completed` | `failed` | `cancelled`), `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`.
+- **`run_events`** : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`.
+- **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `next_run_at`, `last_run_at`, `last_status`.
+- **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
+
+---
+
+## 10. Contrat API REST + SSE (`/api/v1`)
+
+### Public / Auth
+- `GET /api/v1/health`
+- `GET /api/v1/auth/status` (indique si setup initial requis + état de session)
+- `POST /api/v1/auth/setup` (crée le premier admin + son profil — actif uniquement si 0 user)
+- `POST /api/v1/auth/login` (pose cookie `HttpOnly` + retourne `{ token, user, default_profile }`)
+- `POST /api/v1/auth/logout`
+- `GET /api/v1/auth/me`
+- `GET /api/v1/auth/tokens` · `POST /api/v1/auth/tokens` · `DELETE /api/v1/auth/tokens/{id}`
+
+### Protégé (Cookie ou `Authorization: Bearer`)
+- **OpenAPI** : `GET /api/v1/openapi.json`
+- **Profils** : `GET /api/v1/profiles` · `POST /api/v1/profiles`
+- **Sessions & Streaming** :
+  - `GET /api/v1/sessions` · `POST /api/v1/sessions` · `GET /api/v1/sessions/{id}` · `PATCH /api/v1/sessions/{id}` · `DELETE /api/v1/sessions/{id}`
+  - `GET /api/v1/sessions/search?q=...`
+  - `POST /api/v1/sessions/{id}/messages` → `202 { run_id, message_id }`
+  - `GET /api/v1/sessions/{id}/stream?after_seq=N` → SSE (replay + live + heartbeat 15s)
+  - `POST /api/v1/runs/{run_id}/cancel`
+- **Mémoire & Soul** : `GET /api/v1/memory/{target}` · `PUT /api/v1/memory/{target}`
+- **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
+- **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`
+- **Config & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
+
+---
+
+## 11. Webapp Embarquée (`web/`)
+
+- **Runtime & Package Manager** : **Bun only** (`bun install`, `bun run dev`, `bun run build`).
+- **Stack** : Vite + React 19 + TypeScript + TanStack Router + TanStack Query + Tailwind CSS v4 + shadcn/ui.
+- **Authentification** : page Login (et Setup initial si 0 utilisateur) utilisant les cookies `HttpOnly`, transparente sur les reconnexions SSE.
+- **Vues** : Chat temps réel (streaming markdown, thinking, tool calls live, cancel, images), Recherche FTS5, Éditeur Mémoire/Soul, Skills, Crons (logs & Run now), Config & Statut MCP.
+- **Embed** : `bun run build` produit `web/dist`, embarqué dans `zhermex` via `rust-embed` avec SPA fallback sur `index.html`. En dev, `just dev` lance le serveur Rust + Vite HMR avec proxy `/api`.

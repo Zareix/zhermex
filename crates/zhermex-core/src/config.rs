@@ -1,0 +1,382 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use chrono::Utc;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::error::{Result, ZhermexError};
+
+static ENV_VAR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").expect("valid regex"));
+
+/// Interpolate `${VAR_NAME}` placeholders using environment variables.
+/// Missing variables are replaced with an empty string.
+pub fn interpolate_env(input: &str) -> String {
+    interpolate_env_with(input, |key| std::env::var(key).ok())
+}
+
+pub fn interpolate_env_with<F>(input: &str, lookup: F) -> String
+where
+    F: Fn(&str) -> Option<String>,
+{
+    ENV_VAR_RE
+        .replace_all(input, |caps: &regex::Captures<'_>| {
+            let key = &caps[1];
+            lookup(key).unwrap_or_default()
+        })
+        .into_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct GlobalConfig {
+    pub server: ServerConfig,
+    pub providers: BTreeMap<String, ProviderConfig>,
+    pub notifiers: BTreeMap<String, NotifierConfig>,
+}
+
+impl Default for GlobalConfig {
+    fn default() -> Self {
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "openrouter".to_string(),
+            ProviderConfig {
+                kind: ProviderKind::OpenAiCompat,
+                base_url: "https://openrouter.ai/api/v1".to_string(),
+                api_key: "${OPENROUTER_API_KEY}".to_string(),
+                default_headers: BTreeMap::from([("X-Title".to_string(), "Zhermex".to_string())]),
+            },
+        );
+
+        Self {
+            server: ServerConfig::default(),
+            providers,
+            notifiers: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub bind: String,
+    pub cookie_secure: bool,
+    pub session_ttl_days: i64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8787".to_string(),
+            cookie_secure: false,
+            session_ttl_days: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    OpenAiCompat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub default_headers: BTreeMap<String, String>,
+}
+
+impl ProviderConfig {
+    pub fn resolved_api_key(&self) -> String {
+        interpolate_env(&self.api_key)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifierKind {
+    Webhook,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NotifierConfig {
+    pub kind: NotifierKind,
+    #[serde(default = "default_http_method")]
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_template: Option<String>,
+}
+
+fn default_http_method() -> String {
+    "POST".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ProfileConfig {
+    pub model: ModelConfig,
+    pub vision_model: Option<ModelConfig>,
+    pub context: ContextConfig,
+    pub env: BTreeMap<String, String>,
+    pub tools: ToolsConfig,
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    pub notifications: ProfileNotificationsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ModelConfig {
+    pub provider: String,
+    pub name: String,
+    pub temperature: Option<f32>,
+    pub max_tokens: Option<u32>,
+}
+
+impl Default for ModelConfig {
+    fn default() -> Self {
+        Self {
+            provider: "openrouter".to_string(),
+            name: "anthropic/claude-sonnet-4".to_string(),
+            temperature: Some(0.7),
+            max_tokens: Some(8192),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ContextConfig {
+    pub memory_max_chars: usize,
+    pub user_max_chars: usize,
+    pub compaction_threshold_tokens: usize,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        Self {
+            memory_max_chars: 12_000,
+            user_max_chars: 6_000,
+            compaction_threshold_tokens: 100_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ToolsConfig {
+    pub terminal: TerminalToolConfig,
+    pub execute_code: ExecuteCodeToolConfig,
+    pub web_search: WebSearchToolConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct TerminalToolConfig {
+    pub timeout_secs: u64,
+    pub max_output_bytes: usize,
+}
+
+impl Default for TerminalToolConfig {
+    fn default() -> Self {
+        Self {
+            timeout_secs: 120,
+            max_output_bytes: 65_536,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ExecuteCodeToolConfig {
+    pub runner: String,
+    pub timeout_secs: u64,
+}
+
+impl Default for ExecuteCodeToolConfig {
+    fn default() -> Self {
+        Self {
+            runner: "python3".to_string(),
+            timeout_secs: 120,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct WebSearchToolConfig {
+    pub provider: String,
+}
+
+impl Default for WebSearchToolConfig {
+    fn default() -> Self {
+        Self {
+            provider: "none".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    Stdio,
+    StreamableHttp,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpServerConfig {
+    pub transport: McpTransport,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ProfileNotificationsConfig {
+    pub default_notifier: Option<String>,
+    pub on_long_run_secs: Option<u64>,
+    pub on_cron_failure: bool,
+}
+
+impl Default for ProfileNotificationsConfig {
+    fn default() -> Self {
+        Self {
+            default_notifier: None,
+            on_long_run_secs: Some(60),
+            on_cron_failure: true,
+        }
+    }
+}
+
+impl GlobalConfig {
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            let cfg = Self::default();
+            cfg.save(path, None)?;
+            return Ok(cfg);
+        }
+
+        let raw = std::fs::read_to_string(path)?;
+        let mut cfg: Self = serde_yaml_ng::from_str(&raw).map_err(|e| {
+            ZhermexError::Config(format!("failed to parse {}: {e}", path.display()))
+        })?;
+
+        if let Ok(bind_override) = std::env::var("ZHERMEX_BIND")
+            && !bind_override.trim().is_empty()
+        {
+            cfg.server.bind = bind_override;
+        }
+
+        Ok(cfg)
+    }
+
+    pub fn save(&self, path: &Path, backup_dir: Option<&Path>) -> Result<()> {
+        save_yaml_atomic(self, path, backup_dir)
+    }
+}
+
+impl ProfileConfig {
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            let cfg = Self::default();
+            cfg.save(path, None)?;
+            return Ok(cfg);
+        }
+
+        let raw = std::fs::read_to_string(path)?;
+        serde_yaml_ng::from_str(&raw)
+            .map_err(|e| ZhermexError::Config(format!("failed to parse {}: {e}", path.display())))
+    }
+
+    pub fn save(&self, path: &Path, backup_dir: Option<&Path>) -> Result<()> {
+        save_yaml_atomic(self, path, backup_dir)
+    }
+}
+
+pub fn save_yaml_atomic<T: Serialize>(
+    value: &T,
+    path: &Path,
+    backup_dir: Option<&Path>,
+) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    if path.exists()
+        && let Some(backups) = backup_dir
+    {
+        std::fs::create_dir_all(backups)?;
+        let stem = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("config.yaml");
+        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let backup_path = backups.join(format!("{stem}.{stamp}.bak"));
+        std::fs::copy(path, backup_path)?;
+    }
+
+    let yaml = serde_yaml_ng::to_string(value)
+        .map_err(|e| ZhermexError::Config(format!("failed to serialize YAML: {e}")))?;
+
+    let tmp_path = path.with_extension("yaml.tmp");
+    std::fs::write(&tmp_path, yaml)?;
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn interpolates_env_placeholders() {
+        let out = interpolate_env_with("Bearer ${TOKEN} / ${MISSING}", |key| match key {
+            "TOKEN" => Some("secret123".to_string()),
+            _ => None,
+        });
+        assert_eq!(out, "Bearer secret123 / ");
+    }
+
+    #[test]
+    fn global_config_roundtrip_and_backup() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.yaml");
+        let backup_dir = dir.path().join("backups");
+
+        let cfg = GlobalConfig::load_or_create(&cfg_path).unwrap();
+        assert_eq!(cfg.server.bind, "127.0.0.1:8787");
+        assert!(cfg_path.exists());
+
+        let mut updated = cfg.clone();
+        updated.server.session_ttl_days = 14;
+        updated.save(&cfg_path, Some(&backup_dir)).unwrap();
+
+        let reloaded = GlobalConfig::load_or_create(&cfg_path).unwrap();
+        assert_eq!(reloaded.server.session_ttl_days, 14);
+        assert_eq!(std::fs::read_dir(&backup_dir).unwrap().count(), 1);
+    }
+}

@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zhermex-core",
+    "crates/zhermex-providers",
+    "crates/zhermex-storage",
+    "crates/zhermex-tools",
+    "crates/zhermex-server",
+    "crates/zhermex-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Zhermex Contributors"]
+
+[workspace.dependencies]
+zhermex-core = { path = "crates/zhermex-core" }
+zhermex-providers = { path = "crates/zhermex-providers" }
+zhermex-storage = { path = "crates/zhermex-storage" }
+zhermex-tools = { path = "crates/zhermex-tools" }
+zhermex-server = { path = "crates/zhermex-server" }
+
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+chrono = { version = "0.4", features = ["serde"] }
+time = "0.3"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+argon2 = "0.5"
+rand = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+axum = { version = "0.8", features = ["macros"] }
+axum-extra = { version = "0.10", features = ["cookie"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip", "limit"] }
+utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+mime_guess = "2"
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+regex = "1"
+tempfile = "3"

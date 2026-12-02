@@ -1,0 +1,73 @@
+# Zhermex — Feuille de Route
+
+Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, testable et utilisable de bout en bout.
+
+---
+
+## Phase 0 — Socle, Auth & Pipeline de build
+
+**Objectif** : repo prêt à dev sur NixOS et macOS, serveur Rust qui démarre avec auth user/password, profil isolé `default` initialisé automatiquement, et webapp Bun/React embarquée.
+
+- [x] `Justfile` cross-platform (dev, build, build-web, test, check, fmt, clean) + `flake.nix` devShell optionnel NixOS.
+- [x] Workspace Cargo (`zhermex-core`, `zhermex-providers`, `zhermex-storage`, `zhermex-tools`, `zhermex-server`, `zhermex-cli`).
+- [x] Chargement `config.yaml` + `profile.yaml` avec interpolation `${ENV_VAR}` et valeurs par défaut.
+- [x] `zhermex-storage` : `global.db` (`users`, `auth_sessions`, `profiles`) + `state.db` par profil (`sessions`, `messages`, `messages_fts`, `runs`, `run_events`, `crons`, `cron_runs`).
+- [x] `ProfileManager` : création automatique de `$ZHERMEX_HOME/profiles/<slug>/` (`SOUL.md`, `MEMORY.md`, `USER.md`, `skills/`, `workspace/`, `profile.yaml`, `state.db`).
+- [x] Auth Argon2id + sessions opaques (Cookie `HttpOnly` + `Authorization: Bearer`) : `/auth/status`, `/auth/setup`, `/auth/login`, `/auth/logout`, `/auth/me`, `/auth/tokens`.
+- [x] CLI `zhermex` : `serve`, `init`, `user create`, `profile list/create`.
+- [x] Squelette `web/` (Bun + Vite + React + TanStack Router + TanStack Query + Tailwind v4 + shadcn/ui) : écrans Setup/Login + shell principal, embarqué dans le binaire via `rust-embed`.
+- [x] Vérification : `cargo test`, `bun run build`, `cargo build` + smoke test CLI/API/SPA embarquée.
+
+---
+
+## Phase 1 — Cœur Agent & Streaming Résilient
+
+**Objectif** : pouvoir discuter avec l'agent dans la webapp en temps réel, fermer l'onglet en plein milieu d'une réponse, revenir et voir la réponse se poursuivre / terminée sans aucune perte.
+
+- [ ] `LlmProvider` trait + `OpenAiCompatProvider` (SSE streaming, reasoning/thinking deltas, tool calls incrémentaux, vision/images, usage tokens).
+- [ ] `ContextBuilder` : assemblage `SOUL.md` + `MEMORY.md` + `USER.md` + index des skills (`name` + `description`) + historique de session.
+- [ ] `RunManager` & `AgentLoop` : tâche Tokio détachée, `CancellationToken`, persistance `run_events` avec coalescing, diffusion `broadcast`.
+- [ ] Endpoints sessions & streaming : CRUD sessions, `POST /messages` (202), `GET /stream?after_seq=N` (replay + live + heartbeat), `POST /runs/{id}/cancel`.
+- [ ] UI Chat temps réel : sidebar sessions avec indicateur "running", rendu markdown streamé, bloc thinking repliable, reconnexion SSE automatique avec `after_seq`, bouton Stop.
+
+---
+
+## Phase 2 — Outils Natifs & Auto-Apprentissage
+
+**Objectif** : l'agent dispose de ses outils quotidiens et peut gérer lui-même sa mémoire, ses skills, sa config et envoyer des notifs Bark.
+
+- [ ] `ToolRegistry` + boucle multi-tours tool calling dans `AgentLoop` (événements `tool.started`, `tool.output`, `tool.finished`).
+- [ ] Fichiers : `read_file`, `write_file`, `patch`, `search_files` (ripgrep in-process via `ignore` + `grep-searcher`).
+- [ ] Exécution : `terminal` (timeout, env profil, sortie streamée & bornée) et `execute_code` (runner Python `python3` / `uv`).
+- [ ] Auto-gestion :
+  - `memory_read` / `memory_write` (`MEMORY.md`, `USER.md`, `SOUL.md` + contrôle budget taille)
+  - `skill_view` / `skill_manage` (format `SKILL.md` compatible `agentskills.io`)
+  - `session_search` (FTS5) + `session_read`
+  - `config_read` / `config_patch` (validation schéma + backup `backups/` + hot-reload)
+- [ ] Multimodal & Notifications :
+  - `vision_analyze` (appel `vision_model` sur fichier local / URL)
+  - `Notifier` trait + `WebhookNotifier` (templating JSON compatible **Bark**) + outil `notify` + hook `on_long_run_secs`.
+- [ ] Webapp : affichage riche des tool calls dans le chat, recherche globale FTS5, pages `/memory`, `/skills`, `/settings`.
+- [ ] Mise à jour doc : `docs/CONFIG.md` et `docs/TOOLS.md`.
+
+---
+
+## Phase 3 — MCP & Moteur Cron
+
+**Objectif** : parité fonctionnelle avec ton usage Hermes (`donsetch`, `bladebro`, crons `prompt` & `script`).
+
+- [ ] `McpClientManager` via `rmcp` (`stdio` + `Streamable HTTP`) : découverte dynamique, préfixage `mcp__<server>__*`, hot-reload déclenchable par l'agent ou l'API.
+- [ ] `CronEngine` : planification `croner` + timezones, crons `script` (0 token) et `prompt` (skills pré-chargés + `preflight` anti-gaspillage de tokens), historique `cron_runs`, notifications Bark (`on_error`, `on_output`, `always`).
+- [ ] Outil `cron_manage` + endpoints REST `/crons` et `/mcp`.
+- [ ] Webapp : page `/crons` (création, pause/resume, Run now, logs) + statut/reload MCP dans `/settings`.
+
+---
+
+## Phase 4 — Finition, iOS-Ready & Packaging
+
+**Objectif** : robustesse long terme, multi-profils complet en UI et déploiement propre.
+
+- [ ] Compaction automatique des sessions longues (résumé structuré stocké sur la session).
+- [ ] Génération & validation `/api/v1/openapi.json` (`utoipa`) pour génération du client Swift iOS + doc `docs/API.md`.
+- [ ] Switcher multi-profils dans la Webapp + gestion des tokens API personnels (pour app iOS).
+- [ ] Packaging & déploiement : service systemd / module NixOS, doc `docs/DEPLOYMENT.md`.

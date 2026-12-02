@@ -1,0 +1,22 @@
+# Rust
+/target
+Cargo.lock.bak
+
+# Web / Bun
+web/node_modules
+web/dist
+web/.vite
+*.tsbuildinfo
+
+# Local runtime / env
+.env
+.env.local
+.direnv/
+.zhermex/
+
+# Editor / OS
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/

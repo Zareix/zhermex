@@ -1,0 +1,27 @@
+[package]
+name = "zhermex-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+axum-extra.workspace = true
+chrono.workspace = true
+mime_guess.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+zhermex-core.workspace = true
+zhermex-providers.workspace = true
+zhermex-storage.workspace = true
+zhermex-tools.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
