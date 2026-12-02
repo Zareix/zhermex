@@ -18,4 +18,4 @@ Cette documentation est structurée pour servir à la fois de :
 
 ### Pages prévues au fil de l'implémentation
 - `API.md` — Guide d'intégration API/SSE pour la webapp et le futur client iOS.
-- `DEPLOYMENT.md` — Déploiement NixOS (systemd), macOS et reverse proxy / Tailscale.
+- `DEPLOYMENT.md` — Déploiement en binaire autonome ou conteneur (CI GitHub Actions) et reverse proxy / Tailscale.
