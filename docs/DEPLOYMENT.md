@@ -31,10 +31,11 @@ docker compose up -d
 - **Persistance** : monter un volume persistant sur `/data` (`ZHERMEX_HOME=/data`) contenant `config.yaml`, `global.db`, `backups/` et `profiles/<slug>/`.
 - **Healthcheck intégré** : `GET http://127.0.0.1:8787/api/v1/health`.
 - **Logs structurés JSON** : définir `ZHERMEX_LOG_FORMAT=json` (ou `--log-format json`, ou `server.log_format: json` dans `config.yaml`) pour émettre des logs NDJSON prêts pour Loki/Vector/Datadog.
-- **Sécurité** : le conteneur tourne sous l'utilisateur non-root `zhermex` (UID/GID `1000`) avec `tini` comme init PID 1.
+- **Sécurité** : le serveur tourne sous l'utilisateur non-root `zhermex` (UID/GID `1000`) avec `tini` comme init PID 1. L'entrypoint n'est root qu'éventuellement pour installer des paquets système (`ZHERMEX_APT_PACKAGES`), puis abandonne immédiatement les privilèges avant de lancer zhermex.
 - **MCP externes (ex: DonSeTch / Bladebro)** :
   - Soit en mode HTTP Streamable (`donsetch mcp --http --port 8765`) dans un service sidecar Compose sur le même réseau Docker (`http://donsetch:8765/mcp`).
   - Soit en montant un binaire local en lecture seule dans `/usr/local/bin/`.
+  - **Bladebro** a besoin de Chrome/Chromium dans le conteneur : déclarer `chromium` (et `xvfb` pour le mode headful furtif) via `ZHERMEX_APT_PACKAGES`, avec `CHROME_PATH=/usr/bin/chromium` — voir la section dédiée ci-dessous.
 
 ### Installer des runtimes & outils supplémentaires (`mise.toml` / `ZHERMEX_TOOLS`)
 
@@ -75,8 +76,46 @@ Trois façons cumulables d'ajouter des outils (ex: `bun`, `node@22`, `jq`, `ripg
    docker exec zhermex uv tool install ruff
    ```
 
-> **Besoin de paquets système Debian (`apt`, ex: `ffmpeg`, `tesseract-ocr`) ?**
-> Étendez l'image directement dans `compose.yaml` avec `dockerfile_inline` (Docker Compose v2.17+) tout en restant non-root au runtime :
+### Installer des paquets système Debian (`ZHERMEX_APT_PACKAGES`)
+
+Certains MCP ont besoin de binaires système — par exemple **`bladebro` réclame Chrome/Chromium**. Un paquet Debian ne s'installe pas sans root, or l'image tourne volontairement sous `zhermex` (UID 1000). L'entrypoint gère donc une **phase privilégiée opt-in** :
+
+1. démarrer le conteneur en root (`user: "0:0"`) ;
+2. déclarer les paquets via `ZHERMEX_APT_PACKAGES` (espaces/virgules) ou `ZHERMEX_APT_PACKAGES_FILE` (un par ligne, `#` pour les commentaires) ;
+3. l'entrypoint installe les paquets puis **abandonne immédiatement les privilèges** vers `zhermex` avant de lancer le serveur : le process zhermex ne tourne jamais en root.
+
+```yaml
+services:
+  zhermex:
+    image: ghcr.io/zareix/zhermex:v0.2.3
+    user: "0:0"            # uniquement pour la phase d'installation (drop ensuite)
+    environment:
+      # MCP bladebro : navigateur système + display virtuel pour le mode headful
+      ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation fonts-noto-color-emoji"
+      CHROME_PATH: /usr/bin/chromium
+```
+
+Variante fichier (monté en lecture seule) :
+
+```yaml
+    environment:
+      ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
+    volumes:
+      - ./apt-packages.txt:/data/apt-packages.txt:ro
+```
+
+```text
+# apt-packages.txt
+# MCP bladebro
+chromium
+xvfb
+fonts-liberation
+fonts-noto-color-emoji
+```
+
+> **Comportement** : l'installation n'est jouée qu'au démarrage du conteneur. Un marqueur dans la couche du conteneur évite de la rejouer sur un simple `restart` ; une recréation (mise à jour d'image) la rejoue automatiquement. Si le conteneur n'est pas lancé en root, la variable est ignorée avec un avertissement dans les logs. Pour des outils sans paquet système, préférer `mise` (non-root, ci-dessus).
+
+> **Alternative build-time** : pour figer les paquets dans une image, `dockerfile_inline` (Docker Compose v2.17+) reste possible :
 > ```yaml
 > services:
 >   zhermex:
@@ -84,7 +123,7 @@ Trois façons cumulables d'ajouter des outils (ex: `bun`, `node@22`, `jq`, `ripg
 >       dockerfile_inline: |
 >         FROM ghcr.io/zareix/zhermex:latest
 >         USER root
->         RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+>         RUN apt-get update && apt-get install -y --no-install-recommends chromium \
 >             && rm -rf /var/lib/apt/lists/*
 >         USER 1000:1000
 > ```

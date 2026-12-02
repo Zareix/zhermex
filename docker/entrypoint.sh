@@ -2,6 +2,78 @@
 set -eu
 
 ZHERMEX_HOME="${ZHERMEX_HOME:-/data}"
+ZHERMEX_USER="${ZHERMEX_USER:-zhermex}"
+
+log() {
+    printf '[entrypoint] %s\n' "$*" >&2
+}
+
+# Collecte les paquets Debian demandés via :
+#   - ZHERMEX_APT_PACKAGES      : liste séparée par espaces et/ou virgules
+#   - ZHERMEX_APT_PACKAGES_FILE : un paquet par ligne ('#' pour les commentaires)
+requested_apt_packages() {
+    packages=""
+
+    if [ -n "${ZHERMEX_APT_PACKAGES:-}" ]; then
+        packages="$(printf '%s' "${ZHERMEX_APT_PACKAGES}" | tr ',' ' ')"
+    fi
+
+    apt_file="${ZHERMEX_APT_PACKAGES_FILE:-}"
+    if [ -n "${apt_file}" ] && [ -f "${apt_file}" ]; then
+        from_file="$(sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "${apt_file}" | tr '\n' ' ')"
+        packages="${packages} ${from_file}"
+    fi
+
+    printf '%s' "${packages}" | tr -s '[:space:]' ' ' | sed -e 's/^ *//' -e 's/ *$//'
+}
+
+# Installe les paquets système avant l'abandon des privilèges. Le marqueur vit
+# dans la couche du conteneur (pas dans /data) : un simple restart le conserve,
+# une recréation depuis l'image le réinitialise et réinstalle les paquets.
+install_apt_packages() {
+    packages="$(requested_apt_packages)"
+    [ -n "${packages}" ] || return 0
+
+    marker_dir="/var/lib/zhermex"
+    marker="${marker_dir}/apt-packages.sha256"
+    fingerprint="$(printf '%s' "${packages}" | sha256sum | awk '{print $1}')"
+
+    if [ -f "${marker}" ] && [ "$(cat "${marker}")" = "${fingerprint}" ]; then
+        log "apt packages already installed: ${packages}"
+        return 0
+    fi
+
+    log "installing apt packages: ${packages}"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    # shellcheck disable=SC2086
+    apt-get install -y --no-install-recommends ${packages}
+    rm -rf /var/lib/apt/lists/*
+    mkdir -p "${marker_dir}"
+    printf '%s' "${fingerprint}" > "${marker}"
+    log "apt packages installed"
+}
+
+# Phase privilégiée opt-in : démarrer le conteneur en root (`user: "0:0"`) pour
+# installer des paquets, puis se ré-exécuter en tant que zhermex (UID/GID 1000).
+# Le serveur zhermex ne tourne donc jamais en root.
+if [ "$(id -u)" -eq 0 ]; then
+    install_apt_packages
+
+    target_uid="$(id -u "${ZHERMEX_USER}")"
+    target_gid="$(id -g "${ZHERMEX_USER}")"
+    export HOME="/home/${ZHERMEX_USER}"
+    export ZHERMEX_PRIVILEGES_DROPPED=1
+    log "dropping privileges to ${ZHERMEX_USER} (${target_uid}:${target_gid})"
+    exec setpriv --reuid="${target_uid}" --regid="${target_gid}" --init-groups "$0" "$@"
+fi
+
+if [ -n "${ZHERMEX_APT_PACKAGES:-}${ZHERMEX_APT_PACKAGES_FILE:-}" ] \
+    && [ "${ZHERMEX_PRIVILEGES_DROPPED:-}" != "1" ]; then
+    log "warning: ZHERMEX_APT_PACKAGES(_FILE) is set but the container is not running as root"
+    log "warning: start it with user: \"0:0\" (privileges are dropped after installation)"
+fi
+
 MISE_CONFIG_DIR="${MISE_CONFIG_DIR:-${HOME:-/home/zhermex}/.config/mise}"
 MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:-${ZHERMEX_HOME}}"
 
@@ -47,8 +119,9 @@ sync_mise_tools() {
     env_mise_file="${MISE_CONFIG_DIR}/conf.d/20-env-tools.toml"
     if [ -n "${ZHERMEX_TOOLS:-}" ]; then
         rm -f "${env_mise_file}"
+        tools="$(printf '%s' "${ZHERMEX_TOOLS}" | tr ',' ' ')"
         # shellcheck disable=SC2086
-        mise use --yes --path "${env_mise_file}" $(printf '%s' "${ZHERMEX_TOOLS}" | tr ',' ' ')
+        mise use --yes --path "${env_mise_file}" ${tools}
     else
         rm -f "${env_mise_file}"
     fi
