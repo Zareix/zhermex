@@ -4,7 +4,6 @@ import {
   CaretRightIcon,
   PaperPlaneRightIcon,
   StopIcon,
-  TerminalIcon,
   TrashIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
@@ -185,7 +184,7 @@ export function NewChatView() {
     <div className="mx-auto flex h-full max-w-3xl flex-col justify-between">
       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
         <div className="flex size-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
-          <TerminalIcon className="size-6" weight="bold" />
+          <BrainIcon className="size-6" weight="duotone" />
         </div>
         <h1 className="text-xl font-semibold tracking-tight">Zhermex</h1>
         <p className="max-w-md text-sm text-muted-foreground">

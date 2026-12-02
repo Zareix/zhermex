@@ -1,4 +1,4 @@
-import { TerminalIcon } from "@phosphor-icons/react";
+import { BrainIcon } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -54,7 +54,7 @@ export function AuthGate({ needsSetup }: AuthGateProps) {
         <CardHeader className="space-y-2">
           <div className="flex items-center gap-2 text-foreground">
             <div className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
-              <TerminalIcon className="size-4" weight="bold" />
+              <BrainIcon className="size-4.5" weight="duotone" />
             </div>
             <span className="text-lg font-semibold tracking-tight">Zhermex</span>
           </div>

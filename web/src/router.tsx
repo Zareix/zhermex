@@ -10,7 +10,6 @@ import {
   PlusIcon,
   SignOutIcon,
   SunIcon,
-  TerminalIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -140,7 +139,7 @@ function AppShell() {
           className="flex items-center gap-2 font-semibold tracking-tight"
         >
           <div className="flex size-7 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-            <TerminalIcon className="size-4" weight="bold" />
+            <BrainIcon className="size-4.5" weight="duotone" />
           </div>
           <span>Zhermex</span>
         </Link>
@@ -287,7 +286,7 @@ function AppShell() {
           </Button>
           <Link to="/" className="flex items-center gap-2 text-sm font-semibold tracking-tight">
             <div className="flex size-6 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-              <TerminalIcon className="size-3.5" weight="bold" />
+              <BrainIcon className="size-4" weight="duotone" />
             </div>
             <span>Zhermex</span>
           </Link>
