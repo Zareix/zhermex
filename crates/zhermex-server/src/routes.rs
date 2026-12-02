@@ -179,7 +179,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/memory/{target}", get(get_memory).put(put_memory))
         .route("/skills", get(list_skills))
         .route(
-            "/skills/{name}",
+            "/skills/{*name}",
             get(get_skill).put(put_skill).delete(delete_skill),
         )
         .route("/config", get(get_config).put(put_config))

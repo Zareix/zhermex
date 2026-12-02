@@ -74,7 +74,7 @@ export const zhermex = createClient<paths>({
 | | `GET /sessions/{id}/stream?after_seq=0` | Flux SSE temps réel avec replay garanti depuis SQLite + live broadcast + heartbeat 15s. |
 | | `POST /runs/{id}/cancel` | Annule coopérativement le run en cours (`CancellationToken`). |
 | **Mémoire & Skills** | `GET /memory/{target}` · `PUT /memory/{target}` | Lecture/écriture de `memory`, `user` ou `soul`. |
-| | `GET /skills` · `GET/PUT/DELETE /skills/{name}` | CRUD complet des skills `agentskills.io`. |
+| | `GET /skills` · `GET/PUT/DELETE /skills/{name}` | CRUD complet des skills `agentskills.io`. `{name}` accepte un chemin de catégorie (`devops/dockstack-api`, encodé `%2F` si besoin) ou un nom court unique. |
 | **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto et préservation des secrets masqués. |
 | | `GET /providers/{name}/models` | Découverte dynamique des modèles via `{base_url}/models`. |
 | | `POST /notify/test` | Envoie une notification de test via un notifier configuré (ex: Bark). |

@@ -133,12 +133,14 @@ export interface SkillInfo {
   slug: string
   name: string
   description: string
+  category: string | null
 }
 
 export interface SkillDetail {
   slug: string
   name: string
   description: string
+  category: string | null
   content: string
   files: string[]
 }

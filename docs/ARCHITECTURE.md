@@ -139,7 +139,7 @@ $ZHERMEX_HOME/
         ├── SOUL.md              # Personnalite & directives permanentes
         ├── MEMORY.md            # Memoire long terme curate par l'agent (injectee)
         ├── USER.md              # Preferences & contexte utilisateur (injectee)
-        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/)
+        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/, catégories en sous-dossiers)
         ├── workspace/           # CWD par defaut pour terminal et execute_code
         ├── state.db             # SQLite (WAL + FTS5): sessions, messages, runs, events, crons
         └── backups/             # Snapshots automatiques avant mutation config

@@ -12,6 +12,7 @@ pub struct SkillSummary {
     pub name: String,
     pub description: String,
     pub slug: String,
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -20,36 +21,52 @@ struct SkillFrontmatter {
     description: Option<String>,
 }
 
-/// Scans `skills/*/SKILL.md` for frontmatter metadata (progressive disclosure).
+/// Recursively scans `skills/**/SKILL.md` for frontmatter metadata (progressive disclosure).
+/// Nested folders are treated as categories (`devops/dockstack-api`); hidden folders and
+/// `__pycache__` are skipped, and a skill's own subfolders (`references/`, `scripts/`) are not
+/// descended into.
 pub fn discover_skills(skills_dir: &Path) -> Vec<SkillSummary> {
-    let Ok(entries) = std::fs::read_dir(skills_dir) else {
-        return Vec::new();
+    let mut skills = Vec::new();
+    collect_skills(skills_dir, skills_dir, &mut skills);
+    skills.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.slug.cmp(&b.slug)));
+    skills
+}
+
+fn collect_skills(root: &Path, dir: &Path, out: &mut Vec<SkillSummary>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
 
-    let mut skills = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
+        let dir_name = entry.file_name().to_string_lossy().to_string();
+        if dir_name.starts_with('.') || dir_name == "__pycache__" {
+            continue;
+        }
         let skill_file = path.join("SKILL.md");
         if !skill_file.is_file() {
+            collect_skills(root, &path, out);
             continue;
         }
         let Ok(raw) = std::fs::read_to_string(&skill_file) else {
             continue;
         };
-        let slug = entry.file_name().to_string_lossy().to_string();
-        let (name, description) = parse_skill_frontmatter(&raw, &slug);
-        skills.push(SkillSummary {
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let slug = rel.to_string_lossy().replace('\\', "/");
+        let category = slug.rsplit_once('/').map(|(cat, _)| cat.to_string());
+        let (name, description) = parse_skill_frontmatter(&raw, &dir_name);
+        out.push(SkillSummary {
             name,
             description,
             slug,
+            category,
         });
     }
-
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
-    skills
 }
 
 fn parse_skill_frontmatter(raw: &str, fallback_slug: &str) -> (String, String) {
@@ -119,9 +136,9 @@ impl<'a> ContextBuilder<'a> {
             let mut list = String::from("<available_skills>\n");
             for skill in skills {
                 if skill.description.is_empty() {
-                    list.push_str(&format!("- `{}`\n", skill.name));
+                    list.push_str(&format!("- `{}`\n", skill.slug));
                 } else {
-                    list.push_str(&format!("- `{}`: {}\n", skill.name, skill.description));
+                    list.push_str(&format!("- `{}`: {}\n", skill.slug, skill.description));
                 }
             }
             list.push_str("</available_skills>");
@@ -195,5 +212,47 @@ mod tests {
         assert!(prompt.contains("<user_context>"));
         assert!(prompt.contains("`nixos-ops`: Manage NixOS flakes safely"));
         assert!(prompt.contains("Profile: default"));
+    }
+
+    #[test]
+    fn discovers_nested_skills_and_reports_category() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        home.ensure_initialized().unwrap();
+        let profile = home.profile("default").unwrap();
+
+        let write = |rel: &str, body: &str| {
+            let path = profile.skills_dir().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        write(
+            "devops/homelab-docker-stacks/SKILL.md",
+            "---\ndescription: Docker stacks\n---\n# Steps",
+        );
+        write(
+            "productivity/our-home/SKILL.md",
+            "---\nname: Our Home\ndescription: Household ops\n---\n# Steps",
+        );
+        // A skill's own annex folders must not be scanned as skills.
+        write(
+            "devops/homelab-docker-stacks/references/nested/SKILL.md",
+            "---\ndescription: Not a skill\n---\n",
+        );
+        write(".hidden/secret/SKILL.md", "---\ndescription: Hidden\n---\n");
+
+        let skills = discover_skills(&profile.skills_dir());
+        let slugs: Vec<_> = skills.iter().map(|s| s.slug.as_str()).collect();
+        assert_eq!(
+            slugs,
+            vec!["productivity/our-home", "devops/homelab-docker-stacks"]
+        );
+        assert_eq!(
+            skills[1].category.as_deref(),
+            Some("devops"),
+            "nested skill keeps its category"
+        );
+        assert_eq!(skills[1].name, "homelab-docker-stacks");
+        assert_eq!(skills[0].name, "Our Home");
     }
 }

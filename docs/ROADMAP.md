@@ -41,7 +41,7 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] Exécution : `terminal` (env profil, sortie streamée) et `execute_code` (Python forcé via `uv run python`).
 - [x] Auto-gestion :
   - `memory_read` / `memory_write` (`MEMORY.md`, `USER.md`, `SOUL.md` + barre/alerte de taille recommandée non bloquante)
-  - `skill_view` / `skill_manage` (format `SKILL.md` compatible `agentskills.io`)
+  - `skill_view` / `skill_manage` (format `SKILL.md` compatible `agentskills.io`, catégories en sous-dossiers : `skills/<catégorie>/<slug>/SKILL.md`, résolution par slug complet ou nom court unique)
   - `session_search` (FTS5) + `session_read`
   - `config_read` / `config_patch` (validation schéma + backup `backups/` + hot-reload)
 - [x] Multimodal, Web & Notifications :

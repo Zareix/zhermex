@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/responsive-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
-import { ApiClientError, api } from "@/lib/api"
+import { ApiClientError, api, type SkillInfo } from "@/lib/api"
 
 export function SkillsPage() {
   const queryClient = useQueryClient()
@@ -49,6 +49,15 @@ export function SkillsPage() {
   })
 
   const skills = listQuery.data ?? []
+
+  // Top-level skills first, then one group per category folder.
+  const groupedSkills = Object.entries(
+    skills.reduce<Record<string, SkillInfo[]>>((groups, skill) => {
+      const key = skill.category ?? ""
+      ;(groups[key] ??= []).push(skill)
+      return groups
+    }, {}),
+  ).sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))
 
   useEffect(() => {
     if (!selectedSlug && skills.length > 0) {
@@ -86,8 +95,9 @@ export function SkillsPage() {
   const createMutation = useMutation({
     mutationFn: () => {
       const slug = newSlug.trim().toLowerCase()
+      const name = slug.split("/").pop() || slug
       const desc = newDesc.trim() || "Custom Zhermex skill"
-      const starter = `---\nname: ${slug}\ndescription: ${desc}\n---\n\n# ${slug}\n\n## Instructions\n\nDescribe the steps here.\n`
+      const starter = `---\nname: ${name}\ndescription: ${desc}\n---\n\n# ${name}\n\n## Instructions\n\nDescribe the steps here.\n`
       return api.putSkill(slug, starter)
     },
     onSuccess: (created) => {
@@ -135,7 +145,8 @@ export function SkillsPage() {
               <ResponsiveDialogHeader>
                 <ResponsiveDialogTitle>Create skill</ResponsiveDialogTitle>
                 <ResponsiveDialogDescription>
-                  Create a new <code>skills/&lt;slug&gt;/SKILL.md</code> in the active profile.
+                  Create a new <code>skills/&lt;category/&gt;&lt;slug&gt;/SKILL.md</code> in the
+                  active profile. The category prefix is optional.
                 </ResponsiveDialogDescription>
               </ResponsiveDialogHeader>
               <form
@@ -153,7 +164,7 @@ export function SkillsPage() {
                       required
                       value={newSlug}
                       onChange={(e) => setNewSlug(e.target.value)}
-                      placeholder="nixos-rebuild"
+                      placeholder="devops/nixos-rebuild"
                     />
                   </div>
                   <div className="space-y-1.5">
@@ -204,33 +215,44 @@ export function SkillsPage() {
           </Card>
         ) : (
           <div className="grid gap-4 md:grid-cols-[240px_1fr]">
-            <div className="space-y-1.5">
-              {skills.map((skill) => {
-                const active = skill.slug === selectedSlug
-                return (
-                  <button
-                    key={skill.slug}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSlug(skill.slug)
-                      setDirty(false)
-                      setSaved(false)
-                    }}
-                    className={`w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                      active
-                        ? "border-primary/50 bg-accent text-accent-foreground"
-                        : "border-border bg-card hover:bg-muted/50"
-                    }`}
-                  >
-                    <div className="truncate font-mono text-xs font-medium">{skill.slug}</div>
-                    {skill.description && (
-                      <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
-                        {skill.description}
-                      </div>
-                    )}
-                  </button>
-                )
-              })}
+            <div className="space-y-3">
+              {groupedSkills.map(([category, items]) => (
+                <div key={category || "_root"} className="space-y-1.5">
+                  {category && (
+                    <div className="px-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                      {category}
+                    </div>
+                  )}
+                  {items.map((skill) => {
+                    const active = skill.slug === selectedSlug
+                    return (
+                      <button
+                        key={skill.slug}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSlug(skill.slug)
+                          setDirty(false)
+                          setSaved(false)
+                        }}
+                        className={`w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                          active
+                            ? "border-primary/50 bg-accent text-accent-foreground"
+                            : "border-border bg-card hover:bg-muted/50"
+                        }`}
+                      >
+                        <div className="truncate font-mono text-xs font-medium">
+                          {skill.slug.split("/").pop()}
+                        </div>
+                        {skill.description && (
+                          <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                            {skill.description}
+                          </div>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
             </div>
 
             {selectedSlug && (

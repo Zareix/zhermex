@@ -14,8 +14,8 @@ Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs 
 | `execute_code` | `code`, `timeout_secs?` | Exécute un script Python via `uv run python` dans `workspace/` avec env profil. |
 | `memory_read` | `target` (`memory` \| `user` \| `soul`) | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec indicateur de taille conseillée (non bloquant). |
 | `memory_write` | `target`, `mode` (`replace` \| `append` \| `patch`), `content`, `old_text?` | Met à jour la mémoire / le soul sans limite bloquante (alerte informative si volume élevé). |
-| `skill_view` | `name?`, `file?` | Liste les skills ou charge le `SKILL.md` complet / un fichier annexe à la demande. |
-| `skill_manage` | `action` (`create` \| `update` \| `patch` \| `delete`), `name`, `description?`, `content?`, `old_text?` | Crée ou maintient les skills (`agentskills.io`). |
+| `skill_view` | `name?`, `file?` | Liste les skills ou charge le `SKILL.md` complet / un fichier annexe à la demande. `name` accepte un slug catégorisé (`devops/dockstack-api`) ou un nom court unique. |
+| `skill_manage` | `action` (`create` \| `update` \| `patch` \| `delete`), `name`, `description?`, `content?`, `old_text?` | Crée ou maintient les skills (`agentskills.io`), y compris dans des sous-dossiers de catégorie (`skills/<catégorie>/<slug>/SKILL.md`). |
 | `session_search` | `query`, `limit?` | Recherche full-text SQLite FTS5 dans les anciennes sessions du profil. |
 | `session_read` | `session_id`, `limit?` | Lit les messages d'une session passée. |
 | `config_read` | `scope?` (`profile` \| `global`) | Lit `profile.yaml` ou `config.yaml` (secrets littéraux masqués). |

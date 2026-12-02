@@ -14,6 +14,7 @@ pub struct SkillInfo {
     pub slug: String,
     pub name: String,
     pub description: String,
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -21,6 +22,7 @@ pub struct SkillDetail {
     pub slug: String,
     pub name: String,
     pub description: String,
+    pub category: Option<String>,
     pub content: String,
     pub files: Vec<String>,
 }
@@ -32,13 +34,54 @@ pub fn list_skills(layout: &ProfileLayout) -> Vec<SkillInfo> {
             slug: s.slug,
             name: s.name,
             description: s.description,
+            category: s.category,
         })
         .collect()
 }
 
+/// Allows either a flat slug (`nixos-ops`) or a category path (`devops/dockstack-api`).
+/// Each segment must satisfy [`validate_slug`], which also rejects `.` / `..` traversal.
+fn validate_skill_slug(slug: &str) -> Result<()> {
+    if slug.is_empty() || slug.len() > 256 {
+        return Err(ZhermexError::Validation(
+            "skill slug must be between 1 and 256 characters".to_string(),
+        ));
+    }
+    for segment in slug.split('/') {
+        validate_slug(segment)?;
+    }
+    Ok(())
+}
+
+/// Resolves a short skill name to its full slug when unambiguous (`our-home` ->
+/// `productivity/our-home`). An exact slug always wins over a nested match.
+fn resolve_skill_slug(layout: &ProfileLayout, slug: &str) -> Result<Option<String>> {
+    validate_skill_slug(slug)?;
+    let skills = discover_skills(&layout.skills_dir());
+    if skills.iter().any(|s| s.slug == slug) {
+        return Ok(Some(slug.to_string()));
+    }
+    if slug.contains('/') {
+        return Ok(None);
+    }
+
+    let mut matches = skills
+        .iter()
+        .filter(|s| s.slug.rsplit('/').next() == Some(slug));
+    match (matches.next(), matches.next()) {
+        (Some(first), None) => Ok(Some(first.slug.clone())),
+        (Some(first), Some(second)) => Err(ZhermexError::Validation(format!(
+            "skill '{slug}' is ambiguous: use '{}' or '{}'",
+            first.slug, second.slug
+        ))),
+        _ => Ok(None),
+    }
+}
+
 pub fn read_skill_detail(layout: &ProfileLayout, slug: &str) -> Result<SkillDetail> {
-    validate_slug(slug)?;
-    let dir = layout.skills_dir().join(slug);
+    let slug = resolve_skill_slug(layout, slug)?
+        .ok_or_else(|| ZhermexError::NotFound(format!("skill '{slug}' not found")))?;
+    let dir = layout.skills_dir().join(&slug);
     let skill_md = dir.join("SKILL.md");
     if !skill_md.is_file() {
         return Err(ZhermexError::NotFound(format!("skill '{slug}' not found")));
@@ -48,9 +91,9 @@ pub fn read_skill_detail(layout: &ProfileLayout, slug: &str) -> Result<SkillDeta
     let summary = discover_skills(&layout.skills_dir())
         .into_iter()
         .find(|s| s.slug == slug);
-    let (name, description) = match summary {
-        Some(s) => (s.name, s.description),
-        None => (slug.to_string(), String::new()),
+    let (name, description, category) = match summary {
+        Some(s) => (s.name, s.description, s.category),
+        None => (slug.clone(), String::new(), None),
     };
 
     let mut files = Vec::new();
@@ -58,9 +101,10 @@ pub fn read_skill_detail(layout: &ProfileLayout, slug: &str) -> Result<SkillDeta
     files.sort();
 
     Ok(SkillDetail {
-        slug: slug.to_string(),
+        slug,
         name,
         description,
+        category,
         content,
         files,
     })
@@ -71,19 +115,22 @@ pub fn write_skill_content(
     slug: &str,
     content: &str,
 ) -> Result<SkillDetail> {
-    validate_slug(slug)?;
-    let dir = layout.skills_dir().join(slug);
+    // Update an existing nested skill addressed by its short name; otherwise create as given.
+    let slug = resolve_skill_slug(layout, slug)?.unwrap_or_else(|| slug.to_string());
+    let dir = layout.skills_dir().join(&slug);
     std::fs::create_dir_all(&dir)?;
     let skill_md = dir.join("SKILL.md");
     let tmp = dir.join("SKILL.md.tmp");
     std::fs::write(&tmp, content)?;
     std::fs::rename(&tmp, &skill_md)?;
-    read_skill_detail(layout, slug)
+    read_skill_detail(layout, &slug)
 }
 
 pub fn delete_skill(layout: &ProfileLayout, slug: &str) -> Result<bool> {
-    validate_slug(slug)?;
-    let dir = layout.skills_dir().join(slug);
+    let Some(slug) = resolve_skill_slug(layout, slug)? else {
+        return Ok(false);
+    };
+    let dir = layout.skills_dir().join(&slug);
     if !dir.exists() {
         return Ok(false);
     }
@@ -130,7 +177,7 @@ impl Tool for SkillViewTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "Skill slug to view; omit to list all skills" },
+                    "name": { "type": "string", "description": "Skill slug to view, optionally category-prefixed (e.g. 'devops/dockstack-api') or a unique short name; omit to list all skills" },
                     "file": { "type": "string", "description": "Optional relative file inside the skill directory (default SKILL.md)" }
                 }
             }),
@@ -177,8 +224,9 @@ impl Tool for SkillViewTool {
                     is_error: true,
                 });
             }
-            validate_slug(slug)?;
-            let full = self.layout.skills_dir().join(slug).join(rel);
+            let resolved = resolve_skill_slug(&self.layout, slug)?
+                .ok_or_else(|| ZhermexError::NotFound(format!("skill '{slug}' not found")))?;
+            let full = self.layout.skills_dir().join(resolved).join(rel);
             return match std::fs::read_to_string(&full) {
                 Ok(c) => Ok(ToolOutput {
                     content: c,
@@ -249,7 +297,7 @@ impl Tool for SkillManageTool {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "update", "patch", "delete"] },
-                    "name": { "type": "string", "description": "Skill slug (lowercase letters, digits, '-' and '_')" },
+                    "name": { "type": "string", "description": "Skill slug (lowercase letters, digits, '-' and '_'), optionally category-prefixed with '/' (e.g. 'devops/dockstack-api')" },
                     "description": { "type": "string", "description": "Short description for YAML frontmatter (used on create if content lacks frontmatter)" },
                     "content": { "type": "string", "description": "Full SKILL.md content (or replacement text for patch)" },
                     "old_text": { "type": "string", "description": "Exact existing text when action='patch'" }
@@ -277,7 +325,8 @@ impl Tool for SkillManageTool {
                     body
                 } else {
                     let desc = parsed.description.unwrap_or_default();
-                    format!("---\nname: {slug}\ndescription: {desc}\n---\n\n{body}")
+                    let name = slug.rsplit('/').next().unwrap_or(slug);
+                    format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}")
                 };
                 write_skill_content(&self.layout, slug, &final_md)
                     .map(|d| format!("Saved skill '{}' ({} bytes).", d.slug, d.content.len()))
@@ -325,5 +374,68 @@ impl Tool for SkillManageTool {
                 is_error: true,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zhermex_core::profile::HomeLayout;
+
+    fn setup() -> (tempfile::TempDir, ProfileLayout) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        home.ensure_initialized().unwrap();
+        let profile = home.profile("default").unwrap();
+        (dir, profile)
+    }
+
+    #[test]
+    fn writes_reads_and_deletes_nested_skills() {
+        let (_dir, layout) = setup();
+
+        let created = write_skill_content(
+            &layout,
+            "devops/dockstack-api",
+            "---\nname: Dockstack API\ndescription: Docks\n---\n# Steps\n",
+        )
+        .unwrap();
+        assert_eq!(created.slug, "devops/dockstack-api");
+        assert_eq!(created.category.as_deref(), Some("devops"));
+
+        // Short name resolves to the nested skill.
+        let by_short_name = read_skill_detail(&layout, "dockstack-api").unwrap();
+        assert_eq!(by_short_name.slug, "devops/dockstack-api");
+        // And short-name updates hit the same directory.
+        write_skill_content(&layout, "dockstack-api", "# Updated\n").unwrap();
+        assert_eq!(
+            read_skill_detail(&layout, "devops/dockstack-api")
+                .unwrap()
+                .content,
+            "# Updated\n"
+        );
+
+        assert!(delete_skill(&layout, "dockstack-api").unwrap());
+        assert!(!layout.skills_dir().join("devops/dockstack-api").exists());
+    }
+
+    #[test]
+    fn rejects_traversal_and_ambiguous_short_names() {
+        let (_dir, layout) = setup();
+        write_skill_content(&layout, "a/dup", "---\n---\n# A\n").unwrap();
+        write_skill_content(&layout, "b/dup", "---\n---\n# B\n").unwrap();
+
+        assert!(matches!(
+            read_skill_detail(&layout, "../escape"),
+            Err(ZhermexError::Validation(_))
+        ));
+        assert!(matches!(
+            read_skill_detail(&layout, "dup"),
+            Err(ZhermexError::Validation(_))
+        ));
+        assert!(matches!(
+            read_skill_detail(&layout, "missing"),
+            Err(ZhermexError::NotFound(_))
+        ));
     }
 }
