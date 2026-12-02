@@ -1,23 +1,28 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
-    ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, TokenUsage,
+    ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification, TokenUsage,
+    ToolContext, ToolOutput,
 };
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{MessageRecord, ProfileStore, RunRecord};
+use zhermex_tools::build_builtin_registry;
+use zhermex_tools::notify::build_notifier;
 
 use crate::state::AppState;
 
 const BROADCAST_CAPACITY: usize = 512;
 const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
+const TOOL_OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(80);
+const MAX_TOOL_ITERATIONS: usize = 25;
 
 type SessionKey = (String, String); // (profile_slug, session_id)
 
@@ -129,7 +134,7 @@ impl RunManager {
 
         let user_msg = store.insert_message(&session_id, None, MessageRole::User, &parts, None)?;
 
-        // Auto-title brand new sessions from the first user prompt
+        let mut session_title = session.title.clone();
         if session.title == "New chat"
             && let Some(first_text) = parts.iter().find_map(|p| match p {
                 ContentPart::Text { text } => Some(text.as_str()),
@@ -139,6 +144,7 @@ impl RunManager {
             let generated = derive_session_title(first_text);
             if !generated.is_empty() {
                 let _ = store.update_session(&session_id, Some(&generated), None, None);
+                session_title = generated;
             }
         }
 
@@ -171,6 +177,7 @@ impl RunManager {
         let run_id = run.id.clone();
         let run_model = model_name.clone();
         tokio::spawn(async move {
+            let started_at = Instant::now();
             let outcome = execute_run(
                 &manager,
                 &state,
@@ -184,6 +191,7 @@ impl RunManager {
             )
             .await;
 
+            let failed_err = outcome.as_ref().err().map(ToString::to_string);
             if let Err(err) = outcome {
                 tracing::error!(run_id = %run_id, error = %err, "agent run failed unexpectedly");
                 let _ = store.finish_run(&run_id, "failed", Some(&err.to_string()), None);
@@ -200,6 +208,15 @@ impl RunManager {
                 .await;
             }
 
+            maybe_notify_long_run(
+                &state,
+                &profile_cfg,
+                &session_title,
+                started_at.elapsed(),
+                failed_err.as_deref(),
+            )
+            .await;
+
             manager.active_runs.write().await.remove(&run_id);
             let mut sessions_map = manager.active_sessions.write().await;
             if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
@@ -211,6 +228,13 @@ impl RunManager {
     }
 }
 
+#[derive(Default)]
+struct PendingToolCall {
+    id: String,
+    name: String,
+    arguments_raw: String,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_run(
     manager: &RunManager,
@@ -220,7 +244,7 @@ async fn execute_run(
     session_id: &str,
     run_id: &str,
     model_name: &str,
-    profile_cfg: &ProfileConfig,
+    initial_profile_cfg: &ProfileConfig,
     cancel: CancellationToken,
 ) -> Result<()> {
     emit_event(
@@ -235,144 +259,299 @@ async fn execute_run(
     )
     .await?;
 
-    let provider = resolve_provider(state, profile_cfg).await?;
     let layout = state.home.profile(profile_slug)?;
-    let history_records = store.list_messages(session_id)?;
-    let history = history_records
-        .iter()
-        .map(MessageRecord::to_chat_message)
-        .collect();
-    let messages = ContextBuilder::new(&layout, profile_cfg).build_messages(history)?;
-
-    let request = ChatRequest {
-        model: model_name.to_string(),
-        messages,
-        tools: Vec::new(), // Tool execution loop wires in Phase 2
-        temperature: profile_cfg.model.temperature,
-        max_tokens: profile_cfg.model.max_tokens,
-        session_id: Some(session_id.to_string()),
-    };
-
-    let mut stream = tokio::select! {
-        _ = cancel.cancelled() => {
-            store.finish_run(run_id, "cancelled", None, None)?;
-            emit_event(manager, store, profile_slug, session_id, run_id, RunEventKind::RunCancelled).await?;
-            return Ok(());
-        }
-        res = provider.stream_chat(request) => res?,
-    };
-
-    let mut full_thinking = String::new();
-    let mut full_text = String::new();
-    let mut pending_thinking = String::new();
-    let mut pending_text = String::new();
-    let mut usage: Option<TokenUsage> = None;
-    let mut flush_tick = tokio::time::interval(DELTA_FLUSH_INTERVAL);
-    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
+    let mut total_usage = TokenUsage::default();
+    let mut has_usage = false;
     let mut cancelled = false;
 
-    loop {
-        tokio::select! {
+    for iteration in 0..MAX_TOOL_ITERATIONS {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+
+        // Reload profile config each turn so agent config_patch / memory / skill changes take effect immediately
+        let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())
+            .unwrap_or_else(|_| initial_profile_cfg.clone());
+        let provider = resolve_provider(state, &profile_cfg).await?;
+        let registry = build_builtin_registry(
+            state.home.clone(),
+            layout.clone(),
+            state.config.clone(),
+            profile_cfg.clone(),
+            store.clone(),
+        );
+
+        let history_records = store.list_messages(session_id)?;
+        let history = history_records
+            .iter()
+            .map(MessageRecord::to_chat_message)
+            .collect();
+        let messages = ContextBuilder::new(&layout, &profile_cfg).build_messages(history)?;
+
+        let request = ChatRequest {
+            model: model_name.to_string(),
+            messages,
+            tools: registry.definitions(),
+            temperature: profile_cfg.model.temperature,
+            max_tokens: profile_cfg.model.max_tokens,
+            session_id: Some(session_id.to_string()),
+        };
+
+        let mut stream = tokio::select! {
             _ = cancel.cancelled() => {
                 cancelled = true;
                 break;
             }
-            _ = flush_tick.tick() => {
-                flush_deltas(
-                    manager, store, profile_slug, session_id, run_id,
-                    &mut pending_thinking, &mut pending_text,
-                ).await?;
-            }
-            maybe_item = stream.next() => {
-                match maybe_item {
-                    None => break,
-                    Some(Err(err)) => {
-                        flush_deltas(
-                            manager, store, profile_slug, session_id, run_id,
-                            &mut pending_thinking, &mut pending_text,
-                        ).await?;
-                        return Err(err);
+            res = provider.stream_chat(request) => res?,
+        };
+
+        let mut turn_thinking = String::new();
+        let mut turn_text = String::new();
+        let mut pending_thinking = String::new();
+        let mut pending_text = String::new();
+        let mut pending_tool_calls: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
+        let mut turn_usage: Option<TokenUsage> = None;
+        let mut flush_tick = tokio::time::interval(DELTA_FLUSH_INTERVAL);
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                _ = flush_tick.tick() => {
+                    flush_deltas(
+                        manager, store, profile_slug, session_id, run_id,
+                        &mut pending_thinking, &mut pending_text,
+                    ).await?;
+                }
+                maybe_item = stream.next() => {
+                    match maybe_item {
+                        None => break,
+                        Some(Err(err)) => {
+                            flush_deltas(
+                                manager, store, profile_slug, session_id, run_id,
+                                &mut pending_thinking, &mut pending_text,
+                            ).await?;
+                            return Err(err);
+                        }
+                        Some(Ok(event)) => match event {
+                            LlmEvent::ThinkingDelta { delta } => {
+                                if !pending_text.is_empty() {
+                                    flush_deltas(
+                                        manager, store, profile_slug, session_id, run_id,
+                                        &mut pending_thinking, &mut pending_text,
+                                    ).await?;
+                                }
+                                turn_thinking.push_str(&delta);
+                                pending_thinking.push_str(&delta);
+                            }
+                            LlmEvent::TextDelta { delta } => {
+                                if !pending_thinking.is_empty() {
+                                    flush_deltas(
+                                        manager, store, profile_slug, session_id, run_id,
+                                        &mut pending_thinking, &mut pending_text,
+                                    ).await?;
+                                }
+                                turn_text.push_str(&delta);
+                                pending_text.push_str(&delta);
+                            }
+                            LlmEvent::ToolCallDelta {
+                                index,
+                                id,
+                                name,
+                                arguments_delta,
+                            } => {
+                                let entry = pending_tool_calls.entry(index).or_default();
+                                if let Some(id_str) = id
+                                    && !id_str.is_empty()
+                                {
+                                    entry.id = id_str;
+                                }
+                                if let Some(name_str) = name
+                                    && !name_str.is_empty()
+                                {
+                                    entry.name.push_str(&name_str);
+                                }
+                                entry.arguments_raw.push_str(&arguments_delta);
+                            }
+                            LlmEvent::Usage(u) => {
+                                turn_usage = Some(u);
+                            }
+                            LlmEvent::Done { .. } => {}
+                        },
                     }
-                    Some(Ok(event)) => match event {
-                        LlmEvent::ThinkingDelta { delta } => {
-                            if !pending_text.is_empty() {
-                                flush_deltas(
-                                    manager, store, profile_slug, session_id, run_id,
-                                    &mut pending_thinking, &mut pending_text,
-                                ).await?;
-                            }
-                            full_thinking.push_str(&delta);
-                            pending_thinking.push_str(&delta);
-                        }
-                        LlmEvent::TextDelta { delta } => {
-                            if !pending_thinking.is_empty() {
-                                flush_deltas(
-                                    manager, store, profile_slug, session_id, run_id,
-                                    &mut pending_thinking, &mut pending_text,
-                                ).await?;
-                            }
-                            full_text.push_str(&delta);
-                            pending_text.push_str(&delta);
-                        }
-                        LlmEvent::ToolCallDelta { .. } => {
-                            // Handled in Phase 2 tool-calling loop
-                        }
-                        LlmEvent::Usage(u) => {
-                            usage = Some(u);
-                        }
-                        LlmEvent::Done { .. } => {}
-                    },
                 }
             }
         }
-    }
 
-    flush_deltas(
-        manager,
-        store,
-        profile_slug,
-        session_id,
-        run_id,
-        &mut pending_thinking,
-        &mut pending_text,
-    )
-    .await?;
-
-    let mut parts = Vec::new();
-    if !full_thinking.is_empty() {
-        parts.push(ContentPart::Thinking {
-            text: full_thinking,
-        });
-    }
-    if !full_text.is_empty() {
-        parts.push(ContentPart::Text { text: full_text });
-    }
-
-    if !parts.is_empty() {
-        let committed = store.insert_message(
-            session_id,
-            Some(run_id),
-            MessageRole::Assistant,
-            &parts,
-            usage.as_ref(),
-        )?;
-        emit_event(
+        flush_deltas(
             manager,
             store,
             profile_slug,
             session_id,
             run_id,
-            RunEventKind::MessageCommitted {
-                message_id: committed.id,
-                role: MessageRole::Assistant,
-            },
+            &mut pending_thinking,
+            &mut pending_text,
         )
         .await?;
+
+        if let Some(ref u) = turn_usage {
+            has_usage = true;
+            total_usage.prompt_tokens += u.prompt_tokens;
+            total_usage.completion_tokens += u.completion_tokens;
+            total_usage.total_tokens += u.total_tokens;
+        }
+
+        let mut assistant_parts = Vec::new();
+        if !turn_thinking.is_empty() {
+            assistant_parts.push(ContentPart::Thinking {
+                text: turn_thinking,
+            });
+        }
+        if !turn_text.is_empty() {
+            assistant_parts.push(ContentPart::Text { text: turn_text });
+        }
+
+        let mut resolved_tool_calls = Vec::new();
+        if !cancelled {
+            for (idx, tc) in pending_tool_calls {
+                let call_id = if tc.id.is_empty() {
+                    format!("call_{iteration}_{idx}")
+                } else {
+                    tc.id
+                };
+                let args_val: serde_json::Value = if tc.arguments_raw.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str(&tc.arguments_raw)
+                        .unwrap_or_else(|_| serde_json::json!({ "_raw": tc.arguments_raw }))
+                };
+                assistant_parts.push(ContentPart::ToolCall {
+                    id: call_id.clone(),
+                    name: tc.name.clone(),
+                    arguments: args_val.clone(),
+                });
+                resolved_tool_calls.push((call_id, tc.name, args_val));
+            }
+        }
+
+        if !assistant_parts.is_empty() {
+            let committed = store.insert_message(
+                session_id,
+                Some(run_id),
+                MessageRole::Assistant,
+                &assistant_parts,
+                turn_usage.as_ref(),
+            )?;
+            emit_event(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                run_id,
+                RunEventKind::MessageCommitted {
+                    message_id: committed.id,
+                    role: MessageRole::Assistant,
+                },
+            )
+            .await?;
+        }
+
+        if cancelled || resolved_tool_calls.is_empty() {
+            break;
+        }
+
+        // Execute requested tool calls and persist MessageRole::Tool results
+        let mut tool_result_parts = Vec::new();
+        for (call_id, name, args_val) in resolved_tool_calls {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+
+            emit_event(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                run_id,
+                RunEventKind::ToolStarted {
+                    tool_call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: args_val.clone(),
+                },
+            )
+            .await?;
+
+            let output = execute_single_tool(
+                manager,
+                store,
+                &registry,
+                profile_slug,
+                &layout.workspace_dir(),
+                session_id,
+                run_id,
+                &call_id,
+                &name,
+                args_val,
+                cancel.clone(),
+            )
+            .await;
+
+            emit_event(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                run_id,
+                RunEventKind::ToolFinished {
+                    tool_call_id: call_id.clone(),
+                    content: output.content.clone(),
+                    is_error: output.is_error,
+                },
+            )
+            .await?;
+
+            tool_result_parts.push(ContentPart::ToolResult {
+                tool_call_id: call_id,
+                content: output.content,
+                is_error: output.is_error,
+            });
+        }
+
+        if !tool_result_parts.is_empty() {
+            let tool_msg = store.insert_message(
+                session_id,
+                Some(run_id),
+                MessageRole::Tool,
+                &tool_result_parts,
+                None,
+            )?;
+            emit_event(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                run_id,
+                RunEventKind::MessageCommitted {
+                    message_id: tool_msg.id,
+                    role: MessageRole::Tool,
+                },
+            )
+            .await?;
+        }
+
+        if cancelled {
+            break;
+        }
     }
 
+    let final_usage = has_usage.then_some(total_usage);
     if cancelled {
-        store.finish_run(run_id, "cancelled", None, usage.as_ref())?;
+        store.finish_run(run_id, "cancelled", None, final_usage.as_ref())?;
         emit_event(
             manager,
             store,
@@ -383,19 +562,170 @@ async fn execute_run(
         )
         .await?;
     } else {
-        store.finish_run(run_id, "completed", None, usage.as_ref())?;
+        store.finish_run(run_id, "completed", None, final_usage.as_ref())?;
         emit_event(
             manager,
             store,
             profile_slug,
             session_id,
             run_id,
-            RunEventKind::RunCompleted { usage },
+            RunEventKind::RunCompleted { usage: final_usage },
         )
         .await?;
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_single_tool(
+    manager: &RunManager,
+    store: &ProfileStore,
+    registry: &zhermex_tools::ToolRegistry,
+    profile_slug: &str,
+    workspace_dir: &std::path::Path,
+    session_id: &str,
+    run_id: &str,
+    call_id: &str,
+    name: &str,
+    args: serde_json::Value,
+    cancel: CancellationToken,
+) -> ToolOutput {
+    let Some(tool) = registry.get(name) else {
+        return ToolOutput {
+            content: format!("Unknown tool '{name}'."),
+            is_error: true,
+        };
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let mgr_clone = manager.clone();
+    let store_clone = store.clone();
+    let slug_owned = profile_slug.to_string();
+    let sid_owned = session_id.to_string();
+    let rid_owned = run_id.to_string();
+    let cid_owned = call_id.to_string();
+
+    let output_pump = tokio::spawn(async move {
+        let mut buf = String::new();
+        let mut tick = tokio::time::interval(TOOL_OUTPUT_FLUSH_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if !buf.is_empty() {
+                        let chunk = std::mem::take(&mut buf);
+                        let _ = emit_event(
+                            &mgr_clone,
+                            &store_clone,
+                            &slug_owned,
+                            &sid_owned,
+                            &rid_owned,
+                            RunEventKind::ToolOutput {
+                                tool_call_id: cid_owned.clone(),
+                                chunk,
+                            },
+                        ).await;
+                    }
+                }
+                maybe = rx.recv() => {
+                    match maybe {
+                        Some(chunk) => buf.push_str(&chunk),
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        if !buf.is_empty() {
+            let _ = emit_event(
+                &mgr_clone,
+                &store_clone,
+                &slug_owned,
+                &sid_owned,
+                &rid_owned,
+                RunEventKind::ToolOutput {
+                    tool_call_id: cid_owned,
+                    chunk: buf,
+                },
+            )
+            .await;
+        }
+    });
+
+    let ctx = ToolContext {
+        profile_slug: profile_slug.to_string(),
+        workspace_dir: workspace_dir.to_path_buf(),
+        session_id: Some(session_id.to_string()),
+        run_id: Some(run_id.to_string()),
+        cancel,
+        on_output: Some(Arc::new(move |chunk| {
+            let _ = tx.send(chunk);
+        })),
+    };
+
+    let result = match tool.execute(&ctx, args).await {
+        Ok(out) => out,
+        Err(err) => ToolOutput {
+            content: format!("Tool '{name}' error: {err}"),
+            is_error: true,
+        },
+    };
+
+    drop(ctx);
+    let _ = output_pump.await;
+    result
+}
+
+async fn maybe_notify_long_run(
+    state: &AppState,
+    profile_cfg: &ProfileConfig,
+    session_title: &str,
+    elapsed: Duration,
+    error: Option<&str>,
+) {
+    let Some(threshold_secs) = profile_cfg.notifications.on_long_run_secs else {
+        return;
+    };
+    if elapsed.as_secs() < threshold_secs {
+        return;
+    }
+
+    let Some(ref notifier_name) = profile_cfg.notifications.default_notifier else {
+        return;
+    };
+    let notifier_cfg = {
+        let global = state.config.read().await;
+        global.notifiers.get(notifier_name).cloned()
+    };
+    let Some(cfg) = notifier_cfg else {
+        return;
+    };
+
+    let Ok(notifier) = build_notifier(&cfg) else {
+        return;
+    };
+
+    let msg = if let Some(err) = error {
+        Notification {
+            title: format!("Zhermex failed: {session_title}"),
+            body: err.chars().take(240).collect(),
+            url: None,
+            group: Some("Zhermex".to_string()),
+        }
+    } else {
+        Notification {
+            title: format!("Zhermex finished: {session_title}"),
+            body: format!("Completed in {}s", elapsed.as_secs()),
+            url: None,
+            group: Some("Zhermex".to_string()),
+        }
+    };
+
+    if let Err(e) = notifier.send(msg).await {
+        tracing::warn!(error = %e, notifier = %notifier_name, "failed to send long-run notification");
+    }
 }
 
 async fn flush_deltas(

@@ -14,10 +14,20 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
+use zhermex_core::config::{GlobalConfig, ProfileConfig};
 use zhermex_core::events::{RunEventKind, SessionEvent};
-use zhermex_core::traits::{ContentPart, MessageRole, TokenUsage};
+use zhermex_core::traits::{
+    ContentPart, MemoryStore, MemoryTarget, MessageRole, Notification, TokenUsage,
+};
 use zhermex_storage::{
     AuthTokenRecord, MessageRecord, ProfileRecord, RunRecord, SessionRecord, UserRecord, UserRole,
+};
+use zhermex_tools::config::redact_global_config;
+use zhermex_tools::memory::MarkdownMemoryStore;
+use zhermex_tools::notify::build_notifier;
+use zhermex_tools::skills::{
+    SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
+    read_skill_detail, write_skill_content,
 };
 
 use crate::auth::{AuthContext, SESSION_COOKIE_NAME, build_session_cookie, clear_session_cookie};
@@ -51,6 +61,16 @@ use crate::state::AppState;
         send_message,
         stream_session,
         cancel_run,
+        search_sessions,
+        get_memory,
+        put_memory,
+        list_skills,
+        get_skill,
+        put_skill,
+        delete_skill,
+        get_config,
+        put_config,
+        test_notify,
     ),
     components(schemas(
         ErrorBody,
@@ -67,9 +87,17 @@ use crate::state::AppState;
         UpdateSessionRequest,
         SessionListItem,
         SessionDetailResponse,
+        SessionSearchResult,
         SendMessageRequest,
         SendMessageResponse,
         CancelRunResponse,
+        MemoryResponse,
+        PutMemoryRequest,
+        PutSkillRequest,
+        ConfigResponse,
+        PutConfigRequest,
+        TestNotifyRequest,
+        TestNotifyResponse,
         UserRecord,
         UserRole,
         ProfileRecord,
@@ -82,6 +110,9 @@ use crate::state::AppState;
         MessageRole,
         ContentPart,
         TokenUsage,
+        MemoryTarget,
+        SkillInfo,
+        SkillDetail,
     ))
 )]
 pub struct ApiDoc;
@@ -99,6 +130,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/profiles", get(list_profiles).post(create_profile))
         .route("/sessions", get(list_sessions).post(create_session))
+        .route("/sessions/search", get(search_sessions))
         .route(
             "/sessions/{id}",
             get(get_session)
@@ -108,6 +140,14 @@ pub fn api_router() -> Router<AppState> {
         .route("/sessions/{id}/messages", post(send_message))
         .route("/sessions/{id}/stream", get(stream_session))
         .route("/runs/{id}/cancel", post(cancel_run))
+        .route("/memory/{target}", get(get_memory).put(put_memory))
+        .route("/skills", get(list_skills))
+        .route(
+            "/skills/{name}",
+            get(get_skill).put(put_skill).delete(delete_skill),
+        )
+        .route("/config", get(get_config).put(put_config))
+        .route("/notify/test", post(test_notify))
 }
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
@@ -869,4 +909,362 @@ async fn cancel_run(
 ) -> Result<Json<CancelRunResponse>, ApiError> {
     let cancelled = state.run_manager.cancel_run(&id).await;
     Ok(Json(CancelRunResponse { cancelled }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchSessionsQuery {
+    pub q: String,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionSearchResult {
+    pub session_id: String,
+    pub session_title: String,
+    pub message_id: String,
+    pub snippet: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/sessions/search",
+    params(
+        ("q" = String, Query, description = "FTS5 query"),
+        ("limit" = Option<i64>, Query, description = "Max results (default 20)")
+    ),
+    responses((status = 200, body = Vec<SessionSearchResult>))
+)]
+async fn search_sessions(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<SearchSessionsQuery>,
+) -> Result<Json<Vec<SessionSearchResult>>, ApiError> {
+    let q = query.q.trim();
+    if q.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let hits = store.search_messages_fts(q, limit)?;
+    let mut out = Vec::with_capacity(hits.len());
+    for hit in hits {
+        let title = store
+            .get_session(&hit.session_id)?
+            .map(|s| s.title)
+            .unwrap_or_else(|| "Untitled".to_string());
+        out.push(SessionSearchResult {
+            session_id: hit.session_id,
+            session_title: title,
+            message_id: hit.message_id,
+            snippet: hit.snippet,
+        });
+    }
+    Ok(Json(out))
+}
+
+fn parse_memory_target(raw: &str) -> Result<MemoryTarget, ApiError> {
+    match raw.to_ascii_lowercase().as_str() {
+        "memory" => Ok(MemoryTarget::Memory),
+        "user" => Ok(MemoryTarget::User),
+        "soul" => Ok(MemoryTarget::Soul),
+        _ => Err(ApiError(ZhermexError::Validation(
+            "target must be 'memory', 'user', or 'soul'".to_string(),
+        ))),
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemoryResponse {
+    pub target: MemoryTarget,
+    pub content: String,
+    pub chars: usize,
+    pub max_chars: usize,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/memory/{target}",
+    params(("target" = String, Path, description = "memory | user | soul")),
+    responses((status = 200, body = MemoryResponse))
+)]
+async fn get_memory(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(target): Path<String>,
+) -> Result<Json<MemoryResponse>, ApiError> {
+    let target = parse_memory_target(&target)?;
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let store = MarkdownMemoryStore::new(layout, cfg.context);
+    let content = store.read(target).await?;
+    let chars = content.chars().count();
+    let max_chars = store.max_chars_for(target);
+    Ok(Json(MemoryResponse {
+        target,
+        content,
+        chars,
+        max_chars,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PutMemoryRequest {
+    pub content: String,
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/memory/{target}",
+    params(("target" = String, Path, description = "memory | user | soul")),
+    request_body = PutMemoryRequest,
+    responses((status = 200, body = MemoryResponse))
+)]
+async fn put_memory(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(target): Path<String>,
+    Json(req): Json<PutMemoryRequest>,
+) -> Result<Json<MemoryResponse>, ApiError> {
+    let target = parse_memory_target(&target)?;
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let store = MarkdownMemoryStore::new(layout, cfg.context);
+    store.write(target, &req.content).await?;
+    let chars = req.content.chars().count();
+    let max_chars = store.max_chars_for(target);
+    Ok(Json(MemoryResponse {
+        target,
+        content: req.content,
+        chars,
+        max_chars,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/skills",
+    responses((status = 200, body = Vec<SkillInfo>))
+)]
+async fn list_skills(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<Vec<SkillInfo>>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    Ok(Json(discover_skill_infos(&layout)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/skills/{name}",
+    params(("name" = String, Path, description = "Skill slug")),
+    responses((status = 200, body = SkillDetail), (status = 404, body = ErrorBody))
+)]
+async fn get_skill(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(name): Path<String>,
+) -> Result<Json<SkillDetail>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    Ok(Json(read_skill_detail(&layout, &name)?))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PutSkillRequest {
+    pub content: String,
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/skills/{name}",
+    params(("name" = String, Path, description = "Skill slug")),
+    request_body = PutSkillRequest,
+    responses((status = 200, body = SkillDetail))
+)]
+async fn put_skill(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(name): Path<String>,
+    Json(req): Json<PutSkillRequest>,
+) -> Result<Json<SkillDetail>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    Ok(Json(write_skill_content(&layout, &name, &req.content)?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/skills/{name}",
+    params(("name" = String, Path, description = "Skill slug")),
+    responses((status = 204), (status = 404, body = ErrorBody))
+)]
+async fn delete_skill(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(name): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    if !remove_skill_dir(&layout, &name)? {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "skill '{name}' not found"
+        ))));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConfigResponse {
+    pub profile_yaml: String,
+    pub global_yaml: String,
+    pub providers: Vec<String>,
+    pub notifiers: Vec<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/config",
+    responses((status = 200, body = ConfigResponse))
+)]
+async fn get_config(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ConfigResponse>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let profile_yaml = serde_yaml_ng::to_string(&profile_cfg)
+        .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
+
+    let global_cfg = state.config.read().await.clone();
+    let providers = global_cfg.providers.keys().cloned().collect();
+    let notifiers = global_cfg.notifiers.keys().cloned().collect();
+    let global_yaml = serde_yaml_ng::to_string(&redact_global_config(&global_cfg))
+        .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
+
+    Ok(Json(ConfigResponse {
+        profile_yaml,
+        global_yaml,
+        providers,
+        notifiers,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PutConfigRequest {
+    pub scope: String,
+    pub yaml: String,
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/config",
+    request_body = PutConfigRequest,
+    responses((status = 200, body = ConfigResponse), (status = 400, body = ErrorBody))
+)]
+async fn put_config(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<PutConfigRequest>,
+) -> Result<Json<ConfigResponse>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    match req.scope.as_str() {
+        "profile" => {
+            let parsed: ProfileConfig = serde_yaml_ng::from_str(&req.yaml).map_err(|e| {
+                ApiError(ZhermexError::Validation(format!(
+                    "invalid profile YAML: {e}"
+                )))
+            })?;
+            parsed.save(&layout.config_path(), Some(&layout.backups_dir()))?;
+        }
+        "global" => {
+            if auth.user.role != UserRole::Admin {
+                return Err(ApiError(ZhermexError::Forbidden(
+                    "admin role required to edit global config.yaml".to_string(),
+                )));
+            }
+            let parsed: GlobalConfig = serde_yaml_ng::from_str(&req.yaml).map_err(|e| {
+                ApiError(ZhermexError::Validation(format!(
+                    "invalid global YAML: {e}"
+                )))
+            })?;
+            parsed.save(&state.home.config_path(), Some(&state.home.backups_dir()))?;
+            *state.config.write().await = parsed;
+        }
+        _ => {
+            return Err(ApiError(ZhermexError::Validation(
+                "scope must be 'profile' or 'global'".to_string(),
+            )));
+        }
+    }
+
+    get_config(State(state), auth).await
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct TestNotifyRequest {
+    #[serde(default)]
+    pub notifier: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TestNotifyResponse {
+    pub sent: bool,
+    pub notifier: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/notify/test",
+    request_body = TestNotifyRequest,
+    responses((status = 200, body = TestNotifyResponse), (status = 400, body = ErrorBody))
+)]
+async fn test_notify(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<TestNotifyRequest>,
+) -> Result<Json<TestNotifyResponse>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let requested = req.notifier.or(profile_cfg.notifications.default_notifier);
+
+    let (name, cfg) = {
+        let global = state.config.read().await;
+        if let Some(n) = requested {
+            let c = global.notifiers.get(&n).cloned().ok_or_else(|| {
+                ApiError(ZhermexError::NotFound(format!(
+                    "notifier '{n}' not found in config.yaml"
+                )))
+            })?;
+            (n, c)
+        } else {
+            global
+                .notifiers
+                .iter()
+                .next()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .ok_or_else(|| {
+                    ApiError(ZhermexError::Validation(
+                        "no notifier configured in config.yaml".to_string(),
+                    ))
+                })?
+        }
+    };
+
+    let notifier = build_notifier(&cfg)?;
+    notifier
+        .send(Notification {
+            title: req.title.unwrap_or_else(|| "Zhermex Test".to_string()),
+            body: req
+                .body
+                .unwrap_or_else(|| "Webhook notification is working.".to_string()),
+            url: None,
+            group: Some("Zhermex".to_string()),
+        })
+        .await?;
+
+    Ok(Json(TestNotifyResponse {
+        sent: true,
+        notifier: name,
+    }))
 }

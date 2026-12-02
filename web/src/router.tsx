@@ -22,6 +22,10 @@ import {
 } from "@tanstack/react-router";
 import { AuthGate } from "@/components/AuthGate";
 import { NewChatView, SessionChatView } from "@/components/ChatView";
+import { MemoryPage } from "@/components/MemoryPage";
+import { SessionSearchDialog } from "@/components/SessionSearchDialog";
+import { SettingsPage } from "@/components/SettingsPage";
+import { SkillsPage } from "@/components/SkillsPage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -131,7 +135,10 @@ function AppSidebar({
               <span>New chat</span>
             </Button>
           </div>
-          <SidebarGroupLabel>Recent sessions</SidebarGroupLabel>
+          <div className="flex items-center justify-between pr-1">
+            <SidebarGroupLabel>Recent sessions</SidebarGroupLabel>
+            <SessionSearchDialog onSelect={closeMobile} />
+          </div>
           <SidebarGroupContent>
             <SidebarMenu>
               {sessionsQuery.isLoading ? (
@@ -372,25 +379,13 @@ const sessionRoute = createRoute({
 const memoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/memory",
-  component: () => (
-    <PlaceholderPage
-      title="Memory & Soul"
-      phase="Phase 2"
-      description="Inspect and edit MEMORY.md, USER.md, and SOUL.md with context size budgets."
-    />
-  ),
+  component: MemoryPage,
 });
 
 const skillsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/skills",
-  component: () => (
-    <PlaceholderPage
-      title="Skills"
-      phase="Phase 2"
-      description="Browse, create, and edit agentskills.io-compatible skills learned by the agent."
-    />
-  ),
+  component: SkillsPage,
 });
 
 const cronsRoute = createRoute({
@@ -408,13 +403,7 @@ const cronsRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
-  component: () => (
-    <PlaceholderPage
-      title="Settings & MCP"
-      phase="Phase 2 / 3"
-      description="Edit YAML configuration with schema validation, reload MCP servers (donsetch, bladebro), and manage API tokens for iOS."
-    />
-  ),
+  component: SettingsPage,
 });
 
 const routeTree = rootRoute.addChildren([

@@ -20,6 +20,20 @@ export interface ProfileRecord {
   created_at: string;
 }
 
+export interface AuthTokenRecord {
+  id: string;
+  user_id: string;
+  label: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface CreatedTokenResponse {
+  record: AuthTokenRecord;
+  token: string;
+}
+
 export interface AuthStatusResponse {
   needs_setup: boolean;
   authenticated: boolean;
@@ -47,6 +61,13 @@ export interface SessionRecord {
 
 export interface SessionListItem extends SessionRecord {
   is_running: boolean;
+}
+
+export interface SessionSearchResult {
+  session_id: string;
+  session_title: string;
+  message_id: string;
+  snippet: string;
 }
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
@@ -96,6 +117,41 @@ export interface SessionDetailResponse {
 export interface SendMessageResponse {
   run_id: string;
   message_id: string;
+}
+
+export type MemoryTarget = "memory" | "user" | "soul";
+
+export interface MemoryResponse {
+  target: MemoryTarget;
+  content: string;
+  chars: number;
+  max_chars: number;
+}
+
+export interface SkillInfo {
+  slug: string;
+  name: string;
+  description: string;
+}
+
+export interface SkillDetail {
+  slug: string;
+  name: string;
+  description: string;
+  content: string;
+  files: string[];
+}
+
+export interface ConfigResponse {
+  profile_yaml: string;
+  global_yaml: string;
+  providers: string[];
+  notifiers: string[];
+}
+
+export interface TestNotifyResponse {
+  sent: boolean;
+  notifier: string;
 }
 
 export type SessionEvent = {
@@ -168,8 +224,19 @@ export const api = {
       body: JSON.stringify(body),
     }),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
+  listTokens: () => request<AuthTokenRecord[]>("/auth/tokens"),
+  createToken: (body: { label: string; ttl_days?: number }) =>
+    request<CreatedTokenResponse>("/auth/tokens", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revokeToken: (id: string) => request<void>(`/auth/tokens/${id}`, { method: "DELETE" }),
   listProfiles: () => request<ProfileRecord[]>("/profiles"),
   listSessions: (limit = 15) => request<SessionListItem[]>(`/sessions?limit=${limit}`),
+  searchSessions: (q: string, limit = 20) =>
+    request<SessionSearchResult[]>(
+      `/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
   createSession: (title?: string) =>
     request<SessionRecord>("/sessions", {
       method: "POST",
@@ -192,4 +259,30 @@ export const api = {
     }),
   cancelRun: (runId: string) =>
     request<{ cancelled: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
+  getMemory: (target: MemoryTarget) => request<MemoryResponse>(`/memory/${target}`),
+  putMemory: (target: MemoryTarget, content: string) =>
+    request<MemoryResponse>(`/memory/${target}`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    }),
+  listSkills: () => request<SkillInfo[]>("/skills"),
+  getSkill: (name: string) => request<SkillDetail>(`/skills/${encodeURIComponent(name)}`),
+  putSkill: (name: string, content: string) =>
+    request<SkillDetail>(`/skills/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    }),
+  deleteSkill: (name: string) =>
+    request<void>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  getConfig: () => request<ConfigResponse>("/config"),
+  putConfig: (scope: "profile" | "global", yaml: string) =>
+    request<ConfigResponse>("/config", {
+      method: "PUT",
+      body: JSON.stringify({ scope, yaml }),
+    }),
+  testNotify: (body?: { notifier?: string; title?: string; body?: string }) =>
+    request<TestNotifyResponse>("/notify/test", {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
 };

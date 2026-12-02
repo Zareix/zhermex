@@ -1,0 +1,236 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zhermex_core::config::ContextConfig;
+use zhermex_core::profile::ProfileLayout;
+use zhermex_core::traits::{
+    MemoryStore, MemoryTarget, Tool, ToolContext, ToolDefinition, ToolOutput,
+};
+use zhermex_core::{Result, ZhermexError};
+
+const SOUL_MAX_CHARS: usize = 16_000;
+
+#[derive(Clone)]
+pub struct MarkdownMemoryStore {
+    layout: ProfileLayout,
+    context_cfg: ContextConfig,
+}
+
+impl MarkdownMemoryStore {
+    pub fn new(layout: ProfileLayout, context_cfg: ContextConfig) -> Self {
+        Self {
+            layout,
+            context_cfg,
+        }
+    }
+
+    pub fn path_for(&self, target: MemoryTarget) -> PathBuf {
+        match target {
+            MemoryTarget::Memory => self.layout.memory_path(),
+            MemoryTarget::User => self.layout.user_path(),
+            MemoryTarget::Soul => self.layout.soul_path(),
+        }
+    }
+
+    pub fn max_chars_for(&self, target: MemoryTarget) -> usize {
+        match target {
+            MemoryTarget::Memory => self.context_cfg.memory_max_chars,
+            MemoryTarget::User => self.context_cfg.user_max_chars,
+            MemoryTarget::Soul => SOUL_MAX_CHARS,
+        }
+    }
+
+    fn write_atomic(&self, target: MemoryTarget, content: &str) -> Result<()> {
+        let max_chars = self.max_chars_for(target);
+        let len = content.chars().count();
+        if len > max_chars {
+            return Err(ZhermexError::Validation(format!(
+                "content exceeds budget for {target:?}: {len} chars > max {max_chars} chars"
+            )));
+        }
+
+        let path = self.path_for(target);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("md.tmp");
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MemoryStore for MarkdownMemoryStore {
+    async fn render_for_prompt(&self) -> Result<String> {
+        let memory = self.read(MemoryTarget::Memory).await?;
+        let user = self.read(MemoryTarget::User).await?;
+        Ok(format!(
+            "<user_context>\n{user}\n</user_context>\n\n<memory>\n{memory}\n</memory>"
+        ))
+    }
+
+    async fn read(&self, target: MemoryTarget) -> Result<String> {
+        let path = self.path_for(target);
+        if !path.exists() {
+            return Ok(String::new());
+        }
+        Ok(std::fs::read_to_string(path)?)
+    }
+
+    async fn write(&self, target: MemoryTarget, content: &str) -> Result<()> {
+        self.write_atomic(target, content)
+    }
+
+    async fn patch(&self, target: MemoryTarget, old: &str, new: &str) -> Result<()> {
+        let current = self.read(target).await?;
+        let matches = current.matches(old).count();
+        if matches == 0 {
+            return Err(ZhermexError::Validation(format!(
+                "old_text not found in {target:?}"
+            )));
+        }
+        if matches > 1 {
+            return Err(ZhermexError::Validation(format!(
+                "old_text matched {matches} times in {target:?}; provide more context"
+            )));
+        }
+        let updated = current.replacen(old, new, 1);
+        self.write_atomic(target, &updated)
+    }
+}
+
+pub struct MemoryReadTool {
+    store: Arc<MarkdownMemoryStore>,
+}
+
+impl MemoryReadTool {
+    pub fn new(store: Arc<MarkdownMemoryStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[derive(Deserialize)]
+struct MemoryReadArgs {
+    target: MemoryTarget,
+}
+
+#[async_trait]
+impl Tool for MemoryReadTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "memory_read".to_string(),
+            description: "Read MEMORY.md ('memory'), USER.md ('user'), or SOUL.md ('soul') along with character budget usage.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "enum": ["memory", "user", "soul"] }
+                },
+                "required": ["target"]
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+        let parsed: MemoryReadArgs = serde_json::from_value(args)
+            .map_err(|e| ZhermexError::Validation(format!("invalid memory_read args: {e}")))?;
+        let content = self.store.read(parsed.target).await?;
+        let len = content.chars().count();
+        let max = self.store.max_chars_for(parsed.target);
+        Ok(ToolOutput {
+            content: format!("[{:?}: {len}/{max} chars]\n\n{content}", parsed.target),
+            is_error: false,
+        })
+    }
+}
+
+pub struct MemoryWriteTool {
+    store: Arc<MarkdownMemoryStore>,
+}
+
+impl MemoryWriteTool {
+    pub fn new(store: Arc<MarkdownMemoryStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MemoryWriteMode {
+    Replace,
+    Append,
+    Patch,
+}
+
+#[derive(Deserialize)]
+struct MemoryWriteArgs {
+    target: MemoryTarget,
+    mode: MemoryWriteMode,
+    content: String,
+    old_text: Option<String>,
+}
+
+#[async_trait]
+impl Tool for MemoryWriteTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "memory_write".to_string(),
+            description: "Update MEMORY.md ('memory'), USER.md ('user'), or SOUL.md ('soul') using replace, append, or patch mode while respecting context character budgets.".to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "enum": ["memory", "user", "soul"] },
+                    "mode": { "type": "string", "enum": ["replace", "append", "patch"] },
+                    "content": { "type": "string", "description": "New content (or replacement text for patch mode)" },
+                    "old_text": { "type": "string", "description": "Required when mode='patch'" }
+                },
+                "required": ["target", "mode", "content"]
+            }),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+        let parsed: MemoryWriteArgs = serde_json::from_value(args)
+            .map_err(|e| ZhermexError::Validation(format!("invalid memory_write args: {e}")))?;
+
+        let result = match parsed.mode {
+            MemoryWriteMode::Replace => self.store.write(parsed.target, &parsed.content).await,
+            MemoryWriteMode::Append => {
+                let mut current = self.store.read(parsed.target).await?;
+                if !current.is_empty() && !current.ends_with('\n') {
+                    current.push('\n');
+                }
+                current.push_str(&parsed.content);
+                self.store.write(parsed.target, &current).await
+            }
+            MemoryWriteMode::Patch => {
+                let Some(old) = parsed.old_text else {
+                    return Ok(ToolOutput {
+                        content: "old_text is required when mode='patch'".to_string(),
+                        is_error: true,
+                    });
+                };
+                self.store.patch(parsed.target, &old, &parsed.content).await
+            }
+        };
+
+        match result {
+            Ok(()) => {
+                let updated = self.store.read(parsed.target).await?;
+                let len = updated.chars().count();
+                let max = self.store.max_chars_for(parsed.target);
+                Ok(ToolOutput {
+                    content: format!("Updated {:?} ({len}/{max} chars).", parsed.target),
+                    is_error: false,
+                })
+            }
+            Err(e) => Ok(ToolOutput {
+                content: e.to_string(),
+                is_error: true,
+            }),
+        }
+    }
+}

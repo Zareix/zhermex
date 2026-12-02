@@ -36,19 +36,19 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 
 **Objectif** : l'agent dispose de ses outils quotidiens et peut gérer lui-même sa mémoire, ses skills, sa config et envoyer des notifs Bark.
 
-- [ ] `ToolRegistry` + boucle multi-tours tool calling dans `AgentLoop` (événements `tool.started`, `tool.output`, `tool.finished`).
-- [ ] Fichiers : `read_file`, `write_file`, `patch`, `search_files` (ripgrep in-process via `ignore` + `grep-searcher`).
-- [ ] Exécution : `terminal` (timeout, env profil, sortie streamée & bornée) et `execute_code` (runner Python `python3` / `uv`).
-- [ ] Auto-gestion :
+- [x] `ToolRegistry` + boucle multi-tours tool calling dans `AgentLoop` (événements `tool.started`, `tool.output`, `tool.finished`).
+- [x] Fichiers : `read_file`, `write_file`, `patch`, `search_files` (ripgrep in-process via `ignore` + `grep-searcher`).
+- [x] Exécution : `terminal` (timeout, env profil, sortie streamée & bornée) et `execute_code` (runner Python `python3` / `uv`).
+- [x] Auto-gestion :
   - `memory_read` / `memory_write` (`MEMORY.md`, `USER.md`, `SOUL.md` + contrôle budget taille)
   - `skill_view` / `skill_manage` (format `SKILL.md` compatible `agentskills.io`)
   - `session_search` (FTS5) + `session_read`
   - `config_read` / `config_patch` (validation schéma + backup `backups/` + hot-reload)
-- [ ] Multimodal & Notifications :
+- [x] Multimodal & Notifications :
   - `vision_analyze` (appel `vision_model` sur fichier local / URL)
   - `Notifier` trait + `WebhookNotifier` (templating JSON compatible **Bark**) + outil `notify` + hook `on_long_run_secs`.
-- [ ] Webapp : affichage riche des tool calls dans le chat, recherche globale FTS5, pages `/memory`, `/skills`, `/settings`.
-- [ ] Mise à jour doc : `docs/CONFIG.md` et `docs/TOOLS.md`.
+- [x] Webapp : affichage riche des tool calls dans le chat (`Trace` + `CodeBlock` repliés par défaut), recherche globale FTS5, pages `/memory`, `/skills`, `/settings`.
+- [x] Mise à jour doc : `docs/CONFIG.md` et `docs/TOOLS.md`.
 
 ---
 

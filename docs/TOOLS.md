@@ -1,0 +1,27 @@
+# Catalogue des Outils Zhermex
+
+Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs Rust et, en Phase 3, les outils MCP dynamiques (`mcp__<server>__*`).
+
+## Outils natifs (Phase 2)
+
+| Outil | Paramètres clés | Rôle |
+| :--- | :--- | :--- |
+| `read_file` | `path`, `start_line?`, `end_line?` | Lit un fichier UTF-8 (chemins relatifs résolus depuis `workspace/`). |
+| `write_file` | `path`, `content` | Écriture atomique + création automatique des dossiers parents. |
+| `patch` | `path`, `old_text`, `new_text`, `replace_all?` | Remplacement exact avec vérification d'unicité par défaut. |
+| `search_files` | `pattern`, `path?`, `glob?`, `max_results?` | Recherche regex native Rust (`ignore` + `grep-searcher`, respecte `.gitignore`). |
+| `terminal` | `command`, `cwd?`, `timeout_secs?` | Exécute une commande shell (`sh -c`) avec env profil et streaming live vers SSE (`ToolOutput`). |
+| `execute_code` | `code`, `runner?`, `timeout_secs?` | Exécute un script Python (`python3` ou `uv run python`) dans `workspace/` avec env profil. |
+| `memory_read` | `target` (`memory` \| `user` \| `soul`) | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec compteur de budget caractères. |
+| `memory_write` | `target`, `mode` (`replace` \| `append` \| `patch`), `content`, `old_text?` | Met à jour la mémoire / le soul en respectant le budget défini dans `profile.yaml`. |
+| `skill_view` | `name?`, `file?` | Liste les skills ou charge le `SKILL.md` complet / un fichier annexe à la demande. |
+| `skill_manage` | `action` (`create` \| `update` \| `patch` \| `delete`), `name`, `description?`, `content?`, `old_text?` | Crée ou maintient les skills (`agentskills.io`). |
+| `session_search` | `query`, `limit?` | Recherche full-text SQLite FTS5 dans les anciennes sessions du profil. |
+| `session_read` | `session_id`, `limit?` | Lit les messages d'une session passée. |
+| `config_read` | `scope?` (`profile` \| `global`) | Lit `profile.yaml` ou `config.yaml` (secrets littéraux masqués). |
+| `config_patch` | `scope?`, `patch` | Fusionne un patch JSON sur la config, valide le schéma, crée un backup et recharge. |
+| `vision_analyze` | `image`, `prompt?` | Analyse une image locale (base64) ou URL via `vision_model`. |
+| `notify` | `title`, `body`, `url?`, `group?`, `notifier?` | Envoie une notification push via un notifier configuré (ex: Bark). |
+
+## Streaming & UI
+Chaque appel d'outil émet des événements séquencés `tool_started`, `tool_output` (batché 80ms) et `tool_finished`, persistés dans `run_events` et affichés dans la webapp via les composants shadcn/ui AI Elements `Trace` + `CodeBlock` (**repliés par défaut**).

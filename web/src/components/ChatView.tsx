@@ -1,19 +1,36 @@
 import {
   ArrowUpIcon,
+  BellIcon,
+  BookOpenIcon,
   BrainIcon,
+  CodeIcon,
+  EyeIcon,
+  FileTextIcon,
+  GearIcon,
+  MagnifyingGlassIcon,
   StopIcon,
+  TerminalIcon,
   TrashIcon,
   WarningCircleIcon,
+  WrenchIcon,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, type KeyboardEvent, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
 import {
   Empty,
   EmptyDescription,
@@ -50,7 +67,143 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import { ApiClientError, type MessageRecord, api } from "@/lib/api";
-import { useSessionStream } from "@/lib/stream";
+import { type LiveToolCall, useSessionStream } from "@/lib/stream";
+
+function toolIconFor(name: string) {
+  switch (name) {
+    case "terminal":
+      return <TerminalIcon />;
+    case "execute_code":
+      return <CodeIcon />;
+    case "read_file":
+    case "write_file":
+    case "patch":
+      return <FileTextIcon />;
+    case "search_files":
+    case "session_search":
+    case "session_read":
+      return <MagnifyingGlassIcon />;
+    case "memory_read":
+    case "memory_write":
+      return <BrainIcon weight="duotone" />;
+    case "skill_view":
+    case "skill_manage":
+      return <BookOpenIcon />;
+    case "config_read":
+    case "config_patch":
+      return <GearIcon />;
+    case "vision_analyze":
+      return <EyeIcon />;
+    case "notify":
+      return <BellIcon />;
+    default:
+      return <WrenchIcon />;
+  }
+}
+
+function summarizeToolCall(name: string, args: unknown): string {
+  const obj = typeof args === "object" && args !== null ? (args as Record<string, unknown>) : {};
+  const str = (key: string) => (typeof obj[key] === "string" ? obj[key] : "");
+  const clip = (s: string, max = 56) => (s.length > max ? `${s.slice(0, max)}...` : s);
+
+  switch (name) {
+    case "terminal":
+      return str("command") ? `Ran ${clip(str("command"))}` : "Terminal command";
+    case "execute_code":
+      return "Executed Python code";
+    case "read_file":
+      return str("path") ? `Read ${clip(str("path"))}` : "Read file";
+    case "write_file":
+      return str("path") ? `Write ${clip(str("path"))}` : "Write file";
+    case "patch":
+      return str("path") ? `Patch ${clip(str("path"))}` : "Patch file";
+    case "search_files":
+      return str("pattern") ? `Search "${clip(str("pattern"), 40)}"` : "Search files";
+    case "memory_read":
+      return str("target") ? `Read ${str("target")}` : "Read memory";
+    case "memory_write":
+      return str("target") ? `Update ${str("target")}` : "Update memory";
+    case "skill_view":
+      return str("name") ? `View skill ${str("name")}` : "List skills";
+    case "skill_manage":
+      return `Skill ${str("action")} ${str("name")}`.trim();
+    case "session_search":
+      return str("query") ? `Search sessions "${clip(str("query"), 40)}"` : "Search sessions";
+    case "session_read":
+      return "Read past session";
+    case "config_read":
+      return `Read ${str("scope") || "profile"} config`;
+    case "config_patch":
+      return `Patch ${str("scope") || "profile"} config`;
+    case "vision_analyze":
+      return str("image") ? `Analyze image ${clip(str("image"), 40)}` : "Analyze image";
+    case "notify":
+      return str("title") ? `Notify "${clip(str("title"), 40)}"` : "Send notification";
+    default:
+      return name;
+  }
+}
+
+function ToolCallTrace({
+  name,
+  args,
+  output,
+  status,
+}: {
+  name: string;
+  args: unknown;
+  output?: string;
+  status?: "running" | "done" | "error";
+}) {
+  const formattedArgs = useMemo(() => {
+    try {
+      return JSON.stringify(args ?? {}, null, 2);
+    } catch {
+      return String(args ?? "");
+    }
+  }, [args]);
+
+  const traceStatus = status === "running" ? "running" : status === "error" ? "error" : undefined;
+
+  return (
+    <Trace>
+      <TraceCollapsible defaultOpen={false}>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={traceStatus}>
+            <TraceIcon>{toolIconFor(name)}</TraceIcon>
+            <TraceTitle>{summarizeToolCall(name, args)}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="space-y-2">
+          <CodeBlock size="sm">
+            <CodeBlockHeader>
+              <CodeBlockTitle>{name} · input</CodeBlockTitle>
+              <CodeBlockActions>
+                <CodeBlockCopyButton value={formattedArgs} />
+              </CodeBlockActions>
+            </CodeBlockHeader>
+            <CodeBlockContent wrap className="max-h-48">
+              {formattedArgs}
+            </CodeBlockContent>
+          </CodeBlock>
+          {output !== undefined && output.length > 0 && (
+            <CodeBlock size="sm" variant={status === "error" ? "destructive" : "default"}>
+              <CodeBlockHeader>
+                <CodeBlockTitle>{status === "error" ? "error" : "output"}</CodeBlockTitle>
+                <CodeBlockActions>
+                  <CodeBlockCopyButton value={output} />
+                </CodeBlockActions>
+              </CodeBlockHeader>
+              <CodeBlockContent wrap className="max-h-64">
+                {output}
+              </CodeBlockContent>
+            </CodeBlock>
+          )}
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  );
+}
 
 function ReasoningTrace({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
@@ -95,12 +248,26 @@ function MarkdownBody({ content }: { content: string }) {
             </a>
           ),
           code: ({ className, children }) => {
-            const isBlock = Boolean(className?.includes("language-"));
-            if (isBlock) {
+            const match = /language-([\w-]+)/.exec(className ?? "");
+            const raw = String(children).replace(/\n$/, "");
+            if (match || raw.includes("\n")) {
               return (
-                <code className="block overflow-x-auto rounded-lg border border-border bg-muted/70 p-3 font-mono text-xs leading-relaxed">
-                  {children}
-                </code>
+                <CodeBlock size="sm" className="my-2">
+                  {match && (
+                    <CodeBlockHeader>
+                      <CodeBlockTitle>{match[1]}</CodeBlockTitle>
+                      <CodeBlockActions>
+                        <CodeBlockCopyButton value={raw} />
+                      </CodeBlockActions>
+                    </CodeBlockHeader>
+                  )}
+                  {!match && (
+                    <CodeBlockActions>
+                      <CodeBlockCopyButton value={raw} />
+                    </CodeBlockActions>
+                  )}
+                  <CodeBlockContent>{raw}</CodeBlockContent>
+                </CodeBlock>
               );
             }
             return (
@@ -109,7 +276,7 @@ function MarkdownBody({ content }: { content: string }) {
               </code>
             );
           },
-          pre: ({ children }) => <pre className="my-2 overflow-x-auto">{children}</pre>,
+          pre: ({ children }) => <>{children}</>,
           blockquote: ({ children }) => (
             <blockquote className="border-l-2 border-primary/50 pl-3 text-muted-foreground italic">
               {children}
@@ -134,7 +301,18 @@ function MarkdownBody({ content }: { content: string }) {
   );
 }
 
-function MessageRow({ message }: { message: MessageRecord }) {
+function MessageRow({
+  message,
+  toolResultMap,
+}: {
+  message: MessageRecord;
+  toolResultMap: Map<string, { content: string; is_error: boolean }>;
+}) {
+  if (message.role === "tool") {
+    // Tool results are paired directly with their parent assistant ToolCall traces
+    return null;
+  }
+
   const isUser = message.role === "user";
   const thinking = message.parts
     .filter((p) => p.type === "thinking")
@@ -144,6 +322,7 @@ function MessageRow({ message }: { message: MessageRecord }) {
     .filter((p) => p.type === "text")
     .map((p) => p.text)
     .join("\n");
+  const toolCalls = message.parts.filter((p) => p.type === "tool_call");
 
   if (isUser) {
     return (
@@ -164,6 +343,18 @@ function MessageRow({ message }: { message: MessageRecord }) {
       <Message align="start">
         <MessageContent>
           {thinking && <ReasoningTrace text={thinking} />}
+          {toolCalls.map((tc) => {
+            const res = toolResultMap.get(tc.id);
+            return (
+              <ToolCallTrace
+                key={tc.id}
+                name={tc.name}
+                args={tc.arguments}
+                output={res?.content}
+                status={res ? (res.is_error ? "error" : "done") : "running"}
+              />
+            );
+          })}
           {text && (
             <Bubble variant="ghost">
               <BubbleContent className="w-full">
@@ -171,7 +362,7 @@ function MessageRow({ message }: { message: MessageRecord }) {
               </BubbleContent>
             </Bubble>
           )}
-          {message.usage && message.usage.total_tokens > 0 && (
+          {message.usage && message.usage.total_tokens > 0 && text && (
             <MessageFooter className="font-mono text-[10px] text-muted-foreground/70">
               {message.usage.total_tokens} tokens ({message.usage.prompt_tokens} in /{" "}
               {message.usage.completion_tokens} out)
@@ -310,8 +501,8 @@ export function NewChatView() {
             </EmptyMedia>
             <EmptyTitle className="text-lg">Zhermex</EmptyTitle>
             <EmptyDescription>
-              Ask anything. Runs execute asynchronously on the server — you can switch tabs or lose
-              connection without interrupting the agent.
+              Ask anything. Runs execute asynchronously on the server with full access to your
+              tools, memory, and skills.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -348,6 +539,9 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     enabled: Boolean(detailQuery.data),
     initialAfterSeq,
     initialActiveRunId,
+    onMessageCommitted: () => {
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+    },
     onRunSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
@@ -380,6 +574,38 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     },
   });
 
+  const messages = detailQuery.data?.messages ?? [];
+
+  const toolResultMap = useMemo(() => {
+    const map = new Map<string, { content: string; is_error: boolean }>();
+    for (const msg of messages) {
+      for (const part of msg.parts) {
+        if (part.type === "tool_result") {
+          map.set(part.tool_call_id, {
+            content: part.content,
+            is_error: part.is_error,
+          });
+        }
+      }
+    }
+    return map;
+  }, [messages]);
+
+  const committedToolCallIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const msg of messages) {
+      for (const part of msg.parts) {
+        if (part.type === "tool_call") ids.add(part.id);
+      }
+    }
+    return ids;
+  }, [messages]);
+
+  // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
+  const liveUncommittedTools: LiveToolCall[] = stream.toolCalls.filter(
+    (tc) => !committedToolCallIds.has(tc.id),
+  );
+
   if (detailQuery.isLoading) {
     return (
       <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
@@ -402,7 +628,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     );
   }
 
-  const { session, messages } = detailQuery.data;
+  const { session } = detailQuery.data;
   const effectiveRunId = stream.activeRunId ?? detailQuery.data.active_run?.id ?? null;
   const isRunning = stream.isRunning || Boolean(detailQuery.data.active_run);
   const displayError = sendError ?? stream.error;
@@ -457,7 +683,9 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                 <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
               </Empty>
             ) : (
-              messages.map((msg) => <MessageRow key={msg.id} message={msg} />)
+              messages.map((msg) => (
+                <MessageRow key={msg.id} message={msg} toolResultMap={toolResultMap} />
+              ))
             )}
 
             {isRunning && (
@@ -466,19 +694,25 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
               >
                 <Message align="start">
                   <MessageContent>
-                    {stream.thinking ? (
-                      <ReasoningTrace text={stream.thinking} streaming />
-                    ) : (
-                      !stream.text && (
-                        <Trace>
-                          <TraceLine status="running">
-                            <TraceIcon>
-                              <BrainIcon weight="duotone" />
-                            </TraceIcon>
-                            <TraceTitle>Thinking</TraceTitle>
-                          </TraceLine>
-                        </Trace>
-                      )
+                    {stream.thinking && <ReasoningTrace text={stream.thinking} streaming />}
+                    {liveUncommittedTools.map((tc) => (
+                      <ToolCallTrace
+                        key={tc.id}
+                        name={tc.name}
+                        args={tc.arguments}
+                        output={tc.output}
+                        status={tc.status}
+                      />
+                    ))}
+                    {!stream.thinking && !stream.text && liveUncommittedTools.length === 0 && (
+                      <Trace>
+                        <TraceLine status="running">
+                          <TraceIcon>
+                            <BrainIcon weight="duotone" />
+                          </TraceIcon>
+                          <TraceTitle>Thinking</TraceTitle>
+                        </TraceLine>
+                      </Trace>
                     )}
                     {stream.text && (
                       <Bubble variant="ghost">

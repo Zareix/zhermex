@@ -1,0 +1,54 @@
+# Configuration Zhermex (`config.yaml` & `profile.yaml`)
+
+Zhermex sépare la configuration en deux niveaux :
+- **`$ZHERMEX_HOME/config.yaml`** : serveur HTTP, providers LLM partagés, notifiers webhook (Bark, ntfy, etc.).
+- **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** : overrides propres au profil (modèle, modèle vision, budgets de contexte, variables d'env, outils, serveurs MCP, notifications).
+
+## Variables d'environnement & Secrets
+
+- `ZHERMEX_HOME` : dossier racine (défaut `~/.zhermex`).
+- `ZHERMEX_BIND` : override `host:port` (ex: `0.0.0.0:8787`).
+- `ZHERMEX_LOG` : filtre `tracing` (ex: `zhermex=info`).
+- `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : création automatique du premier compte admin si `global.db` est vide.
+- **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` des notifiers et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
+- **Variable spéciale `${SESSION_ID}`** : disponible dans `providers.<name>.default_headers` (injectée aussi automatiquement en `x-opencode-session` pour les endpoints `opencode.ai`).
+
+## Exemple `config.yaml` (avec OpenCode Go + Bark)
+
+```yaml
+server:
+  bind: "0.0.0.0:8787"
+  cookie_secure: false
+  session_ttl_days: 30
+
+providers:
+  opencode_go:
+    kind: openai_compat
+    base_url: "https://opencode.ai/zen/go/v1"
+    api_key: "${OPENCODE_GO_API_KEY}"
+    default_headers:
+      x-opencode-session: "${SESSION_ID}"
+
+notifiers:
+  bark:
+    kind: webhook
+    method: POST
+    url: "${BARK_WEBHOOK_URL}"
+    headers:
+      Content-Type: "application/json"
+    body_template: |
+      {
+        "title": {{title | json}},
+        "body": {{body | json}},
+        "group": {{group | json}},
+        "sound": "minuet"
+      }
+```
+
+## Backups automatiques & Validation
+
+Toute modification via l'UI (`/settings`) ou via l'outil agent `config_patch` :
+1. valide le YAML contre les schémas Rust (`GlobalConfig` / `ProfileConfig`),
+2. sauvegarde un backup horodaté dans `backups/`,
+3. écrit le fichier de manière atomique (`tmp` + `rename`),
+4. recharge immédiatement `GlobalConfig` en mémoire (et `profile.yaml` est relu à chaque tour d'agent).

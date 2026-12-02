@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
 use crate::error::Result;
@@ -100,12 +102,27 @@ pub trait LlmProvider: Send + Sync {
     async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream>;
 }
 
-#[derive(Debug, Clone)]
+pub type ToolOutputCallback = Arc<dyn Fn(String) + Send + Sync>;
+
+#[derive(Clone)]
 pub struct ToolContext {
     pub profile_slug: String,
     pub workspace_dir: PathBuf,
     pub session_id: Option<String>,
     pub run_id: Option<String>,
+    pub cancel: CancellationToken,
+    pub on_output: Option<ToolOutputCallback>,
+}
+
+impl ToolContext {
+    pub fn emit_output(&self, chunk: impl Into<String>) {
+        if let Some(cb) = &self.on_output {
+            let text = chunk.into();
+            if !text.is_empty() {
+                cb(text);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionEvent } from "@/lib/api";
 
+export interface LiveToolCall {
+  id: string;
+  name: string;
+  arguments: unknown;
+  output: string;
+  status: "running" | "done" | "error";
+}
+
 export interface LiveStreamState {
   connected: boolean;
   isRunning: boolean;
@@ -8,6 +16,7 @@ export interface LiveStreamState {
   activeModel: string | null;
   thinking: string;
   text: string;
+  toolCalls: LiveToolCall[];
   error: string | null;
 }
 
@@ -18,16 +27,16 @@ const INITIAL_STATE: LiveStreamState = {
   activeModel: null,
   thinking: "",
   text: "",
+  toolCalls: [],
   error: null,
 };
 
 interface UseSessionStreamOptions {
   sessionId: string;
   enabled: boolean;
-  /** Starting sequence cursor; pass 0 when catching up on an already-active run, or latestSeq when idle. */
   initialAfterSeq: number;
-  /** If reconnecting mid-run, only replay deltas belonging to this run_id (or newer runs). */
   initialActiveRunId: string | null;
+  onMessageCommitted?: () => void;
   onRunSettled: () => void;
 }
 
@@ -36,6 +45,7 @@ export function useSessionStream({
   enabled,
   initialAfterSeq,
   initialActiveRunId,
+  onMessageCommitted,
   onRunSettled,
 }: UseSessionStreamOptions): LiveStreamState {
   const [state, setState] = useState<LiveStreamState>(() => ({
@@ -46,6 +56,8 @@ export function useSessionStream({
 
   const onSettledRef = useRef(onRunSettled);
   onSettledRef.current = onRunSettled;
+  const onMessageCommittedRef = useRef(onMessageCommitted);
+  onMessageCommittedRef.current = onMessageCommitted;
 
   useEffect(() => {
     if (!enabled) return;
@@ -67,7 +79,6 @@ export function useSessionStream({
       if (ev.seq <= cursorSeq) return;
       cursorSeq = ev.seq;
 
-      // When replaying from seq=0 to catch up on a mid-run reconnect, skip events from older runs
       if (trackedRunId && ev.run_id !== trackedRunId && ev.type !== "run_started") {
         return;
       }
@@ -82,6 +93,7 @@ export function useSessionStream({
             activeModel: ev.model,
             thinking: "",
             text: "",
+            toolCalls: [],
             error: null,
           });
           break;
@@ -101,6 +113,55 @@ export function useSessionStream({
             text: prev.text + ev.delta,
           }));
           break;
+        case "tool_started":
+          setState((prev) => ({
+            ...prev,
+            isRunning: true,
+            activeRunId: ev.run_id,
+            toolCalls: [
+              ...prev.toolCalls.filter((t) => t.id !== ev.tool_call_id),
+              {
+                id: ev.tool_call_id,
+                name: ev.name,
+                arguments: ev.arguments,
+                output: "",
+                status: "running",
+              },
+            ],
+          }));
+          break;
+        case "tool_output":
+          setState((prev) => ({
+            ...prev,
+            toolCalls: prev.toolCalls.map((t) =>
+              t.id === ev.tool_call_id ? { ...t, output: t.output + ev.chunk } : t,
+            ),
+          }));
+          break;
+        case "tool_finished":
+          setState((prev) => ({
+            ...prev,
+            toolCalls: prev.toolCalls.map((t) =>
+              t.id === ev.tool_call_id
+                ? {
+                    ...t,
+                    output: ev.content,
+                    status: ev.is_error ? "error" : "done",
+                  }
+                : t,
+            ),
+          }));
+          break;
+        case "message_committed":
+          // Reset current turn buffers once the turn message is committed to SQLite
+          setState((prev) => ({
+            ...prev,
+            thinking: "",
+            text: "",
+            toolCalls: ev.role === "tool" ? [] : prev.toolCalls,
+          }));
+          onMessageCommittedRef.current?.();
+          break;
         case "run_completed":
         case "run_cancelled":
           trackedRunId = null;
@@ -110,6 +171,7 @@ export function useSessionStream({
             activeRunId: null,
             thinking: "",
             text: "",
+            toolCalls: [],
             error: null,
           }));
           onSettledRef.current();
@@ -122,11 +184,10 @@ export function useSessionStream({
             activeRunId: null,
             thinking: "",
             text: "",
+            toolCalls: [],
             error: ev.error,
           }));
           onSettledRef.current();
-          break;
-        default:
           break;
       }
     };

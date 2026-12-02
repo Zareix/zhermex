@@ -286,4 +286,145 @@ mod tests {
                 .any(|e| matches!(e.kind, zhermex_core::RunEventKind::RunCompleted { .. }))
         );
     }
+
+    struct MockToolCallingProvider {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl LlmProvider for MockToolCallingProvider {
+        async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+            let turn = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if turn == 0 {
+                // Verify builtin tools were exposed to the LLM
+                assert!(req.tools.iter().any(|t| t.name == "write_file"));
+                assert!(req.tools.iter().any(|t| t.name == "terminal"));
+                assert!(req.tools.iter().any(|t| t.name == "memory_write"));
+                let events = vec![
+                    Ok(LlmEvent::ToolCallDelta {
+                        index: 0,
+                        id: Some("call_write_1".to_string()),
+                        name: Some("write_file".to_string()),
+                        arguments_delta: r#"{"path":"hello.txt","content":"hi tools"}"#.to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("tool_calls".to_string()),
+                    }),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            } else {
+                let events = vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "File hello.txt written.".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_turn_tool_calling_loop_executes_tools_and_persists_results() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home.clone())
+            .unwrap()
+            .with_provider_override(Arc::new(MockToolCallingProvider {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }));
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{session_id}/messages"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Write hello.txt"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..40 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let written = std::fs::read_to_string(
+            home.profile("default")
+                .unwrap()
+                .workspace_dir()
+                .join("hello.txt"),
+        )
+        .unwrap();
+        assert_eq!(written, "hi tools");
+
+        let store = state.profile_store("default").await.unwrap();
+        let messages = store.list_messages(&session_id).unwrap();
+        // user -> assistant(tool_call) -> tool(tool_result) -> assistant(final text)
+        assert_eq!(messages.len(), 4);
+        let events = store.list_events_after(&session_id, 0).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, zhermex_core::RunEventKind::ToolStarted { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, zhermex_core::RunEventKind::ToolFinished { .. }))
+        );
+    }
 }

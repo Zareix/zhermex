@@ -1,0 +1,299 @@
+import {
+  BookOpenIcon,
+  CheckIcon,
+  FloppyDiskIcon,
+  PlusIcon,
+  TrashIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import { ApiClientError, api } from "@/lib/api";
+
+export function SkillsPage() {
+  const queryClient = useQueryClient();
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [editorContent, setEditorContent] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Create dialog state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newSlug, setNewSlug] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+
+  const listQuery = useQuery({
+    queryKey: ["skills"],
+    queryFn: api.listSkills,
+  });
+
+  const skills = listQuery.data ?? [];
+
+  useEffect(() => {
+    if (!selectedSlug && skills.length > 0) {
+      setSelectedSlug(skills[0].slug);
+    }
+  }, [skills, selectedSlug]);
+
+  const detailQuery = useQuery({
+    queryKey: ["skill", selectedSlug],
+    queryFn: () => api.getSkill(selectedSlug!),
+    enabled: Boolean(selectedSlug),
+  });
+
+  useEffect(() => {
+    if (detailQuery.data && !dirty) {
+      setEditorContent(detailQuery.data.content);
+    }
+  }, [detailQuery.data, dirty]);
+
+  const saveMutation = useMutation({
+    mutationFn: () => api.putSkill(selectedSlug!, editorContent),
+    onSuccess: (updated) => {
+      setDirty(false);
+      setError(null);
+      setSaved(true);
+      queryClient.setQueryData(["skill", selectedSlug], updated);
+      queryClient.invalidateQueries({ queryKey: ["skills"] });
+      setTimeout(() => setSaved(false), 2000);
+    },
+    onError: (err) => {
+      setError(err instanceof ApiClientError ? err.message : "Failed to save skill");
+    },
+  });
+
+  const createMutation = useMutation({
+    mutationFn: () => {
+      const slug = newSlug.trim().toLowerCase();
+      const desc = newDesc.trim() || "Custom Zhermex skill";
+      const starter = `---\nname: ${slug}\ndescription: ${desc}\n---\n\n# ${slug}\n\n## Instructions\n\nDescribe the steps here.\n`;
+      return api.putSkill(slug, starter);
+    },
+    onSuccess: (created) => {
+      setCreateOpen(false);
+      setNewSlug("");
+      setNewDesc("");
+      setDirty(false);
+      setSelectedSlug(created.slug);
+      setEditorContent(created.content);
+      queryClient.invalidateQueries({ queryKey: ["skills"] });
+    },
+    onError: (err) => {
+      setError(err instanceof ApiClientError ? err.message : "Failed to create skill");
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (slug: string) => api.deleteSkill(slug),
+    onSuccess: () => {
+      setSelectedSlug(null);
+      setEditorContent("");
+      setDirty(false);
+      queryClient.invalidateQueries({ queryKey: ["skills"] });
+    },
+  });
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
+      <div className="mx-auto max-w-5xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight md:text-xl">Skills</h1>
+            <p className="text-xs text-muted-foreground">
+              Reusable procedural knowledge (<code>agentskills.io</code> format). Only names &
+              descriptions are indexed in the prompt; full instructions load on demand.
+            </p>
+          </div>
+
+          <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+            <DialogTrigger render={<Button size="sm" />}>
+              <PlusIcon className="size-4" />
+              <span>New skill</span>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Create skill</DialogTitle>
+                <DialogDescription>
+                  Create a new <code>skills/&lt;slug&gt;/SKILL.md</code> in the active profile.
+                </DialogDescription>
+              </DialogHeader>
+              <form
+                className="space-y-3"
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  createMutation.mutate();
+                }}
+              >
+                <div className="space-y-1.5">
+                  <Label htmlFor="skill-slug">Slug</Label>
+                  <Input
+                    id="skill-slug"
+                    required
+                    value={newSlug}
+                    onChange={(e) => setNewSlug(e.target.value)}
+                    placeholder="nixos-rebuild"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="skill-desc">Description</Label>
+                  <Input
+                    id="skill-desc"
+                    value={newDesc}
+                    onChange={(e) => setNewDesc(e.target.value)}
+                    placeholder="Safely validate and apply NixOS flake changes"
+                  />
+                </div>
+                <DialogFooter>
+                  <Button type="submit" disabled={!newSlug.trim() || createMutation.isPending}>
+                    {createMutation.isPending ? "Creating..." : "Create"}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
+        </div>
+
+        {error && (
+          <Alert variant="destructive">
+            <WarningCircleIcon className="size-4" />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {listQuery.isLoading ? (
+          <Skeleton className="h-72 w-full rounded-xl" />
+        ) : skills.length === 0 ? (
+          <Card>
+            <CardContent className="py-10">
+              <Empty className="border-0">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <BookOpenIcon className="size-5" />
+                  </EmptyMedia>
+                  <EmptyTitle>No skills yet</EmptyTitle>
+                  <EmptyDescription>
+                    Create a skill here or ask Zhermex to save reusable workflows using{" "}
+                    <code>skill_manage</code>.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-[240px_1fr]">
+            <div className="space-y-1.5">
+              {skills.map((skill) => {
+                const active = skill.slug === selectedSlug;
+                return (
+                  <button
+                    key={skill.slug}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSlug(skill.slug);
+                      setDirty(false);
+                      setSaved(false);
+                    }}
+                    className={`w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                      active
+                        ? "border-primary/50 bg-accent text-accent-foreground"
+                        : "border-border bg-card hover:bg-muted/50"
+                    }`}
+                  >
+                    <div className="truncate font-mono text-xs font-medium">{skill.slug}</div>
+                    {skill.description && (
+                      <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                        {skill.description}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedSlug && (
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="font-mono text-sm">{selectedSlug}/SKILL.md</CardTitle>
+                    <CardDescription className="mt-1 flex flex-wrap gap-1">
+                      {(detailQuery.data?.files ?? []).map((f) => (
+                        <Badge key={f} variant="outline" className="font-mono text-[10px]">
+                          {f}
+                        </Badge>
+                      ))}
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      disabled={!dirty || saveMutation.isPending}
+                      onClick={() => saveMutation.mutate()}
+                    >
+                      {saved ? (
+                        <>
+                          <CheckIcon className="size-4" />
+                          <span>Saved</span>
+                        </>
+                      ) : (
+                        <>
+                          <FloppyDiskIcon className="size-4" />
+                          <span>Save</span>
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      title="Delete skill"
+                      disabled={deleteMutation.isPending}
+                      onClick={() => deleteMutation.mutate(selectedSlug)}
+                    >
+                      <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <Textarea
+                    value={editorContent}
+                    onChange={(e) => {
+                      setEditorContent(e.target.value);
+                      setDirty(true);
+                      setSaved(false);
+                    }}
+                    rows={18}
+                    className="min-h-80 font-mono text-base md:text-xs"
+                  />
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

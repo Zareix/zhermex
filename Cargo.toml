@@ -54,4 +54,8 @@ mime_guess = "2"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
 regex = "1"
+ignore = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+base64 = "0.22"
 tempfile = "3"
