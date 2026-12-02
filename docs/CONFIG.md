@@ -50,9 +50,9 @@ notifiers:
 ```yaml
 tools:
   web_fetch:
-    provider: donsetch         # builtin (défaut) | donsetch | none
-    donsetch_command: donsetch # binaire dans PATH ou chemin absolu
-    donsetch_args: []          # flags supplémentaires optionnels (ex: ["--tier2", "off"])
+    provider: builtin          # builtin (défaut) | command | none
+    command: ""                # pour provider: command (ex: "curl -sL ${URL}" ou "defuddle parse ${URL} --md")
+    args: []                   # arguments supplémentaires optionnels (supporte ${URL} et ${ENV_VAR})
 ```
 
 ## Backups automatiques & Validation

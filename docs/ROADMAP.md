@@ -45,7 +45,7 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
   - `session_search` (FTS5) + `session_read`
   - `config_read` / `config_patch` (validation schéma + backup `backups/` + hot-reload)
 - [x] Multimodal, Web & Notifications :
-  - `web_fetch` modulaire via `WebFetchProvider` configurable (`builtin` Rust HTTP→Markdown, `donsetch` CLI local, ou `none`)
+  - `web_fetch` modulaire via `WebFetchProvider` configurable (`builtin` Rust HTTP→Markdown, `command` CLI personnalisée, ou `none`)
   - `vision_analyze` (appel `vision_model` sur fichier local / URL)
   - `Notifier` trait + `WebhookNotifier` (templating JSON compatible **Bark**) + outil `notify` + hook `on_long_run_secs`.
 - [x] Webapp : affichage riche des tool calls dans le chat (`Trace` + `CodeBlock` repliés par défaut), recherche globale FTS5, pages `/memory`, `/skills`, `/settings` (formulaires structurés TanStack Form + shadcn Base UI + onglet Raw YAML).

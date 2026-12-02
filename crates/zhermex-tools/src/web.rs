@@ -10,7 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
-use zhermex_core::config::{WebFetchProviderKind, WebFetchToolConfig, interpolate_env};
+use zhermex_core::config::{
+    WebFetchProviderKind, WebFetchToolConfig, interpolate_env, interpolate_env_with,
+};
 use zhermex_core::traits::{
     Tool, ToolContext, ToolDefinition, ToolOutput, WebFetchProvider, WebFetchRequest,
     WebFetchResult,
@@ -21,7 +23,77 @@ const DEFAULT_MAX_CHARS: usize = 30_000;
 const MAX_ALLOWED_CHARS: usize = 100_000;
 const MAX_DOWNLOAD_BYTES: usize = 2 * 1024 * 1024;
 const BUILTIN_FETCH_TIMEOUT_SECS: u64 = 20;
-const DONSETCH_TIMEOUT_SECS: u64 = 90;
+const COMMAND_TIMEOUT_SECS: u64 = 90;
+
+/// Splits a command string into `[program, arg1, arg2, ...]`, supporting single and double quotes.
+pub fn split_command_line(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in input.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+                has_token = true;
+            }
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escaped = true,
+                _ => {
+                    current.push(ch);
+                    has_token = true;
+                }
+            }
+            continue;
+        }
+
+        match ch {
+            '\\' => {
+                escaped = true;
+                has_token = true;
+            }
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    tokens.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            _ => {
+                current.push(ch);
+                has_token = true;
+            }
+        }
+    }
+
+    if has_token {
+        tokens.push(current);
+    }
+
+    tokens
+}
 
 /// Built-in lightweight Rust HTTP GET + HTML-to-Markdown provider.
 pub struct BuiltinWebFetchProvider;
@@ -152,103 +224,68 @@ impl WebFetchProvider for BuiltinWebFetchProvider {
     }
 }
 
-/// DonSeTch CLI provider (`donsetch fetch <url> ...`).
-pub struct DonsetchWebFetchProvider {
+/// Generic CLI command provider for `web_fetch`.
+///
+/// Supports `${URL}` interpolation inside `command` or `args`; if `${URL}` is omitted,
+/// the requested URL is appended as the final argument. Also sets `ZHERMEX_FETCH_URL`.
+pub struct CommandWebFetchProvider {
     command: String,
-    extra_args: Vec<String>,
+    args: Vec<String>,
     env: BTreeMap<String, String>,
 }
 
-impl DonsetchWebFetchProvider {
-    pub fn new(command: String, extra_args: Vec<String>, env: BTreeMap<String, String>) -> Self {
-        let cmd = if command.trim().is_empty() {
-            "donsetch".to_string()
-        } else {
-            command.trim().to_string()
-        };
-        Self {
-            command: cmd,
-            extra_args,
-            env,
-        }
+impl CommandWebFetchProvider {
+    pub fn new(command: String, args: Vec<String>, env: BTreeMap<String, String>) -> Self {
+        Self { command, args, env }
     }
 
-    pub fn build_cli_args(&self, req: &WebFetchRequest) -> Vec<String> {
-        let mut args = vec!["fetch".to_string(), req.url.trim().to_string()];
-
-        if let Some(focus) = req
-            .focus
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            args.push("--focus".to_string());
-            args.push(focus.to_string());
-        }
-        if req.toc {
-            args.push("--toc".to_string());
-        }
-        if let Some(section) = req
-            .section
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            args.push("--section".to_string());
-            args.push(section.to_string());
-        }
-        for pattern in &req.must_contain {
-            let trimmed = pattern.trim();
-            if !trimmed.is_empty() {
-                args.push("--must-contain".to_string());
-                args.push(trimmed.to_string());
-            }
-        }
-        if let Some(max_chars) = req.max_chars {
-            args.push("--max-chars".to_string());
-            args.push(max_chars.clamp(500, MAX_ALLOWED_CHARS).to_string());
-        }
-        if let Some(offset) = req.offset {
-            args.push("--offset".to_string());
-            args.push(offset.to_string());
-        }
-        if req.links {
-            args.push("--links".to_string());
-        }
-        if let Some(transcript) = req
-            .transcript
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if transcript.eq_ignore_ascii_case("true") {
-                args.push("--transcript".to_string());
-            } else if !transcript.eq_ignore_ascii_case("false") {
-                args.push(format!("--transcript={transcript}"));
-            }
-        }
-        if let Some(tier2) = req.tier2.as_deref().map(str::trim)
-            && matches!(tier2, "auto" | "force" | "off")
-        {
-            args.push("--tier2".to_string());
-            args.push(tier2.to_string());
-        }
-
-        for extra in &self.extra_args {
+    pub fn build_invocation(&self, url: &str) -> Result<(String, Vec<String>)> {
+        let mut raw_tokens = split_command_line(&self.command);
+        for extra in &self.args {
             let trimmed = extra.trim();
             if !trimmed.is_empty() {
-                args.push(trimmed.to_string());
+                raw_tokens.push(trimmed.to_string());
             }
         }
 
-        args
+        if raw_tokens.is_empty() {
+            return Err(ZhermexError::Config(
+                "tools.web_fetch.command is empty; configure a command in Settings -> Web Fetch"
+                    .to_string(),
+            ));
+        }
+
+        let mut url_injected = false;
+        let resolved: Vec<String> = raw_tokens
+            .into_iter()
+            .map(|token| {
+                if token.contains("${URL}") {
+                    url_injected = true;
+                }
+                interpolate_env_with(&token, |key| {
+                    if key == "URL" {
+                        Some(url.to_string())
+                    } else {
+                        std::env::var(key).ok()
+                    }
+                })
+            })
+            .collect();
+
+        let program = resolved[0].clone();
+        let mut args = resolved[1..].to_vec();
+        if !url_injected {
+            args.push(url.to_string());
+        }
+
+        Ok((program, args))
     }
 }
 
 #[async_trait]
-impl WebFetchProvider for DonsetchWebFetchProvider {
+impl WebFetchProvider for CommandWebFetchProvider {
     fn name(&self) -> &'static str {
-        "donsetch"
+        "command"
     }
 
     async fn fetch(
@@ -256,11 +293,25 @@ impl WebFetchProvider for DonsetchWebFetchProvider {
         req: WebFetchRequest,
         cancel: CancellationToken,
     ) -> Result<WebFetchResult> {
-        let cli_args = self.build_cli_args(&req);
-        let resolved_cmd = interpolate_env(&self.command);
+        let url = req.url.trim();
+        let max_chars = req
+            .max_chars
+            .unwrap_or(DEFAULT_MAX_CHARS)
+            .clamp(500, MAX_ALLOWED_CHARS);
 
-        let mut cmd = Command::new(&resolved_cmd);
-        cmd.args(&cli_args)
+        let (program, args) = match self.build_invocation(url) {
+            Ok(inv) => inv,
+            Err(e) => {
+                return Ok(WebFetchResult {
+                    content: e.to_string(),
+                    is_error: true,
+                });
+            }
+        };
+
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
+            .env("ZHERMEX_FETCH_URL", url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -275,14 +326,14 @@ impl WebFetchProvider for DonsetchWebFetchProvider {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(WebFetchResult {
                     content: format!(
-                        "DonSeTch binary '{resolved_cmd}' was not found in PATH. Install it (e.g. `npm install -g donsetch` or `brew tap dondai44423/donsetch && brew install donsetch`) or set `tools.web_fetch.donsetch_command` to the executable path in Settings."
+                        "web_fetch command executable '{program}' was not found in PATH. Check `tools.web_fetch.command` in Settings."
                     ),
                     is_error: true,
                 });
             }
             Err(e) => {
                 return Ok(WebFetchResult {
-                    content: format!("Failed to start donsetch command '{resolved_cmd}': {e}"),
+                    content: format!("Failed to start web_fetch command '{program}': {e}"),
                     is_error: true,
                 });
             }
@@ -291,22 +342,22 @@ impl WebFetchProvider for DonsetchWebFetchProvider {
         let output = tokio::select! {
             _ = cancel.cancelled() => {
                 return Ok(WebFetchResult {
-                    content: "web_fetch (donsetch) cancelled".to_string(),
+                    content: "web_fetch command cancelled".to_string(),
                     is_error: true,
                 });
             }
-            res = tokio::time::timeout(Duration::from_secs(DONSETCH_TIMEOUT_SECS), child.wait_with_output()) => {
+            res = tokio::time::timeout(Duration::from_secs(COMMAND_TIMEOUT_SECS), child.wait_with_output()) => {
                 match res {
                     Ok(Ok(out)) => out,
                     Ok(Err(e)) => {
                         return Ok(WebFetchResult {
-                            content: format!("Error waiting for donsetch process: {e}"),
+                            content: format!("Error waiting for web_fetch command: {e}"),
                             is_error: true,
                         });
                     }
                     Err(_) => {
                         return Ok(WebFetchResult {
-                            content: format!("donsetch fetch timed out after {DONSETCH_TIMEOUT_SECS}s"),
+                            content: format!("web_fetch command timed out after {COMMAND_TIMEOUT_SECS}s"),
                             is_error: true,
                         });
                     }
@@ -323,7 +374,7 @@ impl WebFetchProvider for DonsetchWebFetchProvider {
                 .code()
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "signal".to_string());
-            let mut msg = format!("donsetch fetch exited with code {code}");
+            let mut msg = format!("web_fetch command exited with code {code}");
             if !stderr.is_empty() {
                 msg.push_str("\n\n");
                 msg.push_str(&stderr);
@@ -338,13 +389,20 @@ impl WebFetchProvider for DonsetchWebFetchProvider {
             });
         }
 
-        let content = if !stdout.is_empty() {
+        let mut content = if !stdout.is_empty() {
             stdout
         } else if !stderr.is_empty() {
             stderr
         } else {
-            "(empty response from donsetch)".to_string()
+            "(empty response from web_fetch command)".to_string()
         };
+
+        if content.chars().count() > max_chars {
+            content = content.chars().take(max_chars).collect();
+            content.push_str(&format!(
+                "\n\n[... content truncated at {max_chars} chars ...]"
+            ));
+        }
 
         Ok(WebFetchResult {
             content,
@@ -367,38 +425,14 @@ impl WebFetchTool {
                 kind: WebFetchProviderKind::Builtin,
                 provider: Arc::new(BuiltinWebFetchProvider),
             }),
-            WebFetchProviderKind::Donsetch => Some(Self {
-                kind: WebFetchProviderKind::Donsetch,
-                provider: Arc::new(DonsetchWebFetchProvider::new(
-                    cfg.donsetch_command.clone(),
-                    cfg.donsetch_args.clone(),
+            WebFetchProviderKind::Command => Some(Self {
+                kind: WebFetchProviderKind::Command,
+                provider: Arc::new(CommandWebFetchProvider::new(
+                    cfg.command.clone(),
+                    cfg.args.clone(),
                     env,
                 )),
             }),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum TranscriptArg {
-    Bool(bool),
-    Lang(String),
-}
-
-impl TranscriptArg {
-    fn into_option(self) -> Option<String> {
-        match self {
-            Self::Bool(true) => Some("true".to_string()),
-            Self::Bool(false) => None,
-            Self::Lang(s) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("false") {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                }
-            }
         }
     }
 }
@@ -410,62 +444,27 @@ struct WebFetchArgs {
     max_chars: Option<usize>,
     #[serde(default)]
     raw: bool,
-    #[serde(default)]
-    focus: Option<String>,
-    #[serde(default)]
-    toc: bool,
-    #[serde(default)]
-    section: Option<String>,
-    #[serde(default)]
-    must_contain: Vec<String>,
-    #[serde(default)]
-    offset: Option<usize>,
-    #[serde(default)]
-    links: bool,
-    #[serde(default)]
-    transcript: Option<TranscriptArg>,
-    #[serde(default)]
-    tier2: Option<String>,
 }
 
 #[async_trait]
 impl Tool for WebFetchTool {
     fn definition(&self) -> ToolDefinition {
         match self.kind {
-            WebFetchProviderKind::Donsetch => ToolDefinition {
+            WebFetchProviderKind::Command => ToolDefinition {
                 name: "web_fetch".to_string(),
-                description: "Fetch a web page, PDF, YouTube video, or structured site record via DonSeTch and return clean Markdown. Supports targeted extraction with `focus`, `toc`, `section`, `must_contain`, pagination (`offset`), and optional YouTube `transcript`.".to_string(),
+                description: "Fetch a web page or URL using the profile's configured custom CLI fetch command and return its output.".to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "url": { "type": "string", "description": "Absolute http:// or https:// URL to fetch" },
-                        "focus": { "type": "string", "description": "Extract only the passages most relevant to this query/topic (saves tokens; mutually exclusive with toc and must_contain)" },
-                        "toc": { "type": "boolean", "description": "Return only the heading table of contents with sN section IDs" },
-                        "section": { "type": "string", "description": "Read a specific section by sN ID or heading title" },
-                        "must_contain": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Up to 8 phrases or /regex/ patterns to verify on the page"
-                        },
-                        "max_chars": { "type": "integer", "minimum": 500, "maximum": 100000, "description": "Maximum characters to return" },
-                        "offset": { "type": "integer", "minimum": 0, "description": "Character offset to continue reading a paginated response" },
-                        "links": { "type": "boolean", "description": "Keep full citation URLs in Markdown links" },
-                        "transcript": {
-                            "oneOf": [{ "type": "boolean" }, { "type": "string" }],
-                            "description": "For YouTube videos: true for default captions or a BCP-47 language code (e.g. 'fr', 'en')"
-                        },
-                        "tier2": {
-                            "type": "string",
-                            "enum": ["auto", "force", "off"],
-                            "description": "Browser fallback control: auto (default), force, or off"
-                        }
+                        "max_chars": { "type": "integer", "minimum": 500, "maximum": 100000, "description": "Maximum characters to return (default 30000)" }
                     },
                     "required": ["url"]
                 }),
             },
             WebFetchProviderKind::Builtin | WebFetchProviderKind::None => ToolDefinition {
                 name: "web_fetch".to_string(),
-                description: "Fetch a web page or HTTP endpoint (GET) and extract readable text/markdown, JSON, or raw content. Use MCP browser tools (e.g. bladebro) if JS rendering or interaction is required.".to_string(),
+                description: "Fetch a web page or HTTP endpoint (GET) and extract readable text/markdown, JSON, or raw content. Use MCP tools if JS rendering or browser interaction is required.".to_string(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -495,14 +494,6 @@ impl Tool for WebFetchTool {
             url: url.to_string(),
             max_chars: parsed.max_chars,
             raw: parsed.raw,
-            focus: parsed.focus,
-            toc: parsed.toc,
-            section: parsed.section,
-            must_contain: parsed.must_contain,
-            offset: parsed.offset,
-            links: parsed.links,
-            transcript: parsed.transcript.and_then(TranscriptArg::into_option),
-            tier2: parsed.tier2,
         };
 
         let res = self.provider.fetch(req, ctx.cancel.clone()).await?;
@@ -666,56 +657,38 @@ mod tests {
     }
 
     #[test]
-    fn donsetch_builds_expected_cli_args() {
-        let provider = DonsetchWebFetchProvider::new(
-            "donsetch".to_string(),
-            vec!["--lang".to_string(), "fr-FR".to_string()],
+    fn command_provider_splits_and_interpolates_url_placeholder() {
+        // Appends URL when ${URL} is omitted
+        let p1 = CommandWebFetchProvider::new(
+            "npx -y donsetch fetch".to_string(),
+            vec!["--links".to_string()],
             BTreeMap::new(),
         );
-        let args = provider.build_cli_args(&WebFetchRequest {
-            url: "https://example.com/docs".to_string(),
-            focus: Some("installation".to_string()),
-            section: Some("s2".to_string()),
-            must_contain: vec!["cargo".to_string()],
-            max_chars: Some(8000),
-            offset: Some(100),
-            links: true,
-            transcript: Some("fr".to_string()),
-            tier2: Some("off".to_string()),
-            ..Default::default()
-        });
+        let (prog1, args1) = p1.build_invocation("https://example.com").unwrap();
+        assert_eq!(prog1, "npx");
         assert_eq!(
-            args,
-            vec![
-                "fetch",
-                "https://example.com/docs",
-                "--focus",
-                "installation",
-                "--section",
-                "s2",
-                "--must-contain",
-                "cargo",
-                "--max-chars",
-                "8000",
-                "--offset",
-                "100",
-                "--links",
-                "--transcript=fr",
-                "--tier2",
-                "off",
-                "--lang",
-                "fr-FR",
-            ]
+            args1,
+            vec!["-y", "donsetch", "fetch", "--links", "https://example.com"]
         );
+
+        // Interpolates ${URL} in place when present
+        let p2 = CommandWebFetchProvider::new(
+            "defuddle parse ${URL} --md".to_string(),
+            vec![],
+            BTreeMap::new(),
+        );
+        let (prog2, args2) = p2.build_invocation("https://example.com/a").unwrap();
+        assert_eq!(prog2, "defuddle");
+        assert_eq!(args2, vec!["parse", "https://example.com/a", "--md"]);
     }
 
     #[tokio::test]
-    async fn donsetch_provider_executes_configured_binary_and_handles_missing_binary() {
+    async fn command_provider_executes_and_handles_missing_binary() {
         let dir = tempdir().unwrap();
-        let script_path = dir.path().join("fake-donsetch.sh");
+        let script_path = dir.path().join("fake-fetch.sh");
         std::fs::write(
             &script_path,
-            "#!/usr/bin/env sh\necho \"MOCK_DONSETCH:$*:$TEST_ENV_VAR\"\n",
+            "#!/usr/bin/env sh\necho \"MOCK_CMD:$*:$ZHERMEX_FETCH_URL:$TEST_ENV_VAR\"\n",
         )
         .unwrap();
         let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
@@ -723,13 +696,12 @@ mod tests {
         std::fs::set_permissions(&script_path, perms).unwrap();
 
         let cfg = WebFetchToolConfig {
-            provider: WebFetchProviderKind::Donsetch,
-            donsetch_command: script_path.to_string_lossy().into_owned(),
-            donsetch_args: vec!["--tier2".to_string(), "off".to_string()],
+            provider: WebFetchProviderKind::Command,
+            command: format!("sh '{}' --mode md ${{URL}}", script_path.display()),
+            args: vec!["--extra".to_string()],
         };
         let env = BTreeMap::from([("TEST_ENV_VAR".to_string(), "ok42".to_string())]);
-        let tool = WebFetchTool::from_config(&cfg, env).expect("donsetch tool should build");
-        assert!(tool.definition().description.contains("DonSeTch"));
+        let tool = WebFetchTool::from_config(&cfg, env).expect("command tool should build");
 
         let ctx = ToolContext {
             profile_slug: "default".to_string(),
@@ -741,20 +713,13 @@ mod tests {
         };
 
         let out = tool
-            .execute(
-                &ctx,
-                json!({
-                    "url": "https://example.com",
-                    "focus": "pricing",
-                    "links": true
-                }),
-            )
+            .execute(&ctx, json!({ "url": "https://example.com" }))
             .await
             .unwrap();
         assert!(!out.is_error);
         assert_eq!(
             out.content,
-            "MOCK_DONSETCH:fetch https://example.com --focus pricing --links --tier2 off:ok42"
+            "MOCK_CMD:--mode md https://example.com --extra:https://example.com:ok42"
         );
 
         let none_cfg = WebFetchToolConfig {
@@ -764,9 +729,9 @@ mod tests {
         assert!(WebFetchTool::from_config(&none_cfg, BTreeMap::new()).is_none());
 
         let missing_cfg = WebFetchToolConfig {
-            provider: WebFetchProviderKind::Donsetch,
-            donsetch_command: "definitely-not-a-real-donsetch-binary-xyz".to_string(),
-            donsetch_args: vec![],
+            provider: WebFetchProviderKind::Command,
+            command: "definitely-not-a-real-fetch-binary-xyz".to_string(),
+            args: vec![],
         };
         let missing_tool =
             WebFetchTool::from_config(&missing_cfg, BTreeMap::new()).expect("tool builds");
@@ -775,6 +740,6 @@ mod tests {
             .await
             .unwrap();
         assert!(missing_out.is_error);
-        assert!(missing_out.content.contains("was not found in PATH"));
+        assert!(missing_out.content.contains("was not found"));
     }
 }

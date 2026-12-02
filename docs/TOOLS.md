@@ -20,7 +20,7 @@ Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs 
 | `session_read` | `session_id`, `limit?` | Lit les messages d'une session passée. |
 | `config_read` | `scope?` (`profile` \| `global`) | Lit `profile.yaml` ou `config.yaml` (secrets littéraux masqués). |
 | `config_patch` | `scope?`, `patch` | Fusionne un patch JSON sur la config, valide le schéma, crée un backup et recharge. |
-| `web_fetch` | `url`, `max_chars?`, `raw?` *(ou `focus?`, `toc?`, `section?`, `must_contain?`, `offset?`, `links?`, `transcript?`, `tier2?` avec DonSeTch)* | Récupère une page web via le `WebFetchProvider` configuré (`builtin` Rust HTTP→Markdown, `donsetch` CLI local, ou `none` pour désactiver si servi par MCP). |
+| `web_fetch` | `url`, `max_chars?`, `raw?` | Récupère une page web via le `WebFetchProvider` configuré (`builtin` Rust HTTP→Markdown, `command` CLI personnalisée avec `${URL}`, ou `none` pour désactiver si servi par MCP ex: DonSeTch). |
 | `vision_analyze` | `image`, `prompt?` | Analyse une image locale (base64) ou URL via `vision_model`. |
 | `notify` | `title`, `body`, `url?`, `group?`, `notifier?` | Envoie une notification push via un notifier configuré (ex: Bark). |
 | `cron_manage` | `action`, `id?`, `name?`, `schedule?`, `timezone?`, `kind?`, `prompt?`, `command?`, `preflight?`, `skills?` | Crée, met à jour, met en pause, reprend, supprime, consulte l'historique ou déclenche manuellement les crons (`prompt` ou `script` 0 token). |

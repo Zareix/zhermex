@@ -180,27 +180,19 @@ pub struct ToolsConfig {
 pub enum WebFetchProviderKind {
     #[default]
     Builtin,
-    Donsetch,
+    #[serde(alias = "donsetch")]
+    Command,
     None,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct WebFetchToolConfig {
     pub provider: WebFetchProviderKind,
-    pub donsetch_command: String,
-    #[serde(default)]
-    pub donsetch_args: Vec<String>,
-}
-
-impl Default for WebFetchToolConfig {
-    fn default() -> Self {
-        Self {
-            provider: WebFetchProviderKind::Builtin,
-            donsetch_command: "donsetch".to_string(),
-            donsetch_args: Vec::new(),
-        }
-    }
+    #[serde(alias = "donsetch_command")]
+    pub command: String,
+    #[serde(default, alias = "donsetch_args")]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -173,22 +173,6 @@ pub struct WebFetchRequest {
     pub max_chars: Option<usize>,
     #[serde(default)]
     pub raw: bool,
-    #[serde(default)]
-    pub focus: Option<String>,
-    #[serde(default)]
-    pub toc: bool,
-    #[serde(default)]
-    pub section: Option<String>,
-    #[serde(default)]
-    pub must_contain: Vec<String>,
-    #[serde(default)]
-    pub offset: Option<usize>,
-    #[serde(default)]
-    pub links: bool,
-    #[serde(default)]
-    pub transcript: Option<String>,
-    #[serde(default)]
-    pub tier2: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

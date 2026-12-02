@@ -66,9 +66,9 @@ interface ProfileFormValues {
   visionProvider: string;
   visionModelName: string;
   compactionThreshold: number;
-  webFetchProvider: "builtin" | "donsetch" | "none";
-  donsetchCommand: string;
-  donsetchArgs: string;
+  webFetchProvider: "builtin" | "command" | "none";
+  webFetchCommand: string;
+  webFetchArgs: string;
   webSearchProvider: string;
   defaultNotifier: string;
   onLongRunSecs: string;
@@ -78,7 +78,7 @@ interface ProfileFormValues {
 
 const WEB_FETCH_PROVIDER_ITEMS: Record<ProfileFormValues["webFetchProvider"], string> = {
   builtin: "Built-in (Rust HTTP + HTML→Markdown)",
-  donsetch: "DonSeTch (CLI — stealth, PDF, focus/toc)",
+  command: "Custom CLI command",
   none: "Disabled (use MCP server instead)",
 };
 
@@ -93,8 +93,8 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
     visionModelName: p.vision_model?.name ?? p.model.name,
     compactionThreshold: p.context.compaction_threshold_tokens,
     webFetchProvider: p.tools.web_fetch?.provider ?? "builtin",
-    donsetchCommand: p.tools.web_fetch?.donsetch_command ?? "donsetch",
-    donsetchArgs: (p.tools.web_fetch?.donsetch_args ?? []).join(" "),
+    webFetchCommand: p.tools.web_fetch?.command ?? "",
+    webFetchArgs: (p.tools.web_fetch?.args ?? []).join(" "),
     webSearchProvider: p.tools.web_search.provider,
     defaultNotifier: p.notifications.default_notifier ?? "__none__",
     onLongRunSecs:
@@ -137,8 +137,8 @@ function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): Profile
     tools: {
       web_fetch: {
         provider: v.webFetchProvider,
-        donsetch_command: v.donsetchCommand.trim() || "donsetch",
-        donsetch_args: v.donsetchArgs
+        command: v.webFetchCommand.trim(),
+        args: v.webFetchArgs
           .trim()
           .split(/\s+/)
           .filter(Boolean),
@@ -392,7 +392,7 @@ function ProfileSettingsForm({
                     value={field.state.value}
                     items={WEB_FETCH_PROVIDER_ITEMS}
                     onValueChange={(val) => {
-                      if (val === "builtin" || val === "donsetch" || val === "none") {
+                      if (val === "builtin" || val === "command" || val === "none") {
                         field.handleChange(val);
                       }
                     }}
@@ -404,17 +404,15 @@ function ProfileSettingsForm({
                       <SelectItem value="builtin">
                         Built-in (Rust HTTP + HTML→Markdown)
                       </SelectItem>
-                      <SelectItem value="donsetch">
-                        DonSeTch (CLI — stealth, PDF, focus/toc)
-                      </SelectItem>
+                      <SelectItem value="command">Custom CLI command</SelectItem>
                       <SelectItem value="none">Disabled (use MCP server instead)</SelectItem>
                     </SelectContent>
                   </Select>
                   <FieldDescription>
                     <code>builtin</code> uses native Rust HTTP extraction;{" "}
-                    <code>donsetch</code> delegates to the local <code>donsetch fetch</code> binary
-                    with <code>focus</code>, <code>toc</code>, <code>section</code>, PDF &amp;
-                    YouTube transcript support.
+                    <code>command</code> runs any CLI tool (supports{" "}
+                    <code>{"${URL}"}</code> placeholder or appends the URL at the end);{" "}
+                    <code>none</code> disables the built-in tool (e.g. when using DonSeTch via MCP).
                   </FieldDescription>
                 </Field>
               )}
@@ -422,41 +420,44 @@ function ProfileSettingsForm({
 
             <form.Subscribe selector={(s) => s.values.webFetchProvider}>
               {(provider) =>
-                provider === "donsetch" ? (
+                provider === "command" ? (
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <form.Field name="donsetchCommand">
+                    <form.Field name="webFetchCommand">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="donsetch-command">DonSeTch command</FieldLabel>
+                          <FieldLabel htmlFor="web-fetch-command">Command</FieldLabel>
                           <Input
-                            id="donsetch-command"
+                            id="web-fetch-command"
                             value={field.state.value}
                             onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="donsetch"
+                            placeholder="curl -sL ${URL}"
                             className="font-mono"
                           />
                           <FieldDescription>
-                            Executable in <code>PATH</code> or absolute path to the{" "}
-                            <code>donsetch</code> binary.
+                            Any executable or multi-word command (e.g.{" "}
+                            <code>{"defuddle parse ${URL} --md"}</code>,{" "}
+                            <code>npx -y donsetch fetch</code>). Also exposes{" "}
+                            <code>ZHERMEX_FETCH_URL</code>.
                           </FieldDescription>
                         </Field>
                       )}
                     </form.Field>
-                    <form.Field name="donsetchArgs">
+                    <form.Field name="webFetchArgs">
                       {(field) => (
                         <Field>
-                          <FieldLabel htmlFor="donsetch-args">
-                            Extra CLI arguments (optional)
+                          <FieldLabel htmlFor="web-fetch-args">
+                            Extra arguments (optional)
                           </FieldLabel>
                           <Input
-                            id="donsetch-args"
+                            id="web-fetch-args"
                             value={field.state.value}
                             onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="--tier2 auto"
+                            placeholder="--md"
                             className="font-mono"
                           />
                           <FieldDescription>
-                            Space-separated flags appended to <code>donsetch fetch</code>.
+                            Space-separated flags appended to the command (supports{" "}
+                            <code>{"${URL}"}</code> and <code>{"${ENV_VAR}"}</code>).
                           </FieldDescription>
                         </Field>
                       )}

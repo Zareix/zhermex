@@ -138,16 +138,8 @@ function summarizeToolCall(name: string, args: unknown): string {
       return `Patch ${str("scope") || "profile"} config`;
     case "vision_analyze":
       return str("image") ? `Analyze image ${clip(str("image"), 40)}` : "Analyze image";
-    case "web_fetch": {
-      const url = str("url");
-      if (!url) return "Fetch web page";
-      const focus = str("focus");
-      const section = str("section");
-      if (focus) return `Fetch ${clip(url, 36)} · focus "${clip(focus, 20)}"`;
-      if (obj.toc === true) return `Fetch ${clip(url, 42)} · toc`;
-      if (section) return `Fetch ${clip(url, 38)} · ${clip(section, 16)}`;
-      return `Fetch ${clip(url, 48)}`;
-    }
+    case "web_fetch":
+      return str("url") ? `Fetch ${clip(str("url"), 48)}` : "Fetch web page";
     case "notify":
       return str("title") ? `Notify "${clip(str("title"), 40)}"` : "Send notification";
     case "cron_manage":
