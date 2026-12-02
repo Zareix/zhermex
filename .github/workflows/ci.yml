@@ -1,49 +1,83 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
-    branches: [main]
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check-and-test:
+  backend-format:
+    name: Backend format
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          bun-version: latest
+          components: rustfmt
+      - run: cargo fmt --all -- --check
 
-      - name: Install & build web
-        working-directory: web
-        run: |
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun run build
-
-      - name: Setup uv (for execute_code test)
-        uses: astral-sh/setup-uv@v5
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+  backend-lint:
+    name: Backend lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: mkdir -p web/dist
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+  backend-test:
+    name: Backend test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: mkdir -p web/dist
+      - run: cargo test --workspace
 
-      - name: Format check
-        run: cargo fmt --all -- --check
+  frontend-typecheck:
+    name: Frontend typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - working-directory: web
+        run: bun install --frozen-lockfile
+      - working-directory: web
+        run: bun run typecheck
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+  frontend-build:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - working-directory: web
+        run: bun install --frozen-lockfile
+      - working-directory: web
+        run: bun run build
 
-      - name: Cargo test
-        run: cargo test --workspace
+  docker:
+    name: Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
