@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -52,15 +52,9 @@ import { ApiClientError, type MessageRecord, api } from "@/lib/api";
 import { useSessionStream } from "@/lib/stream";
 
 function ReasoningTrace({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = useState(streaming);
-
-  useEffect(() => {
-    if (streaming) setOpen(true);
-  }, [streaming]);
-
   return (
     <Trace>
-      <TraceCollapsible open={open} onOpenChange={setOpen}>
+      <TraceCollapsible defaultOpen={false}>
         <TraceCollapsibleTrigger>
           <TraceLine status={streaming ? "running" : undefined}>
             <TraceIcon>

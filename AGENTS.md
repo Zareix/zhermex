@@ -58,7 +58,7 @@ zhermex/
   - **Base UI uniquement** (`@base-ui/react`) — **ne pas installer Radix UI**.
   - **Phosphor Icons uniquement** (`@phosphor-icons/react`) — **ne pas installer `lucide-react`**.
   - **Logo Zhermex** : `BrainIcon` avec `weight="duotone"`.
-  - **UI de Chat / Agent** : privilégier systématiquement les composants officiels **shadcn/ui AI Elements** (`MessageScroller`, `Message`, `Bubble`, `Trace`, `InputGroup`, `Sidebar`, `Empty`, `Alert`, `Collapsible`, etc.) plutôt que des implémentations custom.
+  - **UI de Chat / Agent** : privilégier systématiquement les composants officiels **shadcn/ui AI Elements** (`MessageScroller`, `Message`, `Bubble`, `Trace`, `InputGroup`, `Sidebar`, `Empty`, `Alert`, `Collapsible`, etc.) plutôt que des implémentations custom. Tous les blocs **thinking** et **tool calls** doivent être **repliés par défaut** (`defaultOpen={false}`), même pendant le streaming.
 - **UX & Mobile-first** :
   - Thème 3 modes obligatoire : **`system` (défaut) / `light` / `dark`** avec script anti-FOUC dans `index.html`.
   - Sidebar séparée en 2 zones : **Chat & N dernières sessions** en haut, **Configuration** (`Memory & Soul`, `Skills`, `Crons`, `Settings`) en bas.
