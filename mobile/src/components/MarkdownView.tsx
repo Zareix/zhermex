@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { SelectableText } from 'app-selectabletext'
 import { Text, View } from 'nitro-ui-renderer'
 import { useTheme } from '../theme'
 
@@ -157,7 +158,7 @@ export function MarkdownView({ content, textColor }: MarkdownViewProps) {
         if (block.kind === 'heading') {
           const fontSize = block.level === 1 ? 20 : block.level === 2 ? 18 : 16
           return (
-            <Text
+            <SelectableText
               key={`h-${index}`}
               fontSize={fontSize}
               fontWeight="bold"
@@ -165,7 +166,7 @@ export function MarkdownView({ content, textColor }: MarkdownViewProps) {
               layout={{ marginTop: index === 0 ? 0 : 4 }}
             >
               {block.text}
-            </Text>
+            </SelectableText>
           )
         }
 
@@ -199,9 +200,9 @@ export function MarkdownView({ content, textColor }: MarkdownViewProps) {
               </View>
               <View layout={{ height: 1 }} style={{ background: colors.border }} />
               <View layout={{ padding: 10 }}>
-                <Text fontSize={13} lineHeight={18} color={colors.text}>
+                <SelectableText fontSize={13} lineHeight={18} color={colors.text} monospace>
                   {block.code.length > 0 ? block.code : ' '}
-                </Text>
+                </SelectableText>
               </View>
             </View>
           )
@@ -217,9 +218,14 @@ export function MarkdownView({ content, textColor }: MarkdownViewProps) {
                 layout={{ width: 3 }}
                 style={{ background: colors.border, cornerRadius: 2 }}
               />
-              <Text fontSize={14} lineHeight={20} color={colors.textMuted} layout={{ flex: 1 }}>
+              <SelectableText
+                fontSize={14}
+                lineHeight={20}
+                color={colors.textMuted}
+                layout={{ flex: 1 }}
+              >
                 {block.text}
-              </Text>
+              </SelectableText>
             </View>
           )
         }
@@ -235,14 +241,14 @@ export function MarkdownView({ content, textColor }: MarkdownViewProps) {
                   <Text fontSize={15} lineHeight={21} color={colors.textMuted}>
                     {item.marker}
                   </Text>
-                  <Text
+                  <SelectableText
                     fontSize={15}
                     lineHeight={21}
                     color={resolvedTextColor}
                     layout={{ flex: 1 }}
                   >
                     {item.text}
-                  </Text>
+                  </SelectableText>
                 </View>
               ))}
             </View>
@@ -260,9 +266,9 @@ export function MarkdownView({ content, textColor }: MarkdownViewProps) {
         }
 
         return (
-          <Text key={`p-${index}`} fontSize={15} lineHeight={21} color={resolvedTextColor}>
+          <SelectableText key={`p-${index}`} fontSize={15} lineHeight={21} color={resolvedTextColor}>
             {block.text}
-          </Text>
+          </SelectableText>
         )
       })}
     </View>

@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "selectabletext"
+  ],
+  "apple": {
+    "moduleName": "SelectableText"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "selectabletext"
+    ],
+    "cxxLibName": "SelectableText"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

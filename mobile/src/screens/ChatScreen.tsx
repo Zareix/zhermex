@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SelectableText } from 'app-selectabletext'
 import { isLiquidGlassSupported, LiquidGlassView } from 'nitro-ui-glass'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import {
@@ -534,9 +535,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
               cornerRadius: 20,
             }}
           >
-            <Text fontSize={16} lineHeight={22} color={colors.userBubbleText}>
+            <SelectableText fontSize={16} lineHeight={22} color={colors.userBubbleText}>
               {item.data.text}
-            </Text>
+            </SelectableText>
           </View>
         </View>
       ),
@@ -571,6 +572,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 subtitle={subtitle}
                 statusColor={statusColor}
                 content={formatToolBody(call.arguments, call.result?.content ?? '')}
+                monospace
                 open={Boolean(expandedRef.current[key])}
                 onToggle={() => toggleBlock(key)}
               />
@@ -608,6 +610,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 subtitle={tool.status}
                 statusColor={statusColor}
                 content={formatToolBody(tool.arguments, tool.output)}
+                monospace
                 open={Boolean(expandedRef.current[key])}
                 onToggle={() => toggleBlock(key)}
               />
@@ -633,9 +636,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
               cornerRadius: 14,
             }}
           >
-            <Text fontSize={13} color={colors.error}>
+            <SelectableText fontSize={13} color={colors.error}>
               {item.data.message}
-            </Text>
+            </SelectableText>
           </View>
         </View>
       ),

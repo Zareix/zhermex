@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isLiquidGlassSupported, LiquidGlassView } from 'nitro-ui-glass'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import {
   createListDataSource,
   GestureRecognizerState,
+  Image,
   Keyboard,
   List,
   LongPressGestureRecognizer,
@@ -18,7 +20,11 @@ import {
 import type { TextInput as NativeTextInput } from 'nitro-ui-renderer/hybrids'
 import { formatNetworkError, zhermexApi } from '../api/client'
 import type { SessionListItem, SessionSearchResult } from '../api/types'
-import { GlassButton } from '../components/GlassButton'
+import brainIcon from '../assets/icons/brain.svg'
+import closeIcon from '../assets/icons/close.svg'
+import composeIcon from '../assets/icons/compose.svg'
+import filterIcon from '../assets/icons/filter.svg'
+import searchIcon from '../assets/icons/search.svg'
 import { useAuth } from '../context/AuthContext'
 import type { ChatStackParamList } from '../navigation/types'
 import { useTheme } from '../theme'
@@ -27,12 +33,19 @@ type SessionRowData = {
   session: SessionListItem
   subtitle: string
   relativeTime: string
+  showDivider: boolean
+}
+
+type SearchResultRowData = {
+  result: SessionSearchResult
+  snippet: string
+  showDivider: boolean
 }
 
 type SessionRows = {
   heading: { label: string }
   session: SessionRowData
-  searchResult: SessionSearchResult
+  searchResult: SearchResultRowData
   empty: { message: string }
 }
 
@@ -60,13 +73,16 @@ function bucketLabel(iso: string): string {
   return 'Older'
 }
 
-function groupSessions(items: SessionListItem[]): ListItem<SessionRows>[] {
+function groupSessions(
+  items: SessionListItem[],
+  profileName: string,
+): ListItem<SessionRows>[] {
   if (items.length === 0) {
     return [
       {
         type: 'empty',
         key: 'empty-sessions',
-        data: { message: 'No conversations yet. Tap New chat to start.' },
+        data: { message: 'No conversations yet. Tap the compose button below to start.' },
       },
     ]
   }
@@ -74,7 +90,9 @@ function groupSessions(items: SessionListItem[]): ListItem<SessionRows>[] {
   const rows: ListItem<SessionRows>[] = []
   let currentBucket: string | null = null
 
-  for (const session of items) {
+  for (let i = 0; i < items.length; i += 1) {
+    const session = items[i]
+    if (!session) continue
     const label = bucketLabel(session.updated_at)
     if (label !== currentBucket) {
       currentBucket = label
@@ -84,6 +102,11 @@ function groupSessions(items: SessionListItem[]): ListItem<SessionRows>[] {
         data: { label },
       })
     }
+
+    const next = items[i + 1]
+    const nextBucket = next ? bucketLabel(next.updated_at) : null
+    const showDivider = nextBucket === label
+
     const subtitle = session.is_running
       ? 'Running…'
       : session.source === 'cron'
@@ -91,8 +114,9 @@ function groupSessions(items: SessionListItem[]): ListItem<SessionRows>[] {
         : session.model_override
           ? session.model_override
           : session.summary
-            ? 'Compacted chat'
-            : 'Chat'
+            ? `${profileName} · Compacted`
+            : profileName
+
     rows.push({
       type: 'session',
       key: session.id,
@@ -100,6 +124,7 @@ function groupSessions(items: SessionListItem[]): ListItem<SessionRows>[] {
         session,
         subtitle,
         relativeTime: formatRelativeTime(session.updated_at),
+        showDivider,
       },
     })
   }
@@ -107,7 +132,7 @@ function groupSessions(items: SessionListItem[]): ListItem<SessionRows>[] {
   return rows
 }
 
-function SessionRowCard({
+function SessionRow({
   row,
   onOpen,
   onActions,
@@ -117,7 +142,7 @@ function SessionRowCard({
   onActions: (session: SessionListItem) => void
 }) {
   const { colors } = useTheme()
-  const { session, subtitle, relativeTime } = row
+  const { session, subtitle, relativeTime, showDivider } = row
   const sessionRef = useRef(session)
   sessionRef.current = session
   const onOpenRef = useRef(onOpen)
@@ -130,7 +155,7 @@ function SessionRowCard({
     tap.onTap = () => onOpenRef.current(sessionRef.current)
 
     const longPress = new LongPressGestureRecognizer()
-    longPress.minimumPressDuration = 0.45
+    longPress.minimumPressDuration = 0.42
     longPress.onLongPress = (recognizer) => {
       if (recognizer.state === GestureRecognizerState.Began) {
         onActionsRef.current(sessionRef.current)
@@ -146,110 +171,167 @@ function SessionRowCard({
   }, [])
 
   return (
-    <View layout={{ paddingHorizontal: 16, paddingVertical: 4 }}>
+    <View>
       <View
         layout={{
-          paddingLeft: 14,
-          paddingRight: 8,
-          paddingVertical: 12,
-          borderWidth: 1,
+          paddingLeft: 16,
+          paddingRight: 10,
+          paddingVertical: 11,
           flexDirection: 'row',
           alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-        }}
-        style={{
-          background: colors.surface,
-          borderColor: colors.border,
-          cornerRadius: 14,
+          gap: 12,
         }}
       >
-        <View layout={{ flex: 1 }} gestureRecognizers={rowGestures}>
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            {session.is_running ? (
-              <View
-                layout={{ width: 8, height: 8 }}
-                style={{ background: colors.success, cornerRadius: 4 }}
-              />
-            ) : null}
-            <Text
-              fontSize={16}
-              fontWeight="semibold"
-              color={colors.text}
-              numberOfLines={1}
-              layout={{ flex: 1 }}
-            >
+        <View
+          layout={{
+            flex: 1,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 12,
+          }}
+          gestureRecognizers={rowGestures}
+        >
+          <View
+            layout={{
+              width: 38,
+              height: 38,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            style={{
+              background: colors.surfaceMuted,
+              cornerRadius: 11,
+            }}
+          >
+            <Image
+              image={brainIcon}
+              resizeMode="contain"
+              style={{ tintColor: session.source === 'cron' ? colors.warning : colors.text }}
+              layout={{ width: 21, height: 21 }}
+            />
+          </View>
+
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={16} fontWeight="semibold" color={colors.text} numberOfLines={1}>
               {session.title || 'Untitled session'}
             </Text>
-          </View>
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3 }}>
-            <Text fontSize={13} color={colors.textMuted} numberOfLines={1} layout={{ flex: 1 }}>
+            <Text fontSize={13} color={colors.textMuted} numberOfLines={1}>
               {subtitle}
             </Text>
-            <Text fontSize={12} color={colors.textMuted}>
+          </View>
+
+          <View layout={{ alignItems: 'flex-end', gap: 4, minWidth: 36 }}>
+            <Text fontSize={13} color={colors.textMuted}>
               {relativeTime}
             </Text>
+            {session.is_running ? (
+              <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                <View
+                  layout={{ width: 7, height: 7 }}
+                  style={{ background: colors.accent, cornerRadius: 4 }}
+                />
+                <Text fontSize={11} fontWeight="medium" color={colors.accent}>
+                  Live
+                </Text>
+              </View>
+            ) : null}
           </View>
         </View>
 
         <View
           layout={{
-            paddingHorizontal: 10,
+            paddingHorizontal: 6,
             paddingVertical: 8,
             alignItems: 'center',
             justifyContent: 'center',
           }}
           gestureRecognizers={menuTap}
         >
-          <Text fontSize={16} fontWeight="bold" color={colors.textMuted}>
+          <Text fontSize={15} fontWeight="bold" color={colors.textMuted} style={{ opacity: 0.6 }}>
             ⋯
           </Text>
         </View>
       </View>
+
+      {showDivider ? (
+        <View
+          layout={{ height: 1, marginLeft: 66, marginRight: 16 }}
+          style={{ background: colors.border, opacity: 0.55 }}
+        />
+      ) : null}
     </View>
   )
 }
 
-function SearchResultCard({
-  result,
+function SearchResultRow({
+  row,
   onOpen,
 }: {
-  result: SessionSearchResult
+  row: SearchResultRowData
   onOpen: (sessionId: string, title: string) => void
 }) {
   const { colors } = useTheme()
+  const resultRef = useRef(row.result)
+  resultRef.current = row.result
+  const onOpenRef = useRef(onOpen)
+  onOpenRef.current = onOpen
+
   const tap = useMemo(() => {
     const gesture = new TapGestureRecognizer()
-    gesture.onTap = () => onOpen(result.session_id, result.session_title || 'Chat')
+    gesture.onTap = () =>
+      onOpenRef.current(resultRef.current.session_id, resultRef.current.session_title || 'Chat')
     return [gesture]
-  }, [onOpen, result.session_id, result.session_title])
-
-  const cleanSnippet = result.snippet.replace(/<\/?mark>/g, '').trim()
+  }, [])
 
   return (
-    <View layout={{ paddingHorizontal: 16, paddingVertical: 4 }}>
+    <View>
       <View
-        layout={{ paddingHorizontal: 14, paddingVertical: 12, borderWidth: 1 }}
-        style={{
-          background: colors.surface,
-          borderColor: colors.border,
-          cornerRadius: 14,
+        layout={{
+          paddingHorizontal: 16,
+          paddingVertical: 11,
+          flexDirection: 'row',
+          alignItems: 'flex-start',
+          gap: 12,
         }}
         gestureRecognizers={tap}
       >
-        <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1}>
-          {result.session_title || 'Untitled session'}
-        </Text>
-        <Text
-          fontSize={13}
-          lineHeight={18}
-          color={colors.textMuted}
-          numberOfLines={2}
-          layout={{ marginTop: 4 }}
+        <View
+          layout={{
+            width: 34,
+            height: 34,
+            marginTop: 2,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          style={{
+            background: colors.surfaceMuted,
+            cornerRadius: 10,
+          }}
         >
-          {cleanSnippet}
-        </Text>
+          <Image
+            image={searchIcon}
+            resizeMode="contain"
+            style={{ tintColor: colors.textMuted }}
+            layout={{ width: 16, height: 16 }}
+          />
+        </View>
+
+        <View layout={{ flex: 1, gap: 3 }}>
+          <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1}>
+            {row.result.session_title || 'Untitled session'}
+          </Text>
+          <Text fontSize={13} lineHeight={18} color={colors.textMuted} numberOfLines={2}>
+            {row.snippet}
+          </Text>
+        </View>
       </View>
+
+      {row.showDivider ? (
+        <View
+          layout={{ height: 1, marginLeft: 62, marginRight: 16 }}
+          style={{ background: colors.border, opacity: 0.55 }}
+        />
+      ) : null}
     </View>
   )
 }
@@ -263,9 +345,12 @@ function createSessionsSource() {
         a.data.session.title === b.data.session.title &&
         a.data.session.is_running === b.data.session.is_running &&
         a.data.subtitle === b.data.subtitle &&
-        a.data.relativeTime === b.data.relativeTime,
+        a.data.relativeTime === b.data.relativeTime &&
+        a.data.showDivider === b.data.showDivider,
       searchResult: (a, b) =>
-        a.data.message_id === b.data.message_id && a.data.snippet === b.data.snippet,
+        a.data.result.message_id === b.data.result.message_id &&
+        a.data.snippet === b.data.snippet &&
+        a.data.showDivider === b.data.showDivider,
       empty: (a, b) => a.data.message === b.data.message,
     },
   })
@@ -282,13 +367,18 @@ export function SessionsScreen() {
   const [refreshing, setRefreshing] = useState(false)
   const [includeCrons, setIncludeCrons] = useState(true)
   const [hasRunningSession, setHasRunningSession] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const searchInputRef = useRef<NativeTextInput | null>(null)
 
+  const searchInputRef = useRef<NativeTextInput | null>(null)
+  const keyboardOpenRef = useRef(keyboardInset > 0)
+  keyboardOpenRef.current = keyboardInset > 0
+
+  const profileLabel = activeProfile?.display_name || 'Zhermex'
   const trimmedQuery = searchQuery.trim()
   const isSearching = trimmedQuery.length > 0
-  const showSearchDismiss = isSearching || keyboardInset > 0
+  const showSearchBar = searchOpen || isSearching
 
   const loadSessions = useCallback(
     async (silent = false) => {
@@ -297,14 +387,14 @@ export function SessionsScreen() {
       try {
         const items = await zhermexApi.listSessions(60, includeCrons)
         setHasRunningSession(items.some((s) => s.is_running))
-        dataSource.replaceData(groupSessions(items))
+        dataSource.replaceData(groupSessions(items, profileLabel))
       } catch (err) {
         setError(formatNetworkError(err))
       } finally {
         if (!silent) setRefreshing(false)
       }
     },
-    [dataSource, includeCrons],
+    [dataSource, includeCrons, profileLabel],
   )
 
   const runSearch = useCallback(
@@ -326,12 +416,16 @@ export function SessionsScreen() {
             {
               type: 'heading',
               key: 'heading-search',
-              data: { label: `Search results (${results.length})` },
+              data: { label: `Results (${results.length})` },
             },
-            ...results.map((r) => ({
+            ...results.map((result, idx) => ({
               type: 'searchResult' as const,
-              key: `${r.session_id}-${r.message_id}`,
-              data: r,
+              key: `${result.session_id}-${result.message_id}`,
+              data: {
+                result,
+                snippet: result.snippet.replace(/<\/?mark>/g, '').trim(),
+                showDivider: idx < results.length - 1,
+              },
             })),
           ])
         }
@@ -374,6 +468,14 @@ export function SessionsScreen() {
     return () => clearInterval(interval)
   }, [hasRunningSession, isSearching, loadSessions])
 
+  useEffect(() => {
+    if (!searchOpen) return
+    const timer = setTimeout(() => {
+      searchInputRef.current?.focus()
+    }, 50)
+    return () => clearTimeout(timer)
+  }, [searchOpen])
+
   const openSession = useCallback(
     (session: SessionListItem) => {
       void Keyboard.dismiss()
@@ -413,15 +515,30 @@ export function SessionsScreen() {
     })
   }, [navigation])
 
-  const clearSearchTap = useMemo(() => {
+  const closeSearch = useCallback(() => {
+    setSearchQuery('')
+    searchInputRef.current?.setText('')
+    setSearchOpen(false)
+    void Keyboard.dismiss()
+  }, [])
+
+  const toggleSearchTap = useMemo(() => {
     const tap = new TapGestureRecognizer()
     tap.onTap = () => {
-      setSearchQuery('')
-      searchInputRef.current?.setText('')
-      void Keyboard.dismiss()
+      if (showSearchBar) {
+        closeSearch()
+      } else {
+        setSearchOpen(true)
+      }
     }
     return [tap]
-  }, [])
+  }, [closeSearch, showSearchBar])
+
+  const clearSearchTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = closeSearch
+    return [tap]
+  }, [closeSearch])
 
   const toggleCronsTap = useMemo(() => {
     const tap = new TapGestureRecognizer()
@@ -429,34 +546,56 @@ export function SessionsScreen() {
     return [tap]
   }, [])
 
+  const newChatTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = openNewChat
+    return [tap]
+  }, [openNewChat])
+
+  const dismissKeyboardTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.gestureRecognizerShouldBegin = () => keyboardOpenRef.current
+    tap.onTap = () => {
+      void Keyboard.dismiss()
+    }
+    return [tap]
+  }, [])
+
   const renderers = useMemo<ListRenderers<SessionRows>>(
     () => ({
       heading: ({ item }) => (
-        <View layout={{ paddingHorizontal: 18, paddingTop: 14, paddingBottom: 4 }}>
-          <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
-            {item.data.label.toUpperCase()}
+        <View
+          layout={{
+            paddingHorizontal: 16,
+            paddingTop: 14,
+            paddingBottom: 6,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          <Text fontSize={13} fontWeight="medium" color={colors.textMuted}>
+            {item.data.label}
           </Text>
+          <View
+            layout={{ flex: 1, height: 1 }}
+            style={{ background: colors.border, opacity: 0.65 }}
+          />
         </View>
       ),
       session: ({ item }) => (
-        <SessionRowCard
-          row={item.data}
-          onOpen={openSession}
-          onActions={openSessionActions}
-        />
+        <SessionRow row={item.data} onOpen={openSession} onActions={openSessionActions} />
       ),
-      searchResult: ({ item }) => (
-        <SearchResultCard result={item.data} onOpen={openSessionById} />
-      ),
+      searchResult: ({ item }) => <SearchResultRow row={item.data} onOpen={openSessionById} />,
       empty: ({ item }) => (
-        <View layout={{ paddingHorizontal: 28, paddingVertical: 64, alignItems: 'center' }}>
+        <View layout={{ paddingHorizontal: 28, paddingVertical: 72, alignItems: 'center' }}>
           <Text fontSize={15} color={colors.textMuted} textAlign="center">
             {item.data.message}
           </Text>
         </View>
       ),
     }),
-    [colors.textMuted, openSession, openSessionActions, openSessionById],
+    [colors.border, colors.textMuted, openSession, openSessionActions, openSessionById],
   )
 
   const refreshControl = useMemo(
@@ -473,12 +612,15 @@ export function SessionsScreen() {
     [isSearching, loadSessions, refreshing, runSearch, trimmedQuery],
   )
 
+  const glassFallback = isLiquidGlassSupported ? undefined : colors.surface
+  const filterActive = !includeCrons
+
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
       <View
         layout={{
-          paddingTop: insets.top + 12,
-          paddingBottom: 12,
+          paddingTop: insets.top + 8,
+          paddingBottom: showSearchBar ? 10 : 4,
           paddingHorizontal: 16,
           gap: 10,
         }}
@@ -495,76 +637,130 @@ export function SessionsScreen() {
             <Text fontSize={28} fontWeight="bold" color={colors.text}>
               Chats
             </Text>
-            {activeProfile ? (
-              <Text fontSize={13} color={colors.textMuted} layout={{ marginTop: 2 }}>
-                {`Profile · ${activeProfile.display_name}`}
-              </Text>
-            ) : null}
+            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 1 }}>
+              {filterActive ? `${profileLabel} · Crons hidden` : profileLabel}
+            </Text>
           </View>
-          <GlassButton label="New chat" compact variant="primary" onPress={openNewChat} />
-        </View>
 
-        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <TextInput
-            ref={searchInputRef}
-            placeholder="Search conversations…"
-            layout={{
-              flex: 1,
-              height: 40,
-              paddingHorizontal: 12,
-              borderWidth: 1,
-            }}
-            style={{
-              background: colors.surface,
-              borderColor: colors.border,
-              cornerRadius: 12,
-            }}
-            onTextChanged={(c) => setSearchQuery(c.text)}
-          />
-
-          {showSearchDismiss ? (
-            <View
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <LiquidGlassView
+              interactive
+              tintColor={filterActive ? colors.accent : undefined}
+              style={{
+                cornerRadius: 21,
+                background: isLiquidGlassSupported
+                  ? filterActive
+                    ? colors.accent
+                    : undefined
+                  : filterActive
+                    ? colors.accent
+                    : colors.surface,
+              }}
               layout={{
-                width: 40,
-                height: 40,
+                width: 42,
+                height: 42,
                 alignItems: 'center',
                 justifyContent: 'center',
-                borderWidth: 1,
-              }}
-              style={{
-                background: colors.surfaceMuted,
-                borderColor: colors.border,
-                cornerRadius: 12,
-              }}
-              gestureRecognizers={clearSearchTap}
-            >
-              <Text fontSize={15} fontWeight="semibold" color={colors.text}>
-                ✕
-              </Text>
-            </View>
-          ) : (
-            <View
-              layout={{ paddingHorizontal: 10, paddingVertical: 9, borderWidth: 1 }}
-              style={{
-                background: includeCrons ? colors.surface : colors.surfaceMuted,
-                borderColor: colors.border,
-                cornerRadius: 12,
               }}
               gestureRecognizers={toggleCronsTap}
             >
-              <Text fontSize={13} fontWeight="medium" color={colors.textMuted}>
-                {includeCrons ? 'All' : 'No crons'}
-              </Text>
-            </View>
-          )}
-        </View>
-      </View>
+              <Image
+                image={filterIcon}
+                resizeMode="contain"
+                style={{ tintColor: filterActive ? colors.accentText : colors.text }}
+                layout={{ width: 20, height: 20 }}
+              />
+            </LiquidGlassView>
 
-      <View layout={{ height: 1 }} style={{ background: colors.border }} />
+            <LiquidGlassView
+              interactive
+              tintColor={showSearchBar ? colors.accent : undefined}
+              style={{
+                cornerRadius: 21,
+                background: isLiquidGlassSupported
+                  ? showSearchBar
+                    ? colors.accent
+                    : undefined
+                  : showSearchBar
+                    ? colors.accent
+                    : colors.surface,
+              }}
+              layout={{
+                width: 42,
+                height: 42,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              gestureRecognizers={toggleSearchTap}
+            >
+              <Image
+                image={searchIcon}
+                resizeMode="contain"
+                style={{ tintColor: showSearchBar ? colors.accentText : colors.text }}
+                layout={{ width: 19, height: 19 }}
+              />
+            </LiquidGlassView>
+          </View>
+        </View>
+
+        {showSearchBar ? (
+          <LiquidGlassView
+            effect="regular"
+            style={{
+              cornerRadius: 22,
+              background: glassFallback,
+            }}
+            layout={{
+              height: 44,
+              paddingLeft: 14,
+              paddingRight: 8,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <Image
+              image={searchIcon}
+              resizeMode="contain"
+              style={{ tintColor: colors.textMuted }}
+              layout={{ width: 16, height: 16 }}
+            />
+            <TextInput
+              ref={searchInputRef}
+              placeholder="Search conversations…"
+              layout={{
+                flex: 1,
+                height: 36,
+              }}
+              onTextChanged={(c) => setSearchQuery(c.text)}
+            />
+            <View
+              layout={{
+                width: 28,
+                height: 28,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              style={{
+                background: colors.surfaceMuted,
+                cornerRadius: 14,
+              }}
+              gestureRecognizers={clearSearchTap}
+            >
+              <Image
+                image={closeIcon}
+                resizeMode="contain"
+                style={{ tintColor: colors.text }}
+                layout={{ width: 12, height: 12 }}
+              />
+            </View>
+          </LiquidGlassView>
+        ) : null}
+      </View>
 
       {error ? (
         <View
-          layout={{ marginHorizontal: 16, marginTop: 10, padding: 12, borderWidth: 1 }}
+          layout={{ marginHorizontal: 16, marginTop: 6, padding: 12, borderWidth: 1 }}
           style={{
             background: colors.surface,
             borderColor: colors.error,
@@ -580,11 +776,45 @@ export function SessionsScreen() {
       <List
         dataSource={dataSource}
         renderers={renderers}
-        estimatedItemSize={78}
-        contentPadding={{ top: 4, bottom: insets.bottom + 96 }}
+        estimatedItemSize={64}
+        contentPadding={{ top: 2, bottom: insets.bottom + 104 }}
         refreshControl={refreshControl}
+        gestureRecognizers={dismissKeyboardTap}
         layout={{ flex: 1 }}
       />
+
+      {keyboardInset === 0 ? (
+        <View
+          layout={{
+            position: 'absolute',
+            right: 18,
+            bottom: insets.bottom + 14,
+          }}
+        >
+          <LiquidGlassView
+            effect="regular"
+            interactive
+            style={{
+              cornerRadius: 28,
+              background: glassFallback,
+            }}
+            layout={{
+              width: 56,
+              height: 56,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            gestureRecognizers={newChatTap}
+          >
+            <Image
+              image={composeIcon}
+              resizeMode="contain"
+              style={{ tintColor: colors.text }}
+              layout={{ width: 24, height: 24 }}
+            />
+          </LiquidGlassView>
+        </View>
+      ) : null}
     </View>
   )
 }

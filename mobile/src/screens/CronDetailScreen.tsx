@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { SelectableText } from 'app-selectabletext'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import {
   ScrollView,
@@ -197,9 +198,14 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                 <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
                   {cron.payload.kind === 'prompt' ? 'PROMPT' : 'COMMAND'}
                 </Text>
-                <Text fontSize={14} lineHeight={20} color={colors.text}>
+                <SelectableText
+                  fontSize={14}
+                  lineHeight={20}
+                  color={colors.text}
+                  monospace={cron.payload.kind !== 'prompt'}
+                >
                   {cron.payload.kind === 'prompt' ? cron.payload.prompt : cron.payload.command}
-                </Text>
+                </SelectableText>
 
                 {cron.payload.kind === 'prompt' && cron.payload.preflight ? (
                   <View layout={{ marginTop: 4 }}>
@@ -315,9 +321,14 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                           </Text>
                         </View>
                         {run.output_excerpt ? (
-                          <Text fontSize={13} lineHeight={18} color={colors.textMuted}>
+                          <SelectableText
+                            fontSize={13}
+                            lineHeight={18}
+                            color={colors.textMuted}
+                            monospace
+                          >
                             {run.output_excerpt}
-                          </Text>
+                          </SelectableText>
                         ) : null}
                       </View>
                     )

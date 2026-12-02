@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { SelectableText } from 'app-selectabletext'
 import { TapGestureRecognizer, Text, View } from 'nitro-ui-renderer'
 import { useTheme } from '../theme'
 
@@ -7,6 +8,7 @@ interface CollapsibleBlockProps {
   subtitle?: string
   statusColor?: number
   content: string
+  monospace?: boolean
   defaultOpen?: boolean
   open?: boolean
   onToggle?: () => void
@@ -17,6 +19,7 @@ export function CollapsibleBlock({
   subtitle,
   statusColor,
   content,
+  monospace = false,
   defaultOpen = false,
   open: controlledOpen,
   onToggle,
@@ -94,9 +97,14 @@ export function CollapsibleBlock({
               paddingBottom: 12,
             }}
           >
-            <Text fontSize={13} lineHeight={18} color={colors.textMuted}>
+            <SelectableText
+              fontSize={13}
+              lineHeight={18}
+              color={colors.textMuted}
+              monospace={monospace}
+            >
               {content.length > 0 ? content : '(empty)'}
-            </Text>
+            </SelectableText>
           </View>
         </View>
       ) : null}
