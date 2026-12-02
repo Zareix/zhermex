@@ -61,7 +61,28 @@ mod tests {
 
     #[async_trait]
     impl LlmProvider for MockStreamingProvider {
-        async fn stream_chat(&self, _req: ChatRequest) -> Result<LlmEventStream> {
+        async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+            let is_title_gen = req.tools.is_empty()
+                && req.messages.first().is_some_and(|m| {
+                    m.parts.iter().any(|p| match p {
+                        zhermex_core::traits::ContentPart::Text { text } => {
+                            text.contains("thread titles")
+                        }
+                        _ => false,
+                    })
+                });
+            if is_title_gen {
+                let events = vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Greeting Zhermex".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                return Ok(Box::pin(futures::stream::iter(events)));
+            }
+
             let events = vec![
                 Ok(LlmEvent::ThinkingDelta {
                     delta: "Planning answer...".to_string(),
@@ -274,7 +295,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(detail["session"]["title"], "Say hello to Zhermex");
+        let title = detail["session"]["title"].as_str().unwrap();
+        assert!(
+            title == "Say hello to Zhermex" || title == "Greeting Zhermex",
+            "unexpected title: {title}"
+        );
         let messages = detail["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["role"], "assistant");
@@ -297,12 +322,26 @@ mod tests {
     #[async_trait]
     impl LlmProvider for MockToolCallingProvider {
         async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+            // Ignore background parallel title generation calls so tool turns remain deterministic.
+            if req.tools.is_empty() {
+                let events = vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Write Hello File".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                return Ok(Box::pin(futures::stream::iter(events)));
+            }
+
             let turn = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if turn == 0 {
                 // Verify builtin tools were exposed to the LLM
                 assert!(req.tools.iter().any(|t| t.name == "write_file"));
                 assert!(req.tools.iter().any(|t| t.name == "terminal"));
                 assert!(req.tools.iter().any(|t| t.name == "memory_write"));
+                assert!(req.tools.iter().any(|t| t.name == "session_manage"));
                 let events = vec![
                     Ok(LlmEvent::ToolCallDelta {
                         index: 0,
@@ -805,5 +844,291 @@ mod tests {
         assert!(final_sys.contains("Rust agent named Zhermex"));
         // 1 system + 6 recent kept messages (11 active - 5 compacted)
         assert_eq!(reqs[1].messages.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn parallel_auto_rename_does_not_block_run_and_respects_manual_rename() {
+        use std::time::{Duration, Instant};
+        use zhermex_core::traits::ContentPart;
+
+        struct SlowTitleProvider;
+
+        #[async_trait]
+        impl LlmProvider for SlowTitleProvider {
+            async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+                let is_title_gen = req.tools.is_empty()
+                    && req.messages.first().is_some_and(|m| {
+                        m.parts.iter().any(|p| match p {
+                            ContentPart::Text { text } => text.contains("thread titles"),
+                            _ => false,
+                        })
+                    });
+
+                if is_title_gen {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let events = vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "\"Rust Parallel Auto Rename\"".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ];
+                    return Ok(Box::pin(futures::stream::iter(events)));
+                }
+
+                let events = vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Immediate reply!".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home)
+            .unwrap()
+            .with_provider_override(Arc::new(SlowTitleProvider));
+        let app = build_router(state.clone());
+
+        // Setup
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        // 1. Create thread & send first message -> main run completes well before 250ms title call
+        let store = state.profile_store("default").await.unwrap();
+        let session = store.create_session("New chat", "chat").unwrap();
+        let started = Instant::now();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{}/messages", session.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"content":"Help me implement parallel thread auto-renaming in Rust"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..40 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session.id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "main run should not be blocked by background auto-rename"
+        );
+
+        // Wait for background auto-rename to finish and verify DB + SessionUpdated event
+        for _ in 0..40 {
+            if store.get_session(&session.id).unwrap().unwrap().title == "Rust Parallel Auto Rename"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            store.get_session(&session.id).unwrap().unwrap().title,
+            "Rust Parallel Auto Rename"
+        );
+        let events = store.list_events_after(&session.id, 0).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind.event_type() == "session_updated")
+        );
+
+        // 2. If user manually renames while background auto-rename is in flight, manual title wins
+        let session2 = store.create_session("New chat", "chat").unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{}/messages", session2.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Another prompt"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        store
+            .update_session(&session2.id, Some("My Custom Title"), None, None)
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        assert_eq!(
+            store.get_session(&session2.id).unwrap().unwrap().title,
+            "My Custom Title"
+        );
+    }
+
+    #[tokio::test]
+    async fn agent_session_manage_tool_renames_and_deletes_threads() {
+        struct SessionToolProvider {
+            target_delete_id: String,
+            turns: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait]
+        impl LlmProvider for SessionToolProvider {
+            async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+                if req.tools.is_empty() {
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "Ignored Title".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ])));
+                }
+
+                let turn = self.turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if turn == 0 {
+                    let delete_args = serde_json::json!({
+                        "action": "delete",
+                        "session_id": self.target_delete_id
+                    })
+                    .to_string();
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::ToolCallDelta {
+                            index: 0,
+                            id: Some("call_rename".to_string()),
+                            name: Some("session_manage".to_string()),
+                            arguments_delta: r#"{"action":"rename","title":"Agent Chosen Title"}"#
+                                .to_string(),
+                        }),
+                        Ok(LlmEvent::ToolCallDelta {
+                            index: 1,
+                            id: Some("call_delete".to_string()),
+                            name: Some("session_manage".to_string()),
+                            arguments_delta: delete_args,
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("tool_calls".to_string()),
+                        }),
+                    ])));
+                }
+
+                Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Done managing your threads.".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ])))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state_init = AppState::init(home.clone()).unwrap();
+        let store = state_init.profile_store("default").await.unwrap();
+        let obsolete = store.create_session("Obsolete Thread", "chat").unwrap();
+        let current = store.create_session("Working Thread", "chat").unwrap();
+
+        let state = state_init.with_provider_override(Arc::new(SessionToolProvider {
+            target_delete_id: obsolete.id.clone(),
+            turns: std::sync::atomic::AtomicUsize::new(0),
+        }));
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{}/messages", current.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"content":"Rename this thread and delete the obsolete one"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..80 {
+            if !state
+                .run_manager
+                .is_session_running("default", &current.id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        assert_eq!(
+            store.get_session(&current.id).unwrap().unwrap().title,
+            "Agent Chosen Title"
+        );
+        assert!(store.get_session(&obsolete.id).unwrap().is_none());
+
+        let events = store.list_events_after(&current.id, 0).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind.event_type() == "session_updated")
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind.event_type() == "session_deleted")
+        );
     }
 }

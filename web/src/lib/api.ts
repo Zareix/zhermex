@@ -326,6 +326,14 @@ export type SessionEvent = {
   | { type: "tool_finished"; tool_call_id: string; content: string; is_error: boolean }
   | { type: "message_committed"; message_id: string; role: MessageRole }
   | { type: "context_compacted"; compacted_messages: number; summary_chars: number }
+  | {
+      type: "session_updated";
+      target_session_id: string;
+      title?: string;
+      archived?: boolean;
+      model_override?: string | null;
+    }
+  | { type: "session_deleted"; target_session_id: string }
   | { type: "run_completed"; usage: TokenUsage | null }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }

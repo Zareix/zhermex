@@ -9,6 +9,7 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@/components/ui/code-block";
+import { MermaidBlock } from "@/components/MermaidBlock";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 
 function extractText(node: ReactNode): string {
@@ -88,6 +89,10 @@ function MarkdownCode({
   const match = /language-([\w+#.-]+)/.exec(className ?? "");
   const language = match?.[1] ?? "";
   const raw = extractText(children).replace(/\n$/, "");
+
+  if (language.toLowerCase() === "mermaid") {
+    return <MermaidBlock code={raw} isIncomplete={isIncomplete} className="my-2" />;
+  }
 
   return (
     <HighlightedCodeBlock

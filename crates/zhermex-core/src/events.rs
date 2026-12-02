@@ -49,6 +49,18 @@ pub enum RunEventKind {
         compacted_messages: usize,
         summary_chars: usize,
     },
+    SessionUpdated {
+        target_session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archived: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_override: Option<Option<String>>,
+    },
+    SessionDeleted {
+        target_session_id: String,
+    },
     RunCompleted {
         usage: Option<TokenUsage>,
     },
@@ -69,6 +81,8 @@ impl RunEventKind {
             Self::ToolFinished { .. } => "tool_finished",
             Self::MessageCommitted { .. } => "message_committed",
             Self::ContextCompacted { .. } => "context_compacted",
+            Self::SessionUpdated { .. } => "session_updated",
+            Self::SessionDeleted { .. } => "session_deleted",
             Self::RunCompleted { .. } => "run_completed",
             Self::RunFailed { .. } => "run_failed",
             Self::RunCancelled => "run_cancelled",

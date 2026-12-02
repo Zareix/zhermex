@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+use chrono::Utc;
 use futures::StreamExt;
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -16,6 +18,7 @@ use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{MessageRecord, ProfileStore, RunRecord};
 use zhermex_tools::build_builtin_registry;
 use zhermex_tools::notify::build_notifier;
+use zhermex_tools::sessions::SessionLifecycleHook;
 
 use crate::state::AppState;
 
@@ -24,6 +27,8 @@ const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 const TOOL_OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(80);
 const MAX_TOOL_ITERATIONS: usize = 25;
 const COMPACTION_KEEP_RECENT_MESSAGES: usize = 6;
+const AUTO_TITLE_TIMEOUT: Duration = Duration::from_secs(20);
+const AUTO_TITLE_MAX_CHARS: usize = 60;
 
 type SessionKey = (String, String); // (profile_slug, session_id)
 
@@ -133,19 +138,29 @@ impl RunManager {
             .get_session(&session_id)?
             .ok_or_else(|| ZhermexError::NotFound(format!("session '{session_id}' not found")))?;
 
+        let is_first_message = store.count_messages(&session_id)? == 0;
         let user_msg = store.insert_message(&session_id, None, MessageRole::User, &parts, None)?;
 
+        let first_text = parts.iter().find_map(|p| match p {
+            ContentPart::Text { text } => {
+                let t = text.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            _ => None,
+        });
+
         let mut session_title = session.title.clone();
+        let mut auto_rename_seed: Option<(String, String)> = None;
         if session.title == "New chat"
-            && let Some(first_text) = parts.iter().find_map(|p| match p {
-                ContentPart::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
+            && let Some(ref text) = first_text
         {
-            let generated = derive_session_title(first_text);
-            if !generated.is_empty() {
-                let _ = store.update_session(&session_id, Some(&generated), None, None);
-                session_title = generated;
+            let placeholder = derive_session_title(text);
+            if !placeholder.is_empty() {
+                let _ = store.update_session(&session_id, Some(&placeholder), None, None);
+                session_title = placeholder.clone();
+            }
+            if is_first_message && session.source != "cron" {
+                auto_rename_seed = Some((text.clone(), session_title.clone()));
             }
         }
 
@@ -174,6 +189,32 @@ impl RunManager {
             .await
             .insert(run.id.clone(), cancel.clone());
 
+        if let Some((prompt_text, placeholder_title)) = auto_rename_seed {
+            let title_manager = self.clone();
+            let title_state = state.clone();
+            let title_store = store.clone();
+            let title_slug = profile_slug.clone();
+            let title_sid = session_id.clone();
+            let title_run_id = run.id.clone();
+            let title_model = model_name.clone();
+            let title_cfg = profile_cfg.clone();
+            tokio::spawn(async move {
+                auto_rename_session_in_background(
+                    title_manager,
+                    title_state,
+                    title_store,
+                    title_slug,
+                    title_sid,
+                    title_run_id,
+                    title_model,
+                    title_cfg,
+                    prompt_text,
+                    placeholder_title,
+                )
+                .await;
+            });
+        }
+
         let manager = self.clone();
         let run_id = run.id.clone();
         let run_model = model_name.clone();
@@ -194,25 +235,37 @@ impl RunManager {
 
             let failed_err = outcome.as_ref().err().map(ToString::to_string);
             if let Err(err) = outcome {
-                tracing::error!(run_id = %run_id, error = %err, "agent run failed unexpectedly");
-                let _ = store.finish_run(&run_id, "failed", Some(&err.to_string()), None);
-                let _ = emit_event(
-                    &manager,
-                    &store,
-                    &profile_slug,
-                    &session_id,
-                    &run_id,
-                    RunEventKind::RunFailed {
-                        error: err.to_string(),
-                    },
-                )
-                .await;
+                let session_still_exists = store.get_session(&session_id).ok().flatten().is_some();
+                if session_still_exists {
+                    tracing::error!(run_id = %run_id, error = %err, "agent run failed unexpectedly");
+                    let _ = store.finish_run(&run_id, "failed", Some(&err.to_string()), None);
+                    let _ = emit_event(
+                        &manager,
+                        &store,
+                        &profile_slug,
+                        &session_id,
+                        &run_id,
+                        RunEventKind::RunFailed {
+                            error: err.to_string(),
+                        },
+                    )
+                    .await;
+                } else {
+                    tracing::debug!(run_id = %run_id, session_id = %session_id, "run stopped after session was deleted");
+                }
             }
+
+            let latest_title = store
+                .get_session(&session_id)
+                .ok()
+                .flatten()
+                .map(|s| s.title)
+                .unwrap_or(session_title);
 
             maybe_notify_long_run(
                 &state,
                 &profile_cfg,
-                &session_title,
+                &latest_title,
                 started_at.elapsed(),
                 failed_err.as_deref(),
             )
@@ -283,6 +336,11 @@ async fn execute_run(
             });
         });
 
+        let session_hook = Arc::new(ServerSessionHook {
+            manager: manager.clone(),
+            store: store.clone(),
+        });
+
         let mut registry = build_builtin_registry(
             state.home.clone(),
             layout.clone(),
@@ -291,6 +349,7 @@ async fn execute_run(
             store.clone(),
             Some(state.mcp_manager.clone()),
             Some(cron_trigger),
+            Some(session_hook),
         );
 
         // Attach live MCP server tools (`mcp__<server>__*`)
@@ -586,6 +645,12 @@ async fn execute_run(
             )
             .await;
 
+            // If the tool deleted the active session itself, stop cleanly without writing
+            // further messages or events against the removed row.
+            if store.get_session(session_id)?.is_none() {
+                return Ok(());
+            }
+
             emit_event(
                 manager,
                 store,
@@ -632,6 +697,10 @@ async fn execute_run(
         if cancelled {
             break;
         }
+    }
+
+    if store.get_session(session_id)?.is_none() {
+        return Ok(());
     }
 
     let final_usage = has_usage.then_some(total_usage);
@@ -861,6 +930,314 @@ async fn emit_event(
     let tx = manager.sender(profile_slug, session_id).await;
     let _ = tx.send(event.clone());
     Ok(event)
+}
+
+async fn broadcast_ephemeral_event(
+    manager: &RunManager,
+    store: &ProfileStore,
+    profile_slug: &str,
+    session_id: &str,
+    run_id: &str,
+    kind: RunEventKind,
+) {
+    let next_seq = store.latest_session_seq(session_id).unwrap_or(0) + 1;
+    let event = SessionEvent {
+        seq: next_seq,
+        run_id: run_id.to_string(),
+        session_id: session_id.to_string(),
+        timestamp: Utc::now().to_rfc3339(),
+        kind,
+    };
+    let tx = manager.sender(profile_slug, session_id).await;
+    let _ = tx.send(event);
+}
+
+struct ServerSessionHook {
+    manager: RunManager,
+    store: ProfileStore,
+}
+
+#[async_trait]
+impl SessionLifecycleHook for ServerSessionHook {
+    async fn on_session_updated(
+        &self,
+        profile_slug: &str,
+        current_session_id: Option<&str>,
+        run_id: Option<&str>,
+        target_session_id: &str,
+        title: Option<String>,
+        archived: Option<bool>,
+        model_override: Option<Option<String>>,
+    ) {
+        let kind = RunEventKind::SessionUpdated {
+            target_session_id: target_session_id.to_string(),
+            title,
+            archived,
+            model_override,
+        };
+        if let (Some(cur_sid), Some(rid)) = (current_session_id, run_id) {
+            let _ = emit_event(
+                &self.manager,
+                &self.store,
+                profile_slug,
+                cur_sid,
+                rid,
+                kind.clone(),
+            )
+            .await;
+        }
+        if current_session_id != Some(target_session_id) {
+            broadcast_ephemeral_event(
+                &self.manager,
+                &self.store,
+                profile_slug,
+                target_session_id,
+                run_id.unwrap_or(""),
+                kind,
+            )
+            .await;
+        }
+    }
+
+    async fn before_session_deleted(
+        &self,
+        profile_slug: &str,
+        current_session_id: Option<&str>,
+        run_id: Option<&str>,
+        target_session_id: &str,
+        is_current: bool,
+    ) {
+        let kind = RunEventKind::SessionDeleted {
+            target_session_id: target_session_id.to_string(),
+        };
+        if is_current {
+            broadcast_ephemeral_event(
+                &self.manager,
+                &self.store,
+                profile_slug,
+                target_session_id,
+                run_id.unwrap_or(""),
+                kind,
+            )
+            .await;
+        } else {
+            if let (Some(cur_sid), Some(rid)) = (current_session_id, run_id) {
+                let _ = emit_event(
+                    &self.manager,
+                    &self.store,
+                    profile_slug,
+                    cur_sid,
+                    rid,
+                    kind.clone(),
+                )
+                .await;
+            }
+            broadcast_ephemeral_event(
+                &self.manager,
+                &self.store,
+                profile_slug,
+                target_session_id,
+                run_id.unwrap_or(""),
+                kind,
+            )
+            .await;
+        }
+        self.manager
+            .cancel_session(profile_slug, target_session_id)
+            .await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn auto_rename_session_in_background(
+    manager: RunManager,
+    state: AppState,
+    store: ProfileStore,
+    profile_slug: String,
+    session_id: String,
+    run_id: String,
+    model_name: String,
+    profile_cfg: ProfileConfig,
+    first_user_text: String,
+    placeholder_title: String,
+) {
+    let provider = match resolve_provider(&state, &profile_cfg).await {
+        Ok(p) => p,
+        Err(err) => {
+            tracing::debug!(
+                session_id = %session_id,
+                error = %err,
+                "skipping parallel auto-rename: failed to resolve provider"
+            );
+            return;
+        }
+    };
+
+    let generated = match tokio::time::timeout(
+        AUTO_TITLE_TIMEOUT,
+        generate_session_title_with_llm(provider.as_ref(), &model_name, &first_user_text),
+    )
+    .await
+    {
+        Ok(Ok(raw)) => sanitize_generated_title(&raw),
+        Ok(Err(err)) => {
+            tracing::debug!(
+                session_id = %session_id,
+                error = %err,
+                "parallel auto-rename LLM call failed; keeping fallback title"
+            );
+            return;
+        }
+        Err(_) => {
+            tracing::debug!(
+                session_id = %session_id,
+                "parallel auto-rename timed out; keeping fallback title"
+            );
+            return;
+        }
+    };
+
+    if generated.is_empty() || generated == placeholder_title {
+        return;
+    }
+
+    // Never overwrite a manual user rename or an explicit agent rename that happened
+    // while title generation was in flight.
+    let Ok(Some(current)) = store.get_session(&session_id) else {
+        return;
+    };
+    if current.title != placeholder_title && current.title != "New chat" {
+        return;
+    }
+
+    if let Ok(Some(updated)) = store.update_session(&session_id, Some(&generated), None, None) {
+        let _ = emit_event(
+            &manager,
+            &store,
+            &profile_slug,
+            &session_id,
+            &run_id,
+            RunEventKind::SessionUpdated {
+                target_session_id: session_id.clone(),
+                title: Some(updated.title),
+                archived: None,
+                model_override: None,
+            },
+        )
+        .await;
+    }
+}
+
+async fn generate_session_title_with_llm(
+    provider: &dyn LlmProvider,
+    model_name: &str,
+    first_user_text: &str,
+) -> Result<String> {
+    let clipped_prompt: String = first_user_text.chars().take(1500).collect();
+    let req = ChatRequest {
+        model: model_name.to_string(),
+        messages: vec![
+            ChatMessage {
+                role: MessageRole::System,
+                parts: vec![ContentPart::Text {
+                    text: "You generate short, descriptive thread titles. Reply with ONLY the title (3 to 6 words, max 50 characters) in the same language as the user's message. No quotes, no markdown, no prefixes, no trailing punctuation.".to_string(),
+                }],
+            },
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text {
+                    text: clipped_prompt,
+                }],
+            },
+        ],
+        tools: Vec::new(),
+        temperature: Some(0.2),
+        max_tokens: Some(48),
+        session_id: None,
+    };
+
+    let mut stream = provider.stream_chat(req).await?;
+    let mut title = String::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(LlmEvent::TextDelta { delta }) => {
+                title.push_str(&delta);
+                if title.len() > 256 {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(title)
+}
+
+pub(crate) fn sanitize_generated_title(raw: &str) -> String {
+    // Strip optional `<think>...</think>` blocks if a reasoning model emits them in text.
+    let without_think = if let Some(end_idx) = raw.find("</think>") {
+        &raw[end_idx + "</think>".len()..]
+    } else {
+        raw
+    };
+
+    let mut line = without_think
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string();
+
+    // Strip leading markdown heading / bullet markers.
+    while let Some(rest) = line
+        .strip_prefix('#')
+        .or_else(|| line.strip_prefix("- "))
+        .or_else(|| line.strip_prefix("* "))
+    {
+        line = rest.trim_start().to_string();
+    }
+
+    // Strip optional "Title:" / "Titre:" prefix.
+    for prefix in ["title:", "titre:"] {
+        if line.len() > prefix.len()
+            && line
+                .get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
+            line = line[prefix.len()..].trim().to_string();
+            break;
+        }
+    }
+
+    // Strip surrounding quotes / backticks / bold wrappers.
+    loop {
+        let trimmed = line
+            .trim()
+            .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '«' | '»' | '“' | '”'))
+            .trim()
+            .to_string();
+        if trimmed == line {
+            break;
+        }
+        line = trimmed;
+    }
+
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = collapsed
+        .trim_end_matches(['.', ':', ';'])
+        .trim()
+        .to_string();
+
+    if cleaned.chars().count() <= AUTO_TITLE_MAX_CHARS {
+        cleaned
+    } else {
+        cleaned
+            .chars()
+            .take(AUTO_TITLE_MAX_CHARS)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
 }
 
 async fn resolve_provider(
@@ -1126,4 +1503,28 @@ async fn summarize_messages_with_llm(
     }
 
     Ok(summary.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_generated_titles_cleanly() {
+        assert_eq!(
+            sanitize_generated_title("\"Rust Async Thread Management.\""),
+            "Rust Async Thread Management"
+        );
+        assert_eq!(
+            sanitize_generated_title(
+                "<think>reasoning</think>\nTitle: **Mermaid Rendering Setup**"
+            ),
+            "Mermaid Rendering Setup"
+        );
+        assert_eq!(
+            sanitize_generated_title("# « Configuration Docker Multi-Arch »\nExtra line"),
+            "Configuration Docker Multi-Arch"
+        );
+        assert_eq!(sanitize_generated_title("   \n  "), "");
+    }
 }

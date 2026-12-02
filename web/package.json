@@ -1,7 +1,7 @@
 {
   "name": "zhermex-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
+    "pele": "^1.13.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "shadcn": "^4.23.1",

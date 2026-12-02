@@ -44,6 +44,7 @@ impl ToolRegistry {
 }
 
 /// Builds the full built-in tool registry for a profile run.
+#[allow(clippy::too_many_arguments)]
 pub fn build_builtin_registry(
     home: HomeLayout,
     layout: ProfileLayout,
@@ -52,6 +53,7 @@ pub fn build_builtin_registry(
     store: ProfileStore,
     mcp_manager: Option<mcp::McpClientManager>,
     cron_trigger: Option<cron::CronTriggerFn>,
+    session_hook: Option<Arc<dyn sessions::SessionLifecycleHook>>,
 ) -> ToolRegistry {
     let mut reg = ToolRegistry::new();
 
@@ -76,9 +78,13 @@ pub fn build_builtin_registry(
     reg.register(Arc::new(skills::SkillViewTool::new(layout.clone())));
     reg.register(Arc::new(skills::SkillManageTool::new(layout.clone())));
 
-    // Session history & FTS5 search
+    // Session history, FTS5 search & thread management
     reg.register(Arc::new(sessions::SessionSearchTool::new(store.clone())));
     reg.register(Arc::new(sessions::SessionReadTool::new(store.clone())));
+    reg.register(Arc::new(sessions::SessionManageTool::new(
+        store.clone(),
+        session_hook,
+    )));
 
     // Crons
     reg.register(Arc::new(cron::CronManageTool::new(

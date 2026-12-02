@@ -289,19 +289,44 @@ impl ProfileStore {
     }
 
     pub fn list_sessions(&self, limit: i64, include_crons: bool) -> Result<Vec<SessionRecord>> {
+        self.list_sessions_filtered(limit, include_crons, false)
+    }
+
+    pub fn list_sessions_filtered(
+        &self,
+        limit: i64,
+        include_crons: bool,
+        include_archived: bool,
+    ) -> Result<Vec<SessionRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
-        let sql = if include_crons {
-            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
-             FROM sessions
-             WHERE archived = 0
-             ORDER BY updated_at DESC
-             LIMIT ?1"
-        } else {
-            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
-             FROM sessions
-             WHERE archived = 0 AND source != 'cron'
-             ORDER BY updated_at DESC
-             LIMIT ?1"
+        let sql = match (include_crons, include_archived) {
+            (true, true) => {
+                "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
+                 FROM sessions
+                 ORDER BY updated_at DESC
+                 LIMIT ?1"
+            }
+            (true, false) => {
+                "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
+                 FROM sessions
+                 WHERE archived = 0
+                 ORDER BY updated_at DESC
+                 LIMIT ?1"
+            }
+            (false, true) => {
+                "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
+                 FROM sessions
+                 WHERE source != 'cron'
+                 ORDER BY updated_at DESC
+                 LIMIT ?1"
+            }
+            (false, false) => {
+                "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
+                 FROM sessions
+                 WHERE archived = 0 AND source != 'cron'
+                 ORDER BY updated_at DESC
+                 LIMIT ?1"
+            }
         };
         let mut stmt = conn
             .prepare(sql)
@@ -316,6 +341,16 @@ impl ProfileStore {
             out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    pub fn count_messages(&self, session_id: &str) -> Result<i64> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
     pub fn update_session(

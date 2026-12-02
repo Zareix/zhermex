@@ -37,6 +37,8 @@ interface UseSessionStreamOptions {
   initialAfterSeq: number;
   initialActiveRunId: string | null;
   onMessageCommitted?: () => void;
+  onSessionUpdated?: (ev: Extract<SessionEvent, { type: "session_updated" }>) => void;
+  onSessionDeleted?: (ev: Extract<SessionEvent, { type: "session_deleted" }>) => void;
   onRunSettled: () => void;
 }
 
@@ -46,6 +48,8 @@ export function useSessionStream({
   initialAfterSeq,
   initialActiveRunId,
   onMessageCommitted,
+  onSessionUpdated,
+  onSessionDeleted,
   onRunSettled,
 }: UseSessionStreamOptions): LiveStreamState {
   const [state, setState] = useState<LiveStreamState>(() => ({
@@ -58,6 +62,10 @@ export function useSessionStream({
   onSettledRef.current = onRunSettled;
   const onMessageCommittedRef = useRef(onMessageCommitted);
   onMessageCommittedRef.current = onMessageCommitted;
+  const onSessionUpdatedRef = useRef(onSessionUpdated);
+  onSessionUpdatedRef.current = onSessionUpdated;
+  const onSessionDeletedRef = useRef(onSessionDeleted);
+  onSessionDeletedRef.current = onSessionDeleted;
 
   useEffect(() => {
     if (!enabled) return;
@@ -79,7 +87,13 @@ export function useSessionStream({
       if (ev.seq <= cursorSeq) return;
       cursorSeq = ev.seq;
 
-      if (trackedRunId && ev.run_id !== trackedRunId && ev.type !== "run_started") {
+      if (
+        trackedRunId &&
+        ev.run_id !== trackedRunId &&
+        ev.type !== "run_started" &&
+        ev.type !== "session_updated" &&
+        ev.type !== "session_deleted"
+      ) {
         return;
       }
 
@@ -164,6 +178,12 @@ export function useSessionStream({
           break;
         case "context_compacted":
           onMessageCommittedRef.current?.();
+          break;
+        case "session_updated":
+          onSessionUpdatedRef.current?.(ev);
+          break;
+        case "session_deleted":
+          onSessionDeletedRef.current?.(ev);
           break;
         case "run_completed":
         case "run_cancelled":

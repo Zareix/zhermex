@@ -498,6 +498,7 @@ export function NewChatView() {
 
 function SessionChatInner({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const { scrollToEnd } = useMessageScroller();
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
@@ -543,6 +544,35 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     initialActiveRunId,
     onMessageCommitted: () => {
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
+    },
+    onSessionUpdated: (ev) => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (ev.target_session_id === sessionId) {
+        queryClient.setQueryData(
+          ["session", sessionId],
+          (prev: Awaited<ReturnType<typeof api.getSession>> | undefined) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              session: {
+                ...prev.session,
+                ...(ev.title !== undefined ? { title: ev.title } : {}),
+                ...(ev.archived !== undefined ? { archived: ev.archived } : {}),
+                ...(ev.model_override !== undefined
+                  ? { model_override: ev.model_override }
+                  : {}),
+              },
+            };
+          },
+        );
+      }
+    },
+    onSessionDeleted: (ev) => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (ev.target_session_id === sessionId) {
+        queryClient.removeQueries({ queryKey: ["session", sessionId] });
+        navigate({ to: "/" });
+      }
     },
     onRunSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] });
