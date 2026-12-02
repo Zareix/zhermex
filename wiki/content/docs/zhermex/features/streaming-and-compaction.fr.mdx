@@ -1,0 +1,39 @@
+---
+title: Streaming SSE & Compaction
+description: Exécution Tokio détachée, rattrapage SSE zéro perte via after_seq et compaction automatique du contexte.
+icon: Waves
+---
+
+Zhermex découple totalement l'exécution de l'agent des connexions HTTP clientes afin que les tâches longues et appels d'outils continuent même si vous fermez votre onglet ou verrouillez votre téléphone.
+
+## Runs détachés & rattrapage SSE sans perte
+
+1. Le client envoie un message via `POST /api/v1/sessions/{id}/messages`.
+2. Zhermex persiste le message utilisateur, crée un run `running`, lance la boucle d'agent dans une tâche Tokio détachée (`RunManager`) et répond immédiatement **`202 Accepted`** avec `{ run_id, message_id }`.
+3. Chaque `SessionEvent` porte un numéro de séquence `seq` strictement croissant par session, est persisté dans `run_events` (avec coalescing court pour les deltas haute fréquence) puis diffusé sur le canal `broadcast`.
+4. Lorsqu'un client ouvre `GET /api/v1/sessions/{id}/stream?after_seq=N`, le serveur **s'abonne au `broadcast` avant de rejouer `run_events WHERE seq > N` depuis SQLite** — garantissant zéro perte et zéro doublon, y compris avec plusieurs clients simultanés (desktop + iOS).
+
+### Événements SSE typés
+
+| Type d'événement               | Champs clés                                                                       |
+| :----------------------------- | :-------------------------------------------------------------------------------- |
+| `run_started`                  | `model`                                                                           |
+| `thinking_delta`               | `delta` (replié par défaut dans l'UI)                                             |
+| `text_delta`                   | `delta`                                                                           |
+| `tool_started`                 | `tool_call_id`, `name`, `arguments`                                               |
+| `tool_output`                  | `tool_call_id`, `chunk` (sortie terminal streamée en direct)                      |
+| `tool_finished`                | `tool_call_id`, `content`, `is_error`                                             |
+| `message_committed`            | `message_id`, `role`                                                              |
+| `context_compacted`            | `compacted_messages`, `summary_chars`                                             |
+| `run_completed`                | `usage` (tokens prompt / complétion / total)                                      |
+| `run_failed` / `run_cancelled` | `error` (en cas d'erreur) ; annulation propre via `POST /api/v1/runs/{id}/cancel` |
+
+## Compaction automatique & manuelle
+
+Lorsque l'estimation de tokens du contexte actif atteint `profile.context.compaction_threshold_tokens` (défaut `100 000`) :
+
+1. Zhermex résume les anciens tours via le modèle actif en conservant les messages récents intacts (sans jamais couper une paire `tool_call` / `tool_result`).
+2. Le résumé structuré (`summary`, `summary_through_message_id`) est enregistré sur la session — **tous les anciens messages restent conservés dans SQLite et indexés par FTS5**.
+3. Un événement `context_compacted` est émis et `<conversation_summary>` est injecté dans les tours suivants.
+
+La compaction peut aussi être déclenchée manuellement via `POST /api/v1/sessions/{id}/compact` ou depuis le menu de session.

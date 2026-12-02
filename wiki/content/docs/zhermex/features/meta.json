@@ -1,0 +1,11 @@
+{
+  "title": "Features",
+  "icon": "Sparkle",
+  "pages": [
+    "streaming-and-compaction",
+    "tools-and-mcp",
+    "memory-and-skills",
+    "crons-and-notifications",
+    "mobile-app"
+  ]
+}

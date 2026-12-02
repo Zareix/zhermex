@@ -73,6 +73,7 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] Switcher multi-profils dans la Webapp (`ProfileSwitcher` + header `X-Zhermex-Profile` / query `?profile=` + création de profils) + gestion des tokens API personnels (pour app iOS).
 - [x] Packaging & déploiement (CI GitHub Actions `.github/workflows/ci.yml` + `release.yml` via `zareix/gh-actions`) : `Dockerfile` multi-stage avec cache BuildKit, image GHCR multi-arch + binaires Rust autonomes (`linux-x86_64`, `linux-aarch64`, `macos-arm64` + `.sha256`) attachés à la Release sur tags `v*`, `compose.yaml`, doc `docs/DEPLOYMENT.md`.
 - [x] Tooling frontend : `oxlint` (lint) + `oxfmt` (format) dans `web/` (`bun run lint`, `bun run format`, `.oxlintrc.json` + `.oxfmtrc.json`), intégrés à `just check` / `just fmt` et au job CI `frontend-lint`.
+- [x] Wiki public Fumadocs (`wiki/`) : export statique Next.js + `@fumadocs/base-ui` + `@phosphor-icons/react`, i18n EN/FR, recherche statique Orama, `llms.txt` / `llms-full.txt`, référence OpenAPI 3.1 générée via `zhermex openapi` (`just openapi`), et déploiement GitHub Pages (`.github/workflows/wiki-deploy.yaml`).
 
 ---
 

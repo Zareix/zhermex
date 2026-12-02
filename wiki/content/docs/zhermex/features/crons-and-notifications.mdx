@@ -1,0 +1,44 @@
+---
+title: Crons & Notifications
+description: Timezone-aware prompt and 0-token script crons, preflight checks, and Bark / webhook push notifications.
+icon: ClockCountdown
+---
+
+Zhermex includes a built-in `CronEngine` (`croner` + `chrono-tz`) capable of running both zero-token shell scripts and full agent prompts on a schedule, with execution logs (`cron_runs`) and push notifications.
+
+## Two cron kinds
+
+### 1. `script` crons (0 LLM tokens)
+
+Runs a shell command directly in the profile's `workspace/` with profile environment variables — ideal for backups, health pings, or periodic sync scripts that need no AI inference.
+
+### 2. `prompt` crons (with optional preflight check)
+
+Spawns a dedicated detached agent session (`source: "cron"`) with optional pre-loaded skills. To avoid wasting tokens when nothing changed, attach a **`preflight`** shell command:
+
+- If `preflight` exits with code `0`, the prompt runs (and its stdout is passed as context).
+- If `preflight` exits with a non-zero status, the run is marked **`skipped`** with **zero LLM calls**.
+
+```json title="Example POST /api/v1/crons payload"
+{
+  "name": "Homelab alerts",
+  "schedule": "*/15 * * * *",
+  "timezone": "Europe/Paris",
+  "payload": {
+    "kind": "prompt",
+    "preflight": "check-alerts.sh",
+    "prompt": "Analyze the alerts reported by preflight and send a concise summary.",
+    "skills": ["homelab-ops"]
+  },
+  "notify_policy": "on_error"
+}
+```
+
+## Notifications (Bark & custom webhooks)
+
+Configure one or more webhook notifiers in `config.yaml` (using JSON body templates with `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, and `${ENV_VAR}` URLs) and set defaults in `profile.yaml`:
+
+- **Cron policies**: `never`, `on_error`, `on_output`, or `always`.
+- **Long-running turns**: `notifications.on_long_run_secs` notifies you automatically when an interactive chat turn runs longer than the configured threshold (e.g. `60` seconds).
+- **Direct agent notifications**: the agent can send proactive alerts at any time via the `notify` tool.
+- **Test button**: test your notifier from `/settings` or `POST /api/v1/notify/test`.

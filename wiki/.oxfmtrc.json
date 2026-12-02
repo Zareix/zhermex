@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "trailingComma": "all",
+  "semi": true,
+  "singleQuote": true,
+  "sortImports": true,
+  "ignorePatterns": ["bun.lock", "openapi.json", ".next/", "out/", ".source/", "next-env.d.ts"]
+}

@@ -10,9 +10,17 @@ use axum::Router;
 use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
+use utoipa::OpenApi as _;
 use zhermex_core::{HomeLayout, Result, ZhermexError};
 
 pub use state::AppState;
+
+/// Render the OpenAPI 3.1 specification as pretty-printed JSON.
+pub fn openapi_json_pretty() -> Result<String> {
+    routes::ApiDoc::openapi()
+        .to_pretty_json()
+        .map_err(|e| ZhermexError::Config(format!("failed to serialize OpenAPI spec: {e}")))
+}
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()

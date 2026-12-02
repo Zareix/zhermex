@@ -1,0 +1,40 @@
+---
+title: Application Mobile Native
+description: Client natif iOS et Android dans mobile/ construit avec NitroUI, Keychain natif et streaming SSE résilient.
+icon: DeviceMobile
+---
+
+En complément de la webapp embarquée, Zhermex inclut une application mobile native dans `mobile/` construite avec **[NitroUI](https://nitro-ui.com)**, React 19, TypeScript, Liquid Glass iOS et MMKV.
+
+## Fonctionnalités
+
+- **Authentification sécurisée** — connexion `username`/`password` ou token Bearer personnel stocké dans le **Keychain iOS** (`mobile/Modules/Keychain`, framework `Security`), avec changement de profil via `X-Zhermex-Profile`.
+- **Sessions & chat temps réel** — liste groupée par date avec pull-to-refresh, recherche FTS5, filtre crons, actions natives Renommer/Compacter/Supprimer, composer flottant Liquid Glass multi-lignes, sélecteur de modèle dynamique, traces thinking & tool calls repliées par défaut et bouton Stop.
+- **Reprise après arrière-plan** — conserve le dernier `seq` reçu par session et reprend instantanément via `?after_seq=<seq>` au retour au premier plan.
+- **Onglets Crons & Settings** — création/édition de crons `prompt` & `script`, exécution manuelle (`Run now`), historique `cron_runs`, et gestion complète de Memory & Soul, Skills, serveurs MCP, Notifications & Web, Config YAML, Profils et Tokens API.
+
+## Build & lancement en local
+
+```bash
+# Installer les dépendances et préparer les bindings Nitro
+just mobile-install
+just mobile-prepare
+
+# Vérifier les types TypeScript
+just mobile-typecheck
+
+# Lancer le serveur de dev Fast Refresh NitroUI
+just mobile-start
+
+# Compiler l'app iOS pour simulateur (debug ou Release Static Hermes)
+just mobile-ios-build
+just mobile-ios-release
+```
+
+## Générer un client TypeScript typé
+
+Vous pouvez également générer un client TypeScript typé pour toute intégration externe directement depuis `/api/v1/openapi.json` (ou `zhermex openapi`) :
+
+```bash
+bunx openapi-typescript http://localhost:8787/api/v1/openapi.json -o src/api/schema.d.ts
+```

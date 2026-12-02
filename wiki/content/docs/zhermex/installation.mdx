@@ -1,0 +1,175 @@
+---
+title: Installation & Deployment
+description: Run Zhermex with Docker Compose, a prebuilt binary, or from source behind an SSE-safe reverse proxy.
+icon: DownloadSimple
+---
+
+Every `v*` tag automatically publishes:
+
+1. A **multi-arch container image** (`linux/amd64`, `linux/arm64`) to GHCR (`ghcr.io/zareix/zhermex`).
+2. **Standalone Rust binaries** (`zhermex-linux-x86_64`, `zhermex-linux-aarch64`, `zhermex-macos-arm64` + `.sha256` checksums) attached to the GitHub Release.
+
+## Docker Compose (Recommended)
+
+The container image runs non-root as user `zhermex` (`1000:1000`) with `tini` as PID 1, `uv` pre-installed for `execute_code`, and [`mise`](https://mise.jdx.dev) ready for adding extra runtimes without rebuilding the image.
+
+```yaml title="compose.yaml"
+services:
+  zhermex:
+    image: ghcr.io/zareix/zhermex:latest
+    container_name: zhermex
+    restart: unless-stopped
+    ports:
+      - '8787:8787'
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ZHERMEX_HOME: /data
+      ZHERMEX_BIND: 0.0.0.0:8787
+      ZHERMEX_LOG: zhermex=info
+      # Optional: structured NDJSON logs (compact by default)
+      # ZHERMEX_LOG_FORMAT: json
+      # Optional: runtimes/CLIs installed automatically via mise on startup
+      # ZHERMEX_TOOLS: "bun@latest node@22 jq"
+    volumes:
+      - zhermex_data:/data
+      # Optional: declarative mise.toml for container tools
+      # - ./mise.toml:/data/mise.toml:ro
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8787/api/v1/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  zhermex_data:
+```
+
+Create a `.env` file (`chmod 600 .env`) for secrets referenced in `config.yaml`, then start the container:
+
+```bash
+cat <<'EOF' > .env
+OPENROUTER_API_KEY=sk-or-...
+BARK_WEBHOOK_URL=https://api.day.app/...
+EOF
+chmod 600 .env
+
+docker compose up -d
+```
+
+Open `http://localhost:8787` to complete the one-time admin setup (or set <EnvVar name="ZHERMEX_ADMIN_USER" /> and <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> for unattended bootstrap).
+
+### Installing extra runtimes in Docker (`mise`)
+
+Because `mise` is bundled non-root inside the image (with caches in `/home/zhermex/.local`, kept outside `/data` for clean backups), you can install extra tools (`bun`, `node@22`, `jq`, `ripgrep`, `gh`, `npm:*`, `pipx:*`, `aqua:*`) in three ways:
+
+<Tabs items={['mise.toml (declarative)', 'ZHERMEX_TOOLS env', 'Hot install']}>
+  <Tab value="mise.toml (declarative)">
+    Mount a `mise.toml` at `/data/mise.toml` (or override the path via <EnvVar name="ZHERMEX_MISE_CONFIG" />):
+
+    ```toml title="mise.toml"
+    [tools]
+    bun = "latest"
+    node = "22"
+    jq = "latest"
+    "npm:@modelcontextprotocol/server-filesystem" = "latest"
+
+    [env]
+    NODE_ENV = "production"
+    ```
+
+  </Tab>
+  <Tab value="ZHERMEX_TOOLS env">
+    Pass a space- or comma-separated list in <EnvVar name="ZHERMEX_TOOLS" />:
+
+    ```yaml
+    environment:
+      ZHERMEX_TOOLS: "bun@latest node@22 jq"
+    ```
+
+  </Tab>
+  <Tab value="Hot install">
+    Install immediately in a running container (shims are already in `PATH`):
+
+    ```bash
+    docker exec zhermex mise use -g node@22 bun@latest
+    # Or Python CLIs via uv:
+    docker exec zhermex uv tool install ruff
+    ```
+
+  </Tab>
+</Tabs>
+
+## Standalone binary
+
+Download the latest release binary and verify its SHA-256 checksum:
+
+```bash
+curl -fsSLO https://github.com/Zareix/zhermex/releases/latest/download/zhermex-linux-x86_64.tar.gz
+curl -fsSLO https://github.com/Zareix/zhermex/releases/latest/download/zhermex-linux-x86_64.tar.gz.sha256
+sha256sum -c zhermex-linux-x86_64.tar.gz.sha256
+tar -xzf zhermex-linux-x86_64.tar.gz
+sudo install -m 0755 zhermex /usr/local/bin/zhermex
+```
+
+Initialize <EnvVar name="ZHERMEX_HOME" /> and start the daemon:
+
+```bash
+zhermex init
+zhermex serve --bind 127.0.0.1:8787
+```
+
+## Build from source
+
+Prerequisites: **Rust** (stable, edition 2024), **Bun**, and **`just`** (on NixOS, run `nix develop` or enable `direnv`).
+
+```bash
+git clone https://github.com/Zareix/zhermex.git
+cd zhermex
+just build
+./target/release/zhermex serve
+```
+
+## Reverse proxy & Tailscale (SSE-safe)
+
+<Callout type="warn" title="Disable response buffering for SSE">
+  Any reverse proxy in front of Zhermex must disable response buffering on `/api/v1/sessions/{id}
+  /stream` so streaming tokens and tool outputs arrive in real time. Once behind HTTPS, enable
+  `server.cookie_secure: true` in `config.yaml`.
+</Callout>
+
+<Tabs items={['Tailscale Serve', 'Caddy', 'Nginx']}>
+  <Tab value="Tailscale Serve">
+    The simplest private setup for desktop and iOS access:
+
+    ```bash
+    tailscale serve --bg http://127.0.0.1:8787
+    ```
+
+  </Tab>
+  <Tab value="Caddy">
+    ```text title="Caddyfile"
+    zhermex.example.com {
+        reverse_proxy 127.0.0.1:8787 {
+            flush_interval -1
+        }
+    }
+    ```
+  </Tab>
+  <Tab value="Nginx">
+    ```nginx
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+    ```
+  </Tab>
+</Tabs>

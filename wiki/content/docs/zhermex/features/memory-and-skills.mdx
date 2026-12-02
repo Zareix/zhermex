@@ -1,0 +1,40 @@
+---
+title: Memory, Soul & Skills
+description: Persistent Markdown memory, agent personality directives, and agentskills.io progressive disclosure.
+icon: BookOpen
+---
+
+Each isolated profile stores its personality, long-term memory, and reusable skills as plain Markdown files on disk — editable from the webapp, the mobile app, your text editor, or by the agent itself.
+
+## Memory & Soul files
+
+At the start of every turn, `ContextBuilder` assembles the system prompt from three Markdown files in `profiles/<slug>/`:
+
+| File        | Purpose                                                                                          |
+| :---------- | :----------------------------------------------------------------------------------------------- |
+| `SOUL.md`   | Permanent agent identity, tone, rules, and operating guidelines.                                 |
+| `MEMORY.md` | Curated long-term memory maintained across conversations (facts, projects, recurring workflows). |
+| `USER.md`   | User preferences, environment details, timezone, and personal context.                           |
+
+All three files can be edited via `/memory` in the webapp, **Settings → Memory & Soul** on mobile, `GET/PUT /api/v1/memory/{target}`, or by the agent using `memory_read` and `memory_write`.
+
+## Skills (`agentskills.io`)
+
+Skills live under `profiles/<slug>/skills/<skill-name>/SKILL.md` with YAML frontmatter (`name`, `description`) and optional companion scripts or reference files:
+
+```markdown title="skills/daily-briefing/SKILL.md"
+---
+name: daily-briefing
+description: Compile a concise morning briefing from calendar, RSS feeds, and homelab health checks.
+---
+
+# Daily Briefing Procedure
+
+1. Run health checks via `terminal` or MCP tools.
+2. Summarize critical items in bullet points.
+3. Send a short Bark notification if any alert requires attention.
+```
+
+### Progressive disclosure
+
+To keep token usage low, `ContextBuilder` injects only the lightweight **skills index** (`name` + `description`) into the system prompt. When a task matches a skill, the agent loads the full `SKILL.md` (or auxiliary files) on demand via `skill_view` — or creates/updates skills itself via `skill_manage`.

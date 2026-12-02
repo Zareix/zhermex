@@ -1,0 +1,40 @@
+---
+title: Native Mobile App
+description: Native iOS and Android client in mobile/ built with NitroUI, Keychain storage, and resumable SSE streaming.
+icon: DeviceMobile
+---
+
+Alongside the embedded webapp, Zhermex includes a native mobile application in `mobile/` built with **[NitroUI](https://nitro-ui.com)**, React 19, TypeScript, Liquid Glass iOS surfaces, and MMKV.
+
+## Capabilities
+
+- **Secure authentication** — username/password login or personal Bearer tokens stored natively in the **iOS Keychain** (`mobile/Modules/Keychain`, Apple `Security` framework), with multi-profile switching via `X-Zhermex-Profile`.
+- **Sessions & real-time chat** — grouped session list with pull-to-refresh, FTS5 search, cron filter, native rename/compact/delete sheets, bottom-anchored streaming chat, multi-line floating Liquid Glass composer, dynamic model picker, collapsed-by-default thinking and tool traces, and cooperative run cancellation.
+- **Background-resilient streaming** — persists the last received `seq` per session and resumes immediately with `?after_seq=<seq>` when returning from background.
+- **Dedicated Crons & Settings tabs** — manage `prompt` / `script` crons, trigger manual runs, inspect `cron_runs`, and edit Memory & Soul, Skills, MCP servers, Notifications & Web tools, raw YAML config, Profiles, and API tokens.
+
+## Building & running locally
+
+```bash
+# Install dependencies & generate Nitro bindings
+just mobile-install
+just mobile-prepare
+
+# Typecheck TypeScript
+just mobile-typecheck
+
+# Start NitroUI Fast Refresh dev server
+just mobile-start
+
+# Build iOS simulator target (debug or Release with Static Hermes)
+just mobile-ios-build
+just mobile-ios-release
+```
+
+## Generating a typed TypeScript client
+
+You can also generate a strongly typed API client for any external integration directly from `/api/v1/openapi.json` (or `zhermex openapi`):
+
+```bash
+bunx openapi-typescript http://localhost:8787/api/v1/openapi.json -o src/api/schema.d.ts
+```

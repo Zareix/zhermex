@@ -1,0 +1,47 @@
+---
+title: Environment Variables
+description: Runtime environment variables, secret interpolation (${VAR_NAME}), and logging configuration.
+icon: Key
+---
+
+Zhermex keeps secrets out of YAML files by resolving `${VAR_NAME}` placeholders from the process environment at runtime. Hover any highlighted variable below to inspect its defaults.
+
+## Core runtime variables
+
+| Variable                                 | Description                                                                 | Default                                     |
+| :--------------------------------------- | :-------------------------------------------------------------------------- | :------------------------------------------ |
+| <EnvVar name="ZHERMEX_HOME" />           | Root directory for `config.yaml`, `global.db`, `backups/`, and `profiles/`. | `~/.zhermex` (`/data` in Docker)            |
+| <EnvVar name="ZHERMEX_BIND" />           | Listen address (`host:port`), overrides `server.bind`.                      | `127.0.0.1:8787` (`0.0.0.0:8787` in Docker) |
+| <EnvVar name="ZHERMEX_LOG" />            | `tracing` log filter directive.                                             | `zhermex=info,tower_http=info`              |
+| <EnvVar name="ZHERMEX_LOG_FORMAT" />     | Output format: `compact` or `json` (NDJSON). Overrides `server.log_format`. | `compact`                                   |
+| <EnvVar name="ZHERMEX_ADMIN_USER" />     | Optional initial admin username (applied only if `global.db` has 0 users).  | —                                           |
+| <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> | Optional initial admin password paired with `ZHERMEX_ADMIN_USER`.           | —                                           |
+
+## Docker container tooling variables
+
+| Variable                              | Description                                                                                 | Default           |
+| :------------------------------------ | :------------------------------------------------------------------------------------------ | :---------------- |
+| <EnvVar name="ZHERMEX_TOOLS" />       | Space- or comma-separated `mise` specs installed on startup (e.g. `bun@latest node@22 jq`). | —                 |
+| <EnvVar name="ZHERMEX_MISE_CONFIG" /> | Path to a declarative `mise.toml` mounted inside the container.                             | `/data/mise.toml` |
+
+## Secret interpolation (`${VAR_NAME}`)
+
+Any string field in `config.yaml` or `profile.yaml` that accepts credentials — such as `providers.<name>.api_key`, `default_headers`, notifier `url`, or `profile.env` — supports `${VAR_NAME}` interpolation:
+
+```yaml title="config.yaml"
+providers:
+  openrouter:
+    kind: openai_compat
+    base_url: 'https://openrouter.ai/api/v1'
+    api_key: '${OPENROUTER_API_KEY}'
+```
+
+<Callout type="info" title="Safe agent self-configuration">
+  When the agent reads configuration via `config_read`, literal secrets are masked automatically
+  while `${VAR_NAME}` placeholders are preserved verbatim. Patching configuration via `config_patch`
+  or the Settings UI never writes resolved secrets to disk.
+</Callout>
+
+### Special `${SESSION_ID}` variable
+
+Inside `providers.<name>.default_headers`, `${SESSION_ID}` expands to the active Zhermex session ID on every LLM call (and `x-opencode-session` is also injected automatically for `opencode.ai` endpoints).

@@ -84,3 +84,26 @@ mobile-ios-build:
 # Build mobile iOS app in Release mode (Static Hermes, build-only)
 mobile-ios-release:
     cd mobile && bun run ios --build-only --release
+
+# Export OpenAPI 3.1 JSON specification for the wiki
+openapi:
+    cargo run --bin zhermex -- openapi -o wiki/openapi.json
+
+# Install wiki (Fumadocs) dependencies
+wiki-install:
+    cd wiki && (bun install --frozen-lockfile || bun install)
+
+# Run Fumadocs wiki dev server (http://localhost:3000/zhermex/en)
+wiki-dev:
+    cd wiki && bun run dev
+
+# Build static Fumadocs wiki into wiki/out
+wiki-build:
+    cd wiki && (bun install --frozen-lockfile || bun install)
+    cd wiki && bun run build
+
+# Check wiki types, lint, and formatting
+wiki-check:
+    cd wiki && bun run types:check
+    cd wiki && bun run lint
+    cd wiki && bun run format:check

@@ -1,0 +1,50 @@
+---
+title: Outils natifs & Serveurs MCP
+description: Catalogue complet des outils natifs Rust et intégrations dynamiques Model Context Protocol (MCP).
+icon: Wrench
+---
+
+Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs Rust et les outils découverts dynamiquement sur vos serveurs MCP (`mcp__<serveur>__*`).
+
+## Outils natifs Rust
+
+| Catégorie          | Outil            | Rôle                                                                                                                           |
+| :----------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| **Fichiers**       | `read_file`      | Lecture UTF-8 par plages de lignes (chemins relatifs résolus depuis `workspace/`).                                             |
+|                    | `write_file`     | Écriture atomique avec création automatique des dossiers parents.                                                              |
+|                    | `patch`          | Remplacement exact search/replace avec vérification d'unicité par défaut.                                                      |
+|                    | `search_files`   | Recherche regex/glob in-process de niveau ripgrep (`ignore` + `grep-searcher`, respecte `.gitignore`).                         |
+| **Exécution**      | `terminal`       | Exécute des commandes shell (`sh -c`) dans `workspace/` avec env profil, timeout et sortie streamée en direct (`tool_output`). |
+|                    | `execute_code`   | Exécute des scripts Python via `uv run python` dans `workspace/` avec env profil.                                              |
+| **Mémoire**        | `memory_read`    | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec indicateur informatif de volume.                                                  |
+|                    | `memory_write`   | Met à jour (`replace`, `append`, `patch`) les fichiers mémoire et soul.                                                        |
+| **Skills**         | `skill_view`     | Liste les skills ou charge le `SKILL.md` / fichier annexe à la demande.                                                        |
+|                    | `skill_manage`   | Crée, édite, patche ou supprime les skills compatibles `agentskills.io`.                                                       |
+| **Sessions**       | `session_search` | Recherche full-text SQLite FTS5 dans les anciennes sessions du profil.                                                         |
+|                    | `session_read`   | Lit les messages d'une session passée.                                                                                         |
+| **Config**         | `config_read`    | Lit `profile.yaml` ou `config.yaml` avec masquage automatique des secrets littéraux.                                           |
+|                    | `config_patch`   | Applique un patch JSON validé, sauvegarde dans `backups/` et recharge à chaud.                                                 |
+| **Web & Vision**   | `web_fetch`      | Récupère des pages web via `builtin` (Rust HTTP→Markdown), `command` (`${URL}`) ou `none`.                                     |
+|                    | `web_search`     | Recherche web via `builtin` (DuckDuckGo sans clé), `http` (SearXNG/Brave/Tavily), `command` ou `none`.                         |
+|                    | `vision_analyze` | Analyse une image locale ou URL via `vision_model`.                                                                            |
+| **Automatisation** | `notify`         | Envoie une notification push via un notifier configuré (ex : Bark).                                                            |
+|                    | `cron_manage`    | Gestion complète des crons `prompt` et `script` (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`).  |
+|                    | `mcp_reload`     | Reconnecte les serveurs MCP de `profile.yaml` et rafraîchit les outils exposés.                                                |
+
+## Serveurs MCP (`rmcp`)
+
+Zhermex embarque le SDK officiel MCP Rust (`rmcp`) avec support des transports **`stdio`** (processus enfant) et **`streamable_http`** (idéal en sidecar Docker pour `donsetch`, `bladebro`, etc.).
+
+```yaml title="profile.yaml"
+mcp_servers:
+  donsetch:
+    transport: stdio
+    command: 'donsetch-mcp'
+    args: []
+    env: {}
+  bladebro:
+    transport: streamable_http
+    url: 'http://bladebro:8765/mcp'
+```
+
+Les outils découverts sont préfixés `mcp__<serveur>__<outil>` et rechargeables à chaud via `/settings` (onglet MCP), `POST /api/v1/mcp/reload` ou l'outil `mcp_reload`.

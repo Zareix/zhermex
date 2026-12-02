@@ -1,0 +1,40 @@
+---
+title: Introduction
+description: Lightweight, modular, async-first personal AI agent in Rust with an embedded webapp and native mobile app.
+icon: House
+---
+
+**Zhermex** is a self-hosted personal AI agent written in **Rust**, inspired by Nous Research's Hermes Agent. It ships as a single autonomous binary with an embedded React webapp (`rust-embed`) and embedded SQLite (`WAL` + `FTS5`), complemented by a native iOS/Android client built with [NitroUI](https://nitro-ui.com).
+
+## Core principles
+
+- **Single autonomous binary** — no external database, no Node.js runtime in production, and no bloated messaging bots or headless browser baked into the core (browser automation is delegated to MCP servers like `bladebro`).
+- **100% async & disconnection-proof** — every agent turn runs inside a detached Tokio task (`RunManager`). Closing your browser tab or dropping mobile connectivity mid-run never interrupts execution; reconnecting replays missed events from SQLite via `after_seq` and seamlessly resumes live SSE streaming.
+- **Modular by traits & YAML** — providers (`OpenAiCompatProvider`), native tools, MCP servers, memory, skills, web search/fetch, and notifiers are cleanly decoupled and configured via `config.yaml` and per-profile `profile.yaml`.
+- **Self-managed by the agent** — the agent can inspect and safely patch its own YAML config (schema-validated + automatically backed up), long-term memory (`MEMORY.md`, `USER.md`, `SOUL.md`), `agentskills.io` skills, MCP connections, and scheduled crons.
+- **Simple auth & isolated profiles** — Argon2id username/password authentication with `HttpOnly` cookies (webapp) and `Authorization: Bearer` tokens (mobile/API), backing fully isolated per-user profiles on disk.
+
+## Next steps
+
+<Cards>
+  <Card
+    title="Installation & Deployment"
+    href="/en/docs/zhermex/installation"
+    description="Run Zhermex with Docker Compose, a standalone binary, or behind Tailscale / Caddy / Nginx."
+  />
+  <Card
+    title="Environment Variables"
+    href="/en/docs/zhermex/configuration/env-variables"
+    description="Runtime environment variables, secret interpolation (${VAR_NAME}), and logging."
+  />
+  <Card
+    title="YAML Configuration"
+    href="/en/docs/zhermex/configuration/yaml-config"
+    description="Configure providers, models, web tools, MCP servers, and Bark notifications."
+  />
+  <Card
+    title="API Reference"
+    href="/en/docs/openapi/system/health"
+    description="Interactive OpenAPI 3.1 reference auto-generated from zhermex-server."
+  />
+</Cards>

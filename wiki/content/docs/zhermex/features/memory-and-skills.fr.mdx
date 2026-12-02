@@ -1,0 +1,40 @@
+---
+title: Mémoire, Soul & Skills
+description: Mémoire persistante en Markdown, directives SOUL.md et skills compatibles agentskills.io à chargement progressif.
+icon: BookOpen
+---
+
+Chaque profil isolé stocke sa personnalité, sa mémoire long terme et ses compétences réutilisables sous forme de simples fichiers Markdown sur disque — éditables depuis la webapp, l'application mobile, votre éditeur ou directement par l'agent.
+
+## Fichiers Mémoire & Soul
+
+Au début de chaque tour, `ContextBuilder` assemble le prompt système à partir de trois fichiers Markdown dans `profiles/<slug>/` :
+
+| Fichier     | Rôle                                                                                      |
+| :---------- | :---------------------------------------------------------------------------------------- |
+| `SOUL.md`   | Identité permanente de l'agent, ton, règles et directives durables.                       |
+| `MEMORY.md` | Mémoire long terme curatée au fil des conversations (projets, faits durables, habitudes). |
+| `USER.md`   | Préférences utilisateur, environnement, fuseau horaire et contexte personnel.             |
+
+Ces trois fichiers sont modifiables depuis `/memory` dans la webapp, **Settings → Memory & Soul** sur mobile, `GET/PUT /api/v1/memory/{target}`, ou par l'agent via `memory_read` et `memory_write`.
+
+## Skills (`agentskills.io`)
+
+Les skills résident dans `profiles/<slug>/skills/<nom-skill>/SKILL.md` avec un frontmatter YAML (`name`, `description`) et d'éventuels scripts ou documents annexes :
+
+```markdown title="skills/daily-briefing/SKILL.md"
+---
+name: daily-briefing
+description: Compiler un briefing matinal concis à partir du calendrier, des flux RSS et de l'état du homelab.
+---
+
+# Procédure Daily Briefing
+
+1. Vérifier l'état des services via `terminal` ou les outils MCP.
+2. Résumer les points critiques en liste courte.
+3. Envoyer une notification Bark uniquement si une alerte demande une action.
+```
+
+### Chargement progressif (_Progressive Disclosure_)
+
+Pour économiser les tokens, `ContextBuilder` n'injecte que l'**index léger** (`name` + `description`) dans le prompt système. Lorsqu'une tâche correspond à un skill, l'agent charge le `SKILL.md` complet (ou un fichier annexe) à la demande via `skill_view` — et peut créer ou faire évoluer ses skills via `skill_manage`.

@@ -1,0 +1,7 @@
+{
+  "title": "Zhermex",
+  "root": true,
+  "icon": "Brain",
+  "defaultOpen": true,
+  "pages": ["index", "installation", "configuration", "features", "architecture"]
+}

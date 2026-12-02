@@ -1,0 +1,77 @@
+---
+title: Architecture & CLI
+description: Organisation du workspace Rust, traits modulaires, schéma SQLite et commandes CLI.
+icon: Stack
+---
+
+Zhermex est organisé comme un workspace Rust modulaire (edition 2024) accompagné de sa webapp embarquée, de son client mobile natif et de son site de documentation.
+
+## Structure du dépôt
+
+<Files>
+  <Folder name="crates" defaultOpen>
+    <Folder name="zhermex-core" />
+    <Folder name="zhermex-providers" />
+    <Folder name="zhermex-storage" />
+    <Folder name="zhermex-tools" />
+    <Folder name="zhermex-server" />
+    <Folder name="zhermex-cli" />
+  </Folder>
+  <Folder name="web" />
+  <Folder name="mobile" />
+  <Folder name="wiki" />
+  <Folder name="docs" />
+  <File name="Cargo.toml" />
+  <File name="Justfile" />
+  <File name="Dockerfile" />
+  <File name="compose.yaml" />
+</Files>
+
+| Crate / Dossier     | Responsabilité                                                                                                                                                                                 |
+| :------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zhermex-core`      | Traits (`LlmProvider`, `Tool`, `MemoryStore`, `SearchProvider`, `WebFetchProvider`, `Notifier`), config YAML + `${ENV_VAR}`, `HomeLayout` / `ProfileLayout`, `ContextBuilder`, `SessionEvent`. |
+| `zhermex-providers` | `OpenAiCompatProvider` avec streaming SSE, deltas thinking/reasoning, tool calls incrémentaux, vision/images, découverte `/models` et `x-opencode-session`.                                    |
+| `zhermex-storage`   | SQLite embarqué (`rusqlite` bundled, WAL + FTS5) pour `global.db` (utilisateurs, sessions auth, profils) et `state.db` par profil (sessions, messages, index FTS5, runs, événements, crons).   |
+| `zhermex-tools`     | `ToolRegistry`, outils natifs Rust, `McpClientManager` (`rmcp` : `stdio` + Streamable HTTP) et `WebhookNotifier` (compatible Bark).                                                            |
+| `zhermex-server`    | API Axum REST + SSE, authentification Argon2id, OpenAPI 3.1 (`utoipa`), `RunManager` détaché, `CronEngine` et SPA embarquée via `rust-embed`.                                                  |
+| `zhermex-cli`       | Binaire final `zhermex` (`serve`, `init`, `user`, `profile`, `openapi`).                                                                                                                       |
+| `web/`              | Bun + Vite + React 19 + TanStack Router/Query + Tailwind CSS v4 + shadcn/ui (Base UI + AI Elements).                                                                                           |
+| `mobile/`           | Application mobile native iOS/Android construite avec NitroUI, React 19, TypeScript, Liquid Glass, MMKV et Keychain iOS.                                                                       |
+| `wiki/`             | Ce site de documentation Fumadocs (export statique + référence OpenAPI).                                                                                                                       |
+
+## Modèle de données SQLite
+
+### `global.db` (partagé sur l'instance)
+
+- `users` : `id`, `username`, `password_hash` (Argon2id), `role` (`admin` | `user`), `default_profile_id`, `created_at`
+- `auth_sessions` : `id`, `user_id`, `token_hash` (SHA-256), `label`, `expires_at`, `last_used_at`, `created_at`
+- `profiles` : `id`, `owner_user_id`, `slug`, `display_name`, `enabled`, `created_at`
+
+### `profiles/<slug>/state.db` (isolé par profil, WAL + FTS5)
+
+- `sessions` : `id`, `title`, `created_at`, `updated_at`, `source` (`chat` | `cron`), `cron_id`, `model_override`, `archived`, `summary`, `summary_through_message_id`
+- `messages` : `id`, `session_id`, `run_id`, `role`, `content_json`, `token_usage_json`, `created_at`
+- `messages_fts` : table virtuelle FTS5 maintenue via triggers sur `messages`
+- `runs` : `id`, `session_id`, `status`, `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`
+- `run_events` : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`
+- `crons` & `cron_runs` : définitions des tâches planifiées et historique d'exécution
+
+## Référence CLI
+
+```bash
+# Initialiser $ZHERMEX_HOME et global.db
+zhermex init
+
+# Lancer le serveur HTTP/SSE + webapp embarquée
+zhermex serve --bind 0.0.0.0:8787 --log-format compact
+
+# Créer un compte admin avec son profil par défaut
+zhermex user create alice --password "mot-de-passe-fort" --admin
+
+# Lister ou créer des profils isolés
+zhermex profile list
+zhermex profile create work --user alice --name "Travail"
+
+# Exporter la spécification OpenAPI 3.1 JSON
+zhermex openapi --output openapi.json
+```

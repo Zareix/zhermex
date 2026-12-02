@@ -1,0 +1,57 @@
+name: Deploy wiki
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - wiki/**
+      - crates/zhermex-server/src/routes.rs
+      - crates/zhermex-server/src/error.rs
+      - crates/zhermex-cli/src/main.rs
+      - .github/workflows/wiki-deploy.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build wiki
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate OpenAPI specification
+        run: |
+          mkdir -p web/dist
+          cargo run --bin zhermex -- openapi -o wiki/openapi.json
+      - name: Install & build Fumadocs wiki
+        working-directory: wiki
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          touch out/.nojekyll
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: wiki/out
+
+  deploy:
+    name: Deploy wiki
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

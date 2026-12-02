@@ -66,6 +66,13 @@ enum Commands {
         #[command(subcommand)]
         action: ProfileAction,
     },
+
+    /// Export the OpenAPI 3.1 JSON specification
+    Openapi {
+        /// Write spec to file instead of stdout
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -103,6 +110,24 @@ enum ProfileAction {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    if let Commands::Openapi { output } = cli.command {
+        let json = zhermex_server::openapi_json_pretty()?;
+        if let Some(path) = output {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            }
+            std::fs::write(&path, format!("{json}\n"))
+                .with_context(|| format!("failed to write {}", path.display()))?;
+        } else {
+            println!("{json}");
+        }
+        return Ok(());
+    }
+
     let home = HomeLayout::resolve(cli.home)?;
 
     let log_format = resolve_log_format(cli.log_format, &home);
@@ -201,6 +226,7 @@ async fn main() -> Result<()> {
                 );
             }
         },
+        Commands::Openapi { .. } => unreachable!("handled before tracing initialization"),
     }
 
     Ok(())
@@ -381,5 +407,20 @@ mod tests {
         let output = writer.into_string();
         assert!(output.contains("zhermex server listening"));
         assert!(serde_json::from_str::<serde_json::Value>(output.trim()).is_err());
+    }
+
+    #[test]
+    fn cli_parses_openapi_subcommand() {
+        let parsed =
+            Cli::try_parse_from(["zhermex", "openapi", "-o", "wiki/openapi.json"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Commands::Openapi { output: Some(ref p) } if p == &PathBuf::from("wiki/openapi.json")
+        ));
+
+        let spec = zhermex_server::openapi_json_pretty().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&spec).unwrap();
+        assert_eq!(value["info"]["title"], "Zhermex API");
+        assert!(value["paths"]["/api/v1/health"].is_object());
     }
 }

@@ -15,5 +15,6 @@ Cette documentation est structurée pour servir à la fois de :
 | [CONFIG.md](./CONFIG.md) | Référence de `config.yaml`, `profile.yaml`, interpolation `${ENV_VAR}` et backups automatiques. |
 | [TOOLS.md](./TOOLS.md) | Catalogue des outils natifs, streaming `ToolOutput` et règles d'affichage. |
 | [DEPLOYMENT.md](./DEPLOYMENT.md) | Déploiement en binaire autonome ou conteneur (Docker/GHCR, CI GitHub Actions) et reverse proxy / Tailscale. |
-| [ROADMAP.md](./ROADMAP.md) | Découpage par phases (Phase 0 → Phase 4), livrables et suivi d'avancement. |
+| [ROADMAP.md](./ROADMAP.md) | Découpage par phases (Phase 0 → Phase 5), livrables et suivi d'avancement. |
+| [../wiki/](../wiki/) | Site wiki public bilingue (EN/FR) basé sur Fumadocs (`@fumadocs/base-ui`, export statique GitHub Pages + référence OpenAPI 3.1 auto-générée). |
 | [../AGENTS.md](../AGENTS.md) | Conventions d'ingénierie backend Rust, frontend Bun/Base UI/AI Elements et protocole de vérification. |

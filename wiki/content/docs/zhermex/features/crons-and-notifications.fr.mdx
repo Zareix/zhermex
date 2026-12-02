@@ -1,0 +1,44 @@
+---
+title: Crons & Notifications
+description: Crons prompt et script (0 token) avec fuseaux horaires, vérifications preflight et notifications Bark / webhook.
+icon: ClockCountdown
+---
+
+Zhermex embarque un moteur `CronEngine` (`croner` + `chrono-tz`) capable d'exécuter aussi bien des scripts shell à zéro token que des prompts d'agent complets, avec historique (`cron_runs`) et notifications push.
+
+## Deux types de crons
+
+### 1. Crons `script` (0 token LLM)
+
+Exécute directement une commande shell dans le `workspace/` du profil avec ses variables d'environnement — idéal pour les sauvegardes, vérifications de santé ou synchronisations périodiques sans coût LLM.
+
+### 2. Crons `prompt` (avec `preflight` anti-gaspillage)
+
+Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-chargés en option. Pour éviter de consommer des tokens lorsqu'il n'y a rien de nouveau, ajoutez une commande shell **`preflight`** :
+
+- Si `preflight` retourne le code `0`, le prompt s'exécute (avec sa sortie transmise en contexte).
+- Si `preflight` retourne un code non nul, l'exécution est enregistrée comme **`skipped`** avec **zéro appel LLM**.
+
+```json title="Exemple payload POST /api/v1/crons"
+{
+  "name": "Alertes Homelab",
+  "schedule": "*/15 * * * *",
+  "timezone": "Europe/Paris",
+  "payload": {
+    "kind": "prompt",
+    "preflight": "check-alerts.sh",
+    "prompt": "Analyse les alertes remontées par le preflight et envoie un résumé concis.",
+    "skills": ["homelab-ops"]
+  },
+  "notify_policy": "on_error"
+}
+```
+
+## Notifications (Bark & webhooks personnalisés)
+
+Déclarez vos notifiers dans `config.yaml` (templates JSON avec `{{title | json}}`, `{{body | json}}`, `{{group | json}}` et URLs `${ENV_VAR}`) puis configurez vos préférences dans `profile.yaml` :
+
+- **Politiques cron** : `never`, `on_error`, `on_output` ou `always`.
+- **Tours longs** : `notifications.on_long_run_secs` envoie une notification lorsqu'une réponse de chat dépasse le seuil configuré (ex : `60` secondes).
+- **Notifications directes** : l'agent peut envoyer une alerte proactive à tout moment via l'outil `notify`.
+- **Bouton de test** : testez votre notifier depuis `/settings` ou `POST /api/v1/notify/test`.

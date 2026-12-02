@@ -84,6 +84,23 @@ jobs:
       - working-directory: web
         run: bun run build
 
+  wiki-check:
+    name: Wiki check & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - working-directory: wiki
+        run: bun install --frozen-lockfile
+      - working-directory: wiki
+        run: bun run types:check
+      - working-directory: wiki
+        run: bun run lint
+      - working-directory: wiki
+        run: bun run format:check
+      - working-directory: wiki
+        run: bun run build
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest

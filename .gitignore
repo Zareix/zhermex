@@ -6,6 +6,10 @@ Cargo.lock.bak
 web/node_modules
 web/dist
 web/.vite
+wiki/node_modules
+wiki/.next
+wiki/.source
+wiki/out
 *.tsbuildinfo
 
 # Local runtime / env

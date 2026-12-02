@@ -1,0 +1,56 @@
+---
+title: Authentification & Multi-profils
+description: Authentification Argon2id, cookies HttpOnly, tokens Bearer API et isolation complète par profil.
+icon: ShieldCheck
+---
+
+Zhermex protège l'ensemble de son API avec une authentification locale légère stockée dans `$ZHERMEX_HOME/global.db` — mots de passe hachés en **Argon2id** et tokens opaques stockés sous forme d'empreintes **SHA-256**.
+
+## Premier démarrage
+
+Lorsque `global.db` ne contient aucun utilisateur, vous pouvez créer le premier compte administrateur de trois façons :
+
+1. **Écran Setup de la Webapp** — ouvrez Zhermex dans le navigateur ; il utilise `POST /api/v1/auth/setup` (verrouillé définitivement dès qu'un compte existe).
+2. **Variables d'environnement** — définissez <EnvVar name="ZHERMEX_ADMIN_USER" /> et <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> au démarrage.
+3. **CLI** — exécutez `zhermex user create <username> --password "<password>" --admin`.
+
+La création d'un utilisateur provisionne automatiquement son profil isolé (`profiles/default/` pour le premier utilisateur, ou `profiles/<username>/`).
+
+## Transport des sessions & tokens
+
+| Client                     | Transport                                           | Détails                                                                                                        |
+| :------------------------- | :-------------------------------------------------- | :------------------------------------------------------------------------------------------------------------- |
+| **Webapp**                 | Cookie `HttpOnly; SameSite=Lax` (`zhermex_session`) | Posé par `/api/v1/auth/login` ; activez `server.cookie_secure: true` derrière HTTPS.                           |
+| **App mobile / API / CLI** | Header `Authorization: Bearer zmx_...`              | Retourné par `/api/v1/auth/login` ou généré comme token longue durée dans `/settings` (`/api/v1/auth/tokens`). |
+
+## Arborescence multi-profils isolée
+
+Chaque utilisateur peut posséder plusieurs profils totalement étanches (ex : `default`, `work`, `homelab`). Chaque route vérifie systématiquement `owner_user_id == auth.user.id` avant tout accès disque ou SQLite.
+
+<Files>
+  <Folder name="$ZHERMEX_HOME" defaultOpen>
+    <File name="config.yaml" />
+    <File name="global.db" />
+    <Folder name="profiles" defaultOpen>
+      <Folder name="default" defaultOpen>
+        <File name="profile.yaml" />
+        <File name="SOUL.md" />
+        <File name="MEMORY.md" />
+        <File name="USER.md" />
+        <Folder name="skills" />
+        <Folder name="workspace" />
+        <File name="state.db" />
+        <Folder name="backups" />
+      </Folder>
+    </Folder>
+  </Folder>
+</Files>
+
+### Cibler un profil précis en HTTP
+
+Sans en-tête, Zhermex utilise `user.default_profile_id`. Pour cibler un autre profil :
+
+- **Header HTTP (recommandé)** : `X-Zhermex-Profile: <slug>`
+- **Paramètre query (pratique pour `EventSource`)** : `?profile=<slug>`
+
+Dans la webapp et l'application mobile, le sélecteur de profil ajoute automatiquement `X-Zhermex-Profile`.

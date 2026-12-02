@@ -1,0 +1,108 @@
+---
+title: Configuration YAML
+description: Référence de config.yaml (global), profile.yaml (par profil), outils web, serveurs MCP et backups automatiques.
+icon: FileCode
+---
+
+Zhermex sépare sa configuration en deux niveaux :
+
+- **`$ZHERMEX_HOME/config.yaml`** — réglages du serveur HTTP, providers LLM partagés et notifiers webhook.
+- **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** — overrides propres au profil (modèle par défaut, modèle vision, seuil de compaction, variables d'environnement, outils web, serveurs MCP et règles de notification).
+
+## Fichier global `config.yaml`
+
+```yaml title="$ZHERMEX_HOME/config.yaml"
+server:
+  bind: '0.0.0.0:8787'
+  cookie_secure: false # passer à true derrière HTTPS
+  session_ttl_days: 30
+  log_format: compact # compact (défaut) | json
+
+providers:
+  opencode_go:
+    kind: openai_compat
+    base_url: 'https://opencode.ai/zen/go/v1'
+    api_key: '${OPENCODE_GO_API_KEY}'
+    default_headers:
+      x-opencode-session: '${SESSION_ID}'
+
+  openrouter:
+    kind: openai_compat
+    base_url: 'https://openrouter.ai/api/v1'
+    api_key: '${OPENROUTER_API_KEY}'
+    default_headers:
+      HTTP-Referer: 'https://zhermex.local'
+      X-Title: 'Zhermex'
+
+notifiers:
+  bark:
+    kind: webhook
+    method: POST
+    url: '${BARK_WEBHOOK_URL}'
+    headers:
+      Content-Type: 'application/json'
+    body_template: |
+      {
+        "title": {{title | json}},
+        "body": {{body | json}},
+        "group": {{group | json}},
+        "sound": "minuet"
+      }
+```
+
+## Fichier profil `profile.yaml`
+
+```yaml title="$ZHERMEX_HOME/profiles/default/profile.yaml"
+model:
+  provider: 'openrouter'
+  name: 'anthropic/claude-sonnet-4'
+  temperature: 0.7
+  max_tokens: 8192
+
+vision_model:
+  provider: 'openrouter'
+  name: 'anthropic/claude-sonnet-4'
+
+context:
+  compaction_threshold_tokens: 100000
+
+env: {}
+
+tools:
+  web_fetch:
+    provider: builtin # builtin (défaut) | command | none
+    command: '' # ex : "defuddle parse ${URL} --md"
+    args: []
+  web_search:
+    provider: builtin # builtin (DuckDuckGo HTML) | http | command | none
+    method: GET # GET ou POST (provider: http)
+    url: '' # ex : "https://searx.example.com/search?q=${QUERY}&format=json"
+    headers: {}
+    body_template: null
+    command: ''
+    args: []
+
+mcp_servers:
+  donsetch:
+    transport: stdio
+    command: 'donsetch-mcp'
+    args: []
+    env: {}
+  bladebro:
+    transport: streamable_http
+    url: 'http://127.0.0.1:8765/mcp'
+
+notifications:
+  default_notifier: 'bark'
+  on_long_run_secs: 60
+  on_cron_failure: true
+```
+
+## Validation, backups automatiques & rechargement à chaud
+
+Toute modification via `/settings` (formulaire structuré ou onglet YAML brut) ou via l'outil agent `config_patch` :
+
+1. Valide le YAML contre le schéma Rust (`GlobalConfig` / `ProfileConfig`).
+2. Sauvegarde un snapshot horodaté dans `backups/`.
+3. Remplace le fichier de manière atomique (`tmp` + `rename`).
+4. Recharge immédiatement `GlobalConfig` en mémoire (`profile.yaml` est relu à chaque tour d'agent).
