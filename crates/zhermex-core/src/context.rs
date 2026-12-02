@@ -139,7 +139,20 @@ impl<'a> ContextBuilder<'a> {
     }
 
     pub fn build_messages(&self, history: Vec<ChatMessage>) -> Result<Vec<ChatMessage>> {
-        let system_prompt = self.build_system_prompt()?;
+        self.build_messages_with_summary(None, history)
+    }
+
+    pub fn build_messages_with_summary(
+        &self,
+        session_summary: Option<&str>,
+        history: Vec<ChatMessage>,
+    ) -> Result<Vec<ChatMessage>> {
+        let mut system_prompt = self.build_system_prompt()?;
+        if let Some(summary) = session_summary.map(str::trim).filter(|s| !s.is_empty()) {
+            system_prompt.push_str(&format!(
+                "\n\n<conversation_summary>\nThe following is a compacted summary of earlier turns in this conversation:\n{summary}\n</conversation_summary>"
+            ));
+        }
         let mut messages = Vec::with_capacity(history.len() + 1);
         messages.push(ChatMessage {
             role: MessageRole::System,

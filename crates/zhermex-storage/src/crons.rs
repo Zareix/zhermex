@@ -213,6 +213,7 @@ impl ProfileStore {
             model_override: cleaned_model.map(str::to_string),
             archived: false,
             summary: None,
+            summary_through_message_id: None,
             created_at: now.clone(),
             updated_at: now,
         })

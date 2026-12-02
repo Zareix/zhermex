@@ -639,4 +639,171 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
     }
+
+    #[tokio::test]
+    async fn auto_compaction_summarizes_old_messages_and_preserves_history() {
+        use std::sync::Mutex;
+        use zhermex_core::traits::{ContentPart, MessageRole};
+
+        struct CapturingProvider {
+            seen_requests: Arc<Mutex<Vec<ChatRequest>>>,
+        }
+
+        #[async_trait]
+        impl LlmProvider for CapturingProvider {
+            async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+                let is_compactor = req.messages.first().is_some_and(|m| {
+                    m.parts.iter().any(|p| match p {
+                        ContentPart::Text { text } => text.contains("conversation compactor"),
+                        _ => false,
+                    })
+                });
+                self.seen_requests.lock().unwrap().push(req);
+
+                let text = if is_compactor {
+                    "## Summary\n- User wants a Rust agent named Zhermex.".to_string()
+                } else {
+                    "Got it, continuing from the compacted context!".to_string()
+                };
+
+                let events = vec![
+                    Ok(LlmEvent::TextDelta { delta: text }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                Ok(Box::pin(futures::stream::iter(events)))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let state = AppState::init(home.clone())
+            .unwrap()
+            .with_provider_override(Arc::new(CapturingProvider {
+                seen_requests: seen.clone(),
+            }));
+        let app = build_router(state.clone());
+
+        // Setup user + default profile
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "admin",
+                            "password": "password123"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        // Set a low compaction threshold so auto-compaction triggers deterministically
+        let layout = home.profile("default").unwrap();
+        let mut pcfg =
+            zhermex_core::config::ProfileConfig::load_or_create(&layout.config_path()).unwrap();
+        pcfg.context.compaction_threshold_tokens = 250;
+        pcfg.save(&layout.config_path(), None).unwrap();
+
+        // Seed a session with 10 messages (older turns + recent tail)
+        let store = state.profile_store("default").await.unwrap();
+        let session = store.create_session("Long chat", "chat").unwrap();
+        for i in 0..5 {
+            store
+                .insert_message(
+                    &session.id,
+                    None,
+                    MessageRole::User,
+                    &[ContentPart::Text {
+                        text: format!("User turn {i}: {}", "alpha beta gamma ".repeat(15)),
+                    }],
+                    None,
+                )
+                .unwrap();
+            store
+                .insert_message(
+                    &session.id,
+                    None,
+                    MessageRole::Assistant,
+                    &[ContentPart::Text {
+                        text: format!("Assistant turn {i}: {}", "delta epsilon zeta ".repeat(15)),
+                    }],
+                    None,
+                )
+                .unwrap();
+        }
+
+        // Send a new message -> triggers auto-compaction before the LLM turn
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{}/messages", session.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "content": "Now summarize where we are." }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..80 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session.id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Verify persisted summary + summary_through_message_id + all 12 messages preserved
+        let updated = store.get_session(&session.id).unwrap().unwrap();
+        assert!(
+            updated
+                .summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("Rust agent named Zhermex")
+        );
+        assert!(updated.summary_through_message_id.is_some());
+        assert_eq!(store.list_messages(&session.id).unwrap().len(), 12);
+
+        // Verify ContextCompacted event was persisted
+        let events = store.list_events_after(&session.id, 0).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind.event_type() == "context_compacted")
+        );
+
+        // Verify the final LLM call received `<conversation_summary>` and trimmed history
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        let final_sys = match &reqs[1].messages[0].parts[0] {
+            ContentPart::Text { text } => text.as_str(),
+            _ => "",
+        };
+        assert!(final_sys.contains("<conversation_summary>"));
+        assert!(final_sys.contains("Rust agent named Zhermex"));
+        // 1 system + 6 recent kept messages (11 active - 5 compacted)
+        assert_eq!(reqs[1].messages.len(), 7);
+    }
 }

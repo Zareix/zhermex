@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+.env.*
+.zhermex
+target
+web/node_modules
+web/dist
+docs
+*.log
+.DS_Store

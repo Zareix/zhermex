@@ -57,17 +57,30 @@ impl FromRequestParts<AppState> for AuthContext {
                 ))
             })?;
 
+        let query_profile = parts.uri.query().and_then(|q| {
+            q.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                if k == "profile" && !v.trim().is_empty() {
+                    Some(v.trim().to_string())
+                } else {
+                    None
+                }
+            })
+        });
+
         let requested_profile = parts
             .headers
             .get(PROFILE_HEADER_NAME)
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .unwrap_or(&user.default_profile_id);
+            .map(ToString::to_string)
+            .or(query_profile)
+            .unwrap_or_else(|| user.default_profile_id.clone());
 
         let active_profile = state
             .global_store
-            .get_profile_for_user(&user.id, requested_profile)?
+            .get_profile_for_user(&user.id, &requested_profile)?
             .ok_or_else(|| {
                 ApiError(ZhermexError::Forbidden(format!(
                     "profile '{requested_profile}' not found or not owned by user"

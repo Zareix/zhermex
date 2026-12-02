@@ -64,11 +64,11 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 
 ---
 
-## Phase 4 — Finition, iOS-Ready & Packaging
+## Phase 4 — Finition, iOS/Nitro UI-Ready & Packaging
 
-**Objectif** : robustesse long terme, multi-profils complet en UI et déploiement propre.
+**Objectif** : robustesse long terme, multi-profils complet en UI, contrat API prêt pour le futur client iOS ([Nitro UI](https://nitro-ui.com)) et déploiement propre.
 
-- [ ] Compaction automatique des sessions longues (résumé structuré stocké sur la session).
-- [ ] Génération & validation `/api/v1/openapi.json` (`utoipa`) pour génération du client Swift iOS + doc `docs/API.md`.
-- [ ] Switcher multi-profils dans la Webapp + gestion des tokens API personnels (pour app iOS).
-- [ ] Packaging & déploiement (CI GitHub Actions) : binaire autonome (releases) + image conteneur (`Dockerfile`, publication GHCR, `compose.yaml`), doc `docs/DEPLOYMENT.md`.
+- [x] Compaction automatique des sessions longues (résumé structuré `summary` + `summary_through_message_id` sur la session, événement SSE `context_compacted`, et endpoint manuel `POST /api/v1/sessions/{id}/compact`).
+- [x] Génération & validation `/api/v1/openapi.json` (`utoipa`) + doc `docs/API.md` (prêt pour génération de client TypeScript pour le futur client iOS **[Nitro UI](https://nitro-ui.com)**).
+- [x] Switcher multi-profils dans la Webapp (`ProfileSwitcher` + header `X-Zhermex-Profile` / query `?profile=` + création de profils) + gestion des tokens API personnels (pour app iOS).
+- [x] Packaging & déploiement (CI GitHub Actions `.github/workflows/ci.yml` + `release.yml`) : binaire autonome (GitHub Releases + SHA-256) + image conteneur multi-arch (`Dockerfile`, publication GHCR, `compose.yaml`), doc `docs/DEPLOYMENT.md`.

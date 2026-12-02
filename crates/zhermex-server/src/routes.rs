@@ -35,8 +35,12 @@ use zhermex_tools::skills::{
     read_skill_detail, write_skill_content,
 };
 
-use crate::auth::{AuthContext, SESSION_COOKIE_NAME, build_session_cookie, clear_session_cookie};
+use crate::auth::{
+    AuthContext, PROFILE_HEADER_NAME, SESSION_COOKIE_NAME, build_session_cookie,
+    clear_session_cookie,
+};
 use crate::error::{ApiError, ErrorBody};
+use crate::runs::compact_session_now;
 use crate::state::AppState;
 
 #[derive(OpenApi)]
@@ -64,6 +68,7 @@ use crate::state::AppState;
         update_session,
         delete_session,
         send_message,
+        compact_session,
         stream_session,
         cancel_run,
         search_sessions,
@@ -104,6 +109,7 @@ use crate::state::AppState;
         SessionSearchResult,
         SendMessageRequest,
         SendMessageResponse,
+        CompactSessionResponse,
         CancelRunResponse,
         MemoryResponse,
         PutMemoryRequest,
@@ -167,6 +173,7 @@ pub fn api_router() -> Router<AppState> {
                 .delete(delete_session),
         )
         .route("/sessions/{id}/messages", post(send_message))
+        .route("/sessions/{id}/compact", post(compact_session))
         .route("/sessions/{id}/stream", get(stream_session))
         .route("/runs/{id}/cancel", post(cancel_run))
         .route("/memory/{target}", get(get_memory).put(put_memory))
@@ -254,9 +261,24 @@ async fn auth_status(
     if let Some(token) = raw_token
         && let Some((user, _session)) = state.global_store.validate_auth_session(&token)?
     {
-        let active_profile = state
-            .global_store
-            .get_profile_for_user(&user.id, &user.default_profile_id)?;
+        let requested_profile = headers
+            .get(PROFILE_HEADER_NAME)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+
+        let active_profile = if let Some(req_slug) = requested_profile {
+            state
+                .global_store
+                .get_profile_for_user(&user.id, req_slug)?
+                .or(state
+                    .global_store
+                    .get_profile_for_user(&user.id, &user.default_profile_id)?)
+        } else {
+            state
+                .global_store
+                .get_profile_for_user(&user.id, &user.default_profile_id)?
+        };
         return Ok(Json(AuthStatusResponse {
             needs_setup: false,
             authenticated: true,
@@ -1668,4 +1690,36 @@ async fn run_cron_now(
             cron_id: id,
         }),
     ))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CompactSessionResponse {
+    pub compacted: bool,
+    pub compacted_messages: usize,
+    pub summary: Option<String>,
+    pub summary_through_message_id: Option<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/sessions/{id}/compact",
+    params(("id" = String, Path, description = "Session ID")),
+    responses(
+        (status = 200, body = CompactSessionResponse),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)
+    )
+)]
+async fn compact_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Json<CompactSessionResponse>, ApiError> {
+    let outcome = compact_session_now(&state, &auth.active_profile.slug, &id).await?;
+    Ok(Json(CompactSessionResponse {
+        compacted: outcome.compacted,
+        compacted_messages: outcome.compacted_messages,
+        summary: outcome.summary,
+        summary_through_message_id: outcome.summary_through_message_id,
+    }))
 }

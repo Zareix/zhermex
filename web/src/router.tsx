@@ -26,6 +26,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { NewChatView, SessionChatView } from "@/components/ChatView";
 import { CronsPage } from "@/components/CronsPage";
 import { MemoryPage } from "@/components/MemoryPage";
+import { ProfileSwitcher } from "@/components/ProfileSwitcher";
 import { SessionSearchDialog } from "@/components/SessionSearchDialog";
 import { isSettingsTab, SettingsPage } from "@/components/SettingsPage";
 import { SkillsPage } from "@/components/SkillsPage";
@@ -50,7 +51,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { api } from "@/lib/api";
+import { api, setActiveProfileSlug } from "@/lib/api";
 import { type ThemeMode, useTheme } from "@/lib/theme";
 
 const configNavItems = [
@@ -246,15 +247,14 @@ function AppSidebar({
         </SidebarGroup>
       </SidebarContent>
 
-      <SidebarFooter className="border-t border-sidebar-border p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <div className="min-w-0">
-            <p className="truncate font-medium text-sidebar-foreground">{username}</p>
-            <p className="truncate text-muted-foreground">
-              profile: <span className="font-mono">{profileSlug}</span>
-            </p>
-          </div>
-          <div className="flex items-center gap-1">
+      <SidebarFooter className="border-t border-sidebar-border p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="flex items-center justify-between gap-1 text-xs">
+          <ProfileSwitcher
+            username={username}
+            activeProfileSlug={profileSlug}
+            onSwitched={closeMobile}
+          />
+          <div className="flex shrink-0 items-center gap-0.5">
             <Button
               variant="ghost"
               size="icon-sm"
@@ -324,6 +324,8 @@ function AppShell() {
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
+      setActiveProfileSlug(null);
+      queryClient.clear();
       queryClient.invalidateQueries({ queryKey: ["auth-status"] });
     },
   });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SessionEvent } from "@/lib/api";
+import { getActiveProfileSlug, type SessionEvent } from "@/lib/api";
 
 export interface LiveToolCall {
   id: string;
@@ -162,6 +162,9 @@ export function useSessionStream({
           }));
           onMessageCommittedRef.current?.();
           break;
+        case "context_compacted":
+          onMessageCommittedRef.current?.();
+          break;
         case "run_completed":
         case "run_cancelled":
           trackedRunId = null;
@@ -198,11 +201,15 @@ export function useSessionStream({
       abortController = new AbortController();
 
       try {
+        const activeProfile = getActiveProfileSlug();
         const res = await fetch(
           `/api/v1/sessions/${encodeURIComponent(sessionId)}/stream?after_seq=${cursorSeq}`,
           {
             credentials: "include",
-            headers: { Accept: "text/event-stream" },
+            headers: {
+              Accept: "text/event-stream",
+              ...(activeProfile ? { "X-Zhermex-Profile": activeProfile } : {}),
+            },
             signal: abortController.signal,
           },
         );

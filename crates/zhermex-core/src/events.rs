@@ -45,6 +45,10 @@ pub enum RunEventKind {
         message_id: String,
         role: MessageRole,
     },
+    ContextCompacted {
+        compacted_messages: usize,
+        summary_chars: usize,
+    },
     RunCompleted {
         usage: Option<TokenUsage>,
     },
@@ -64,6 +68,7 @@ impl RunEventKind {
             Self::ToolOutput { .. } => "tool_output",
             Self::ToolFinished { .. } => "tool_finished",
             Self::MessageCommitted { .. } => "message_committed",
+            Self::ContextCompacted { .. } => "context_compacted",
             Self::RunCompleted { .. } => "run_completed",
             Self::RunFailed { .. } => "run_failed",
             Self::RunCancelled => "run_cancelled",

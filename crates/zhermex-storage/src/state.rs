@@ -19,6 +19,7 @@ pub struct SessionRecord {
     pub model_override: Option<String>,
     pub archived: bool,
     pub summary: Option<String>,
+    pub summary_through_message_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -103,6 +104,7 @@ impl ProfileStore {
                 model_override TEXT,
                 archived INTEGER NOT NULL DEFAULT 0,
                 summary TEXT,
+                summary_through_message_id TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -207,6 +209,24 @@ impl ProfileStore {
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;
+
+        // Idempotent column migration for existing state.db instances.
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(sessions)")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?
+            .filter_map(std::result::Result::ok)
+            .collect();
+        drop(stmt);
+        if !cols.iter().any(|c| c == "summary_through_message_id") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN summary_through_message_id TEXT",
+                [],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
         Ok(())
     }
 
@@ -250,6 +270,7 @@ impl ProfileStore {
             model_override: None,
             archived: false,
             summary: None,
+            summary_through_message_id: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -258,7 +279,7 @@ impl ProfileStore {
     pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
              FROM sessions WHERE id = ?1",
             params![session_id],
             map_session_row,
@@ -270,13 +291,13 @@ impl ProfileStore {
     pub fn list_sessions(&self, limit: i64, include_crons: bool) -> Result<Vec<SessionRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let sql = if include_crons {
-            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
              FROM sessions
              WHERE archived = 0
              ORDER BY updated_at DESC
              LIMIT ?1"
         } else {
-            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
              FROM sessions
              WHERE archived = 0 AND source != 'cron'
              ORDER BY updated_at DESC
@@ -330,7 +351,33 @@ impl ProfileStore {
         }
 
         conn.query_row(
-            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
+             FROM sessions WHERE id = ?1",
+            params![session_id],
+            map_session_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    pub fn update_session_summary(
+        &self,
+        session_id: &str,
+        summary: &str,
+        through_message_id: &str,
+    ) -> Result<Option<SessionRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "UPDATE sessions
+             SET summary = ?1, summary_through_message_id = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![summary, through_message_id, now, session_id],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        conn.query_row(
+            "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
              FROM sessions WHERE id = ?1",
             params![session_id],
             map_session_row,
@@ -639,8 +686,9 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         model_override: row.get(4)?,
         archived: archived_int != 0,
         summary: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        summary_through_message_id: row.get(7)?,
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 

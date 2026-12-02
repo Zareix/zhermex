@@ -1,0 +1,111 @@
+# Zhermex API & Streaming Guide (Webapp & Client iOS Nitro UI)
+
+Zhermex expose une API REST + SSE versionnée sous `/api/v1` et un schéma **OpenAPI 3.1** vivant généré par `utoipa` à `/api/v1/openapi.json`.
+
+---
+
+## 1. Authentification & Multi-profils
+
+### Authentification
+- **Webapp** : cookie `HttpOnly` `zhermex_session` posé par `POST /api/v1/auth/setup` ou `POST /api/v1/auth/login`.
+- **Client iOS ([Nitro UI](https://nitro-ui.com)) / API / CLI** :
+  - Générer un token personnel dans la Webapp (`/settings/tokens`) ou via `POST /api/v1/auth/tokens`.
+  - Envoyer `Authorization: Bearer zmx_...` sur chaque requête HTTP et sur le stream SSE.
+
+### Sélection du profil actif
+Toutes les routes profil-scopées (`sessions`, `memory`, `skills`, `config`, `mcp`, `crons`) isolent strictement l'accès via `owner_user_id == auth.user.id`.
+
+Pour cibler un profil spécifique (défaut : `user.default_profile_id`) :
+- **Header HTTP** *(recommandé sur REST & fetch-stream)* : `X-Zhermex-Profile: <slug>`
+- **Query parameter** *(fallback pratique pour `EventSource` natif)* : `?profile=<slug>`
+
+---
+
+## 2. Intégration Client iOS avec [Nitro UI](https://nitro-ui.com)
+
+Le futur client iOS cible **[Nitro UI](https://nitro-ui.com)** (React + TypeScript avec composants natifs iOS via Margelo Nitro Modules). Grâce au contrat OpenAPI TypeScript-friendly de Zhermex :
+
+### Génération du client TypeScript typé depuis `/api/v1/openapi.json`
+
+```bash
+bunx openapi-typescript http://localhost:8787/api/v1/openapi.json -o src/api/schema.d.ts
+```
+
+Puis utilisation directe avec `openapi-fetch` (ou `fetch` natif) :
+
+```ts
+import createClient from "openapi-fetch";
+import type { paths } from "./schema";
+
+export const zhermex = createClient<paths>({
+  baseUrl: "https://zhermex.mon-tailnet.ts.net",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "X-Zhermex-Profile": activeProfileSlug,
+  },
+});
+```
+
+### Recommandations spécifiques iOS / Mobile
+- Stocker le Bearer token dans le **Keychain iOS** (via module Nitro / SecureStore).
+- Pour le streaming SSE sur iOS : préférer un `fetch` streaming (ou lecteur SSE avec header `Authorization: Bearer ...` + `X-Zhermex-Profile`) et persister le dernier `seq` reçu par session pour reprendre instantanément avec `?after_seq=<seq>` après mise en arrière-plan iOS.
+- En cas de push **Bark** reçu en arrière-plan (fin de run long ou cron), ouvrir directement la session via son `session_id` et lancer `GET /api/v1/sessions/{id}` + `GET /api/v1/sessions/{id}/stream?after_seq=<last_seq>`.
+
+---
+
+## 3. Endpoints principaux (`/api/v1`)
+
+| Groupe | Méthode & Chemin | Description |
+| :--- | :--- | :--- |
+| **Système** | `GET /health` | Statut et version du binaire (`{ status, version }`). |
+| | `GET /openapi.json` | Spécification OpenAPI 3.1 complète générée par `utoipa`. |
+| **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`. |
+| | `POST /auth/setup` | Création du premier compte admin + profil initial. |
+| | `POST /auth/login` · `POST /auth/logout` | Connexion / révocation de session. |
+| | `GET /auth/me` | Infos utilisateur + profil actif courant. |
+| | `GET /auth/tokens` · `POST /auth/tokens` · `DELETE /auth/tokens/{id}` | Gestion des tokens Bearer longue durée (pour app iOS / scripts). |
+| **Profils** | `GET /profiles` · `POST /profiles` | Liste et création de profils isolés (`slug`, `display_name`). |
+| **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel) + flag `is_running`. |
+| | `POST /sessions` | Crée une session (`title?`, `model_override?`). |
+| | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `messages`, `active_run_id`, `last_seq`), renommage / changement de modèle, suppression. |
+| | `GET /sessions/search?q=...&limit=20` | Recherche full-text SQLite FTS5 sur l'historique du profil. |
+| | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). |
+| | `POST /sessions/{id}/compact` | Déclenche manuellement la compaction des anciens messages en résumé structuré (`summary` + `summary_through_message_id`). |
+| | `GET /sessions/{id}/stream?after_seq=0` | Flux SSE temps réel avec replay garanti depuis SQLite + live broadcast + heartbeat 15s. |
+| | `POST /runs/{id}/cancel` | Annule coopérativement le run en cours (`CancellationToken`). |
+| **Mémoire & Skills** | `GET /memory/{target}` · `PUT /memory/{target}` | Lecture/écriture de `memory`, `user` ou `soul`. |
+| | `GET /skills` · `GET/PUT/DELETE /skills/{name}` | CRUD complet des skills `agentskills.io`. |
+| **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto et préservation des secrets masqués. |
+| | `GET /providers/{name}/models` | Découverte dynamique des modèles via `{base_url}/models`. |
+| | `POST /notify/test` | Envoie une notification de test via un notifier configuré (ex: Bark). |
+| **MCP** | `GET /mcp` · `POST /mcp/reload` | Statut des serveurs MCP (`stdio` / `streamable_http`), outils découverts et hot-reload. |
+| **Crons** | `GET /crons` · `POST /crons` · `GET/PATCH/DELETE /crons/{id}` · `POST /crons/{id}/run` | Gestion complète des tâches planifiées (`prompt` / `script`), historique `cron_runs` et déclenchement manuel. |
+
+---
+
+## 4. Protocole de Streaming Résilient (SSE)
+
+1. Le client charge l'état initial via `GET /api/v1/sessions/{id}` qui retourne `messages`, `active_run_id` et `last_seq`.
+2. Le client ouvre `GET /api/v1/sessions/{id}/stream?after_seq=<last_seq>`.
+3. Côté serveur, l'abonnement au canal `broadcast` a lieu **avant** la requête SQLite `run_events WHERE seq > after_seq`, garantissant **zéro perte et zéro doublon**.
+4. Chaque événement SSE contient un payload JSON `SessionEvent` (`seq`, `run_id`, `session_id`, `timestamp`, `type`, ...):
+   - `run_started` (`model`)
+   - `thinking_delta` (`delta`)
+   - `text_delta` (`delta`)
+   - `tool_started` (`tool_call_id`, `name`, `arguments`)
+   - `tool_output` (`tool_call_id`, `chunk`)
+   - `tool_finished` (`tool_call_id`, `content`, `is_error`)
+   - `message_committed` (`message_id`, `role`)
+   - `context_compacted` (`compacted_messages`, `summary_chars`)
+   - `run_completed` (`usage`)
+   - `run_failed` (`error`)
+   - `run_cancelled`
+
+---
+
+## 5. Compaction Automatique
+
+Quand l'estimation de tokens du contexte actif atteint `profile.context.compaction_threshold_tokens` (défaut `100 000`) et qu'il existe suffisamment de tours anciens, Zhermex :
+1. résume automatiquement les anciens tours via le modèle actif (en conservant les 6 derniers messages intacts sans jamais couper une paire `tool_call` / `tool_result`),
+2. persiste `summary` et `summary_through_message_id` sur la session (tous les anciens messages restent dans SQLite et indexés FTS5),
+3. émet un événement `context_compacted` et injecte `<conversation_summary>` dans le prompt système des tours suivants.

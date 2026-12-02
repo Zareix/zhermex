@@ -19,7 +19,7 @@ Principes fondamentaux :
 ```mermaid
 flowchart TD
     Web["Webapp React + TanStack (Bun -> rust-embed)"] -->|"REST + SSE (Cookie / Bearer)"| Api["Axum HTTP / SSE Server"]
-    Ios["Futur Client iOS / CLI"] -->|"REST + SSE (Bearer)"| Api
+    Ios["Futur Client iOS (Nitro UI) / CLI"] -->|"REST + SSE (Bearer)"| Api
 
     Api --> Auth["Auth Middleware (Argon2id + Session Tokens)"]
     Auth --> GlobalDb["global.db (users, auth_sessions, profiles)"]

@@ -1,0 +1,28 @@
+services:
+  zhermex:
+    image: ghcr.io/zareix/zhermex:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zhermex
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ZHERMEX_HOME: /data
+      ZHERMEX_BIND: 0.0.0.0:8787
+      ZHERMEX_LOG: zhermex=info
+    volumes:
+      - zhermex_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  zhermex_data:

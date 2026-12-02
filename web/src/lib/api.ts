@@ -55,6 +55,7 @@ export interface SessionRecord {
   model_override: string | null;
   archived: boolean;
   summary: string | null;
+  summary_through_message_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -324,10 +325,41 @@ export type SessionEvent = {
   | { type: "tool_output"; tool_call_id: string; chunk: string }
   | { type: "tool_finished"; tool_call_id: string; content: string; is_error: boolean }
   | { type: "message_committed"; message_id: string; role: MessageRole }
+  | { type: "context_compacted"; compacted_messages: number; summary_chars: number }
   | { type: "run_completed"; usage: TokenUsage | null }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }
 );
+
+export interface CompactSessionResponse {
+  compacted: boolean;
+  compacted_messages: number;
+  summary: string | null;
+  summary_through_message_id: string | null;
+}
+
+const ACTIVE_PROFILE_STORAGE_KEY = "zhermex:active-profile";
+
+export function getActiveProfileSlug(): string | null {
+  try {
+    const val = window.localStorage.getItem(ACTIVE_PROFILE_STORAGE_KEY)?.trim();
+    return val ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveProfileSlug(slug: string | null): void {
+  try {
+    if (slug && slug.trim()) {
+      window.localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, slug.trim());
+    } else {
+      window.localStorage.removeItem(ACTIVE_PROFILE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
 
 export class ApiClientError extends Error {
   status: number;
@@ -339,10 +371,12 @@ export class ApiClientError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const activeProfile = getActiveProfileSlug();
   const res = await fetch(`/api/v1${path}`, {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
+      ...(activeProfile ? { "X-Zhermex-Profile": activeProfile } : {}),
       ...(init?.headers ?? {}),
     },
     ...init,
@@ -389,6 +423,15 @@ export const api = {
     }),
   revokeToken: (id: string) => request<void>(`/auth/tokens/${id}`, { method: "DELETE" }),
   listProfiles: () => request<ProfileRecord[]>("/profiles"),
+  createProfile: (body: { slug: string; display_name: string }) =>
+    request<ProfileRecord>("/profiles", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  compactSession: (id: string) =>
+    request<CompactSessionResponse>(`/sessions/${encodeURIComponent(id)}/compact`, {
+      method: "POST",
+    }),
   listSessions: (limit = 15, includeCrons = true) =>
     request<SessionListItem[]>(`/sessions?limit=${limit}&include_crons=${includeCrons}`),
   searchSessions: (q: string, limit = 20) =>

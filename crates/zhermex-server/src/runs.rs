@@ -9,8 +9,8 @@ use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
-    ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification, TokenUsage,
-    ToolContext, ToolOutput,
+    ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification,
+    TokenUsage, ToolContext, ToolOutput,
 };
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{MessageRecord, ProfileStore, RunRecord};
@@ -23,6 +23,7 @@ const BROADCAST_CAPACITY: usize = 512;
 const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 const TOOL_OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(80);
 const MAX_TOOL_ITERATIONS: usize = 25;
+const COMPACTION_KEEP_RECENT_MESSAGES: usize = 6;
 
 type SessionKey = (String, String); // (profile_slug, session_id)
 
@@ -303,12 +304,75 @@ async fn execute_run(
             }
         }
 
+        let session_meta = store.get_session(session_id)?;
+        let mut current_summary = session_meta.as_ref().and_then(|s| s.summary.clone());
+        let mut current_through_id = session_meta
+            .as_ref()
+            .and_then(|s| s.summary_through_message_id.clone());
+
         let history_records = store.list_messages(session_id)?;
-        let history = history_records
+        let active_records = slice_active_history(&history_records, current_through_id.as_deref());
+        let active_history: Vec<ChatMessage> = active_records
             .iter()
             .map(MessageRecord::to_chat_message)
             .collect();
-        let messages = ContextBuilder::new(&layout, &profile_cfg).build_messages(history)?;
+        let mut messages = ContextBuilder::new(&layout, &profile_cfg)
+            .build_messages_with_summary(current_summary.as_deref(), active_history)?;
+
+        let threshold = profile_cfg.context.compaction_threshold_tokens;
+        if threshold > 0
+            && estimate_messages_tokens(&messages) >= threshold
+            && let Some(split) =
+                find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES)
+        {
+            match summarize_messages_with_llm(
+                provider.as_ref(),
+                model_name,
+                current_summary.as_deref(),
+                &active_records[..split],
+                &cancel,
+            )
+            .await
+            {
+                Ok(new_summary) if !new_summary.trim().is_empty() => {
+                    let through_id = active_records[split - 1].id.clone();
+                    let _ = store.update_session_summary(session_id, &new_summary, &through_id);
+                    let _ = emit_event(
+                        manager,
+                        store,
+                        profile_slug,
+                        session_id,
+                        run_id,
+                        RunEventKind::ContextCompacted {
+                            compacted_messages: split,
+                            summary_chars: new_summary.chars().count(),
+                        },
+                    )
+                    .await;
+                    current_summary = Some(new_summary);
+                    current_through_id = Some(through_id);
+                    let remaining_records =
+                        slice_active_history(&history_records, current_through_id.as_deref());
+                    let remaining_history: Vec<ChatMessage> = remaining_records
+                        .iter()
+                        .map(MessageRecord::to_chat_message)
+                        .collect();
+                    messages = ContextBuilder::new(&layout, &profile_cfg)
+                        .build_messages_with_summary(
+                            current_summary.as_deref(),
+                            remaining_history,
+                        )?;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        session_id = %session_id,
+                        "auto-compaction failed; continuing turn without compaction"
+                    );
+                }
+            }
+        }
 
         let request = ChatRequest {
             model: model_name.to_string(),
@@ -832,4 +896,234 @@ fn derive_session_title(first_message: &str) -> String {
         let truncated: String = single_line.chars().take(max_chars).collect();
         format!("{}...", truncated.trim_end())
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct CompactionOutcome {
+    pub compacted: bool,
+    pub compacted_messages: usize,
+    pub summary: Option<String>,
+    pub summary_through_message_id: Option<String>,
+}
+
+/// Manually compacts older messages of a session into its persisted structured summary.
+pub async fn compact_session_now(
+    state: &AppState,
+    profile_slug: &str,
+    session_id: &str,
+) -> Result<CompactionOutcome> {
+    if state
+        .run_manager
+        .is_session_running(profile_slug, session_id)
+        .await
+    {
+        return Err(ZhermexError::Conflict(
+            "cannot compact while a run is active on this session".to_string(),
+        ));
+    }
+
+    let store = state.profile_store(profile_slug).await?;
+    let session = store
+        .get_session(session_id)?
+        .ok_or_else(|| ZhermexError::NotFound(format!("session '{session_id}' not found")))?;
+
+    let history_records = store.list_messages(session_id)?;
+    let active_records = slice_active_history(
+        &history_records,
+        session.summary_through_message_id.as_deref(),
+    );
+
+    let Some(split) = find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES)
+    else {
+        return Ok(CompactionOutcome {
+            compacted: false,
+            compacted_messages: 0,
+            summary: session.summary,
+            summary_through_message_id: session.summary_through_message_id,
+        });
+    };
+
+    let layout = state.home.profile(profile_slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let provider = resolve_provider(state, &profile_cfg).await?;
+    let model_name = session
+        .model_override
+        .clone()
+        .unwrap_or_else(|| profile_cfg.model.name.clone());
+
+    let cancel = CancellationToken::new();
+    let new_summary = summarize_messages_with_llm(
+        provider.as_ref(),
+        &model_name,
+        session.summary.as_deref(),
+        &active_records[..split],
+        &cancel,
+    )
+    .await?;
+
+    let through_id = active_records[split - 1].id.clone();
+    store.update_session_summary(session_id, &new_summary, &through_id)?;
+
+    Ok(CompactionOutcome {
+        compacted: true,
+        compacted_messages: split,
+        summary: Some(new_summary),
+        summary_through_message_id: Some(through_id),
+    })
+}
+
+pub(crate) fn slice_active_history<'a>(
+    records: &'a [MessageRecord],
+    through_id: Option<&str>,
+) -> &'a [MessageRecord] {
+    if let Some(id) = through_id
+        && let Some(pos) = records.iter().position(|m| m.id == id)
+    {
+        return &records[pos + 1..];
+    }
+    records
+}
+
+pub(crate) fn find_safe_compaction_split(
+    active: &[MessageRecord],
+    keep_recent: usize,
+) -> Option<usize> {
+    if active.len() <= keep_recent {
+        return None;
+    }
+    let mut split = active.len().saturating_sub(keep_recent);
+    // Avoid starting the kept tail with orphaned Tool result messages.
+    while split > 0 && active[split].role == MessageRole::Tool {
+        split -= 1;
+    }
+    if split < 2 { None } else { Some(split) }
+}
+
+pub(crate) fn estimate_messages_tokens(messages: &[ChatMessage]) -> usize {
+    messages.iter().map(estimate_message_tokens).sum()
+}
+
+fn estimate_message_tokens(msg: &ChatMessage) -> usize {
+    let mut tokens = 4usize;
+    for part in &msg.parts {
+        tokens += match part {
+            ContentPart::Text { text } | ContentPart::Thinking { text } => text.len() / 4 + 2,
+            ContentPart::ToolResult { content, .. } => content.len() / 4 + 4,
+            ContentPart::ToolCall {
+                name, arguments, ..
+            } => (name.len() + arguments.to_string().len()) / 4 + 8,
+            ContentPart::ImageUrl { .. } => 1000,
+        };
+    }
+    tokens
+}
+
+async fn summarize_messages_with_llm(
+    provider: &dyn LlmProvider,
+    model_name: &str,
+    previous_summary: Option<&str>,
+    records: &[MessageRecord],
+    cancel: &CancellationToken,
+) -> Result<String> {
+    let mut transcript = String::new();
+    if let Some(prev) = previous_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        transcript.push_str("Previous summary:\n");
+        transcript.push_str(prev);
+        transcript.push_str("\n\nNew turns to fold into the summary:\n");
+    }
+
+    for rec in records {
+        let role_label = match rec.role {
+            MessageRole::System => "SYSTEM",
+            MessageRole::User => "USER",
+            MessageRole::Assistant => "ASSISTANT",
+            MessageRole::Tool => "TOOL",
+        };
+        let mut snippet = String::new();
+        for part in &rec.parts {
+            match part {
+                ContentPart::Text { text } => {
+                    if !snippet.is_empty() {
+                        snippet.push('\n');
+                    }
+                    snippet.push_str(text.trim());
+                }
+                ContentPart::ToolCall {
+                    name, arguments, ..
+                } => {
+                    if !snippet.is_empty() {
+                        snippet.push('\n');
+                    }
+                    let args_str = arguments.to_string();
+                    let args_clip: String = args_str.chars().take(400).collect();
+                    snippet.push_str(&format!("[tool_call {name}({args_clip})]"));
+                }
+                ContentPart::ToolResult {
+                    content, is_error, ..
+                } => {
+                    if !snippet.is_empty() {
+                        snippet.push('\n');
+                    }
+                    let clipped: String = content.chars().take(2000).collect();
+                    let status = if *is_error { "error" } else { "ok" };
+                    snippet.push_str(&format!("[tool_result ({status}): {clipped}]"));
+                }
+                ContentPart::ImageUrl { .. } => {
+                    if !snippet.is_empty() {
+                        snippet.push('\n');
+                    }
+                    snippet.push_str("[image attachment]");
+                }
+                ContentPart::Thinking { .. } => {}
+            }
+        }
+        if !snippet.is_empty() {
+            let clipped_turn: String = snippet.chars().take(4000).collect();
+            transcript.push_str(&format!("{role_label}: {clipped_turn}\n\n"));
+        }
+    }
+
+    let req = ChatRequest {
+        model: model_name.to_string(),
+        messages: vec![
+            ChatMessage {
+                role: MessageRole::System,
+                parts: vec![ContentPart::Text {
+                    text: "You are a precise conversation compactor. Summarize the conversation history into a concise, structured Markdown summary covering: (1) User goals & decisions, (2) Key facts, files, commands, and URLs, (3) Important tool outputs/results, (4) Open questions or next steps. Preserve exact identifiers, paths, and numbers. Be concise.".to_string(),
+                }],
+            },
+            ChatMessage {
+                role: MessageRole::User,
+                parts: vec![ContentPart::Text { text: transcript }],
+            },
+        ],
+        tools: Vec::new(),
+        temperature: Some(0.2),
+        max_tokens: Some(1500),
+        session_id: None,
+    };
+
+    let mut stream = tokio::select! {
+        _ = cancel.cancelled() => {
+            return Err(ZhermexError::Provider("compaction cancelled".to_string()));
+        }
+        res = provider.stream_chat(req) => res?,
+    };
+
+    let mut summary = String::new();
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(ZhermexError::Provider("compaction cancelled".to_string()));
+            }
+            item = stream.next() => match item {
+                None => break,
+                Some(Ok(LlmEvent::TextDelta { delta })) => summary.push_str(&delta),
+                Some(Ok(_)) => {}
+                Some(Err(err)) => return Err(err),
+            }
+        }
+    }
+
+    Ok(summary.trim().to_string())
 }
