@@ -2,6 +2,7 @@ pub mod auth;
 pub mod embed;
 pub mod error;
 pub mod routes;
+pub mod runs;
 pub mod state;
 
 use axum::Router;
@@ -43,11 +44,43 @@ pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tempfile::tempdir;
     use tower::ServiceExt;
+    use zhermex_core::traits::{ChatRequest, LlmEvent, LlmEventStream, LlmProvider, TokenUsage};
+
+    struct MockStreamingProvider;
+
+    #[async_trait]
+    impl LlmProvider for MockStreamingProvider {
+        async fn stream_chat(&self, _req: ChatRequest) -> Result<LlmEventStream> {
+            let events = vec![
+                Ok(LlmEvent::ThinkingDelta {
+                    delta: "Planning answer...".to_string(),
+                }),
+                Ok(LlmEvent::TextDelta {
+                    delta: "Hello ".to_string(),
+                }),
+                Ok(LlmEvent::TextDelta {
+                    delta: "from Zhermex!".to_string(),
+                }),
+                Ok(LlmEvent::Usage(TokenUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                    total_tokens: 15,
+                })),
+                Ok(LlmEvent::Done {
+                    finish_reason: Some("stop".to_string()),
+                }),
+            ];
+            Ok(Box::pin(futures::stream::iter(events)))
+        }
+    }
 
     #[tokio::test]
     async fn health_setup_login_and_me_flow() {
@@ -140,5 +173,117 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn detached_run_persists_events_and_commits_assistant_message() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home)
+            .unwrap()
+            .with_provider_override(Arc::new(MockStreamingProvider));
+        let app = build_router(state.clone());
+
+        // Setup user
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        // Create session
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let session_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = session_json["id"].as_str().unwrap().to_string();
+
+        // Send user message without opening SSE stream (simulates disconnected client!)
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{session_id}/messages"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Say hello to Zhermex"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        // Wait briefly for background run to finish
+        for _ in 0..40 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Fetch session detail -> auto-titled + assistant message persisted + events replayable
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/sessions/{session_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let detail: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(detail["session"]["title"], "Say hello to Zhermex");
+        let messages = detail["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["role"], "assistant");
+        assert!(detail["latest_seq"].as_i64().unwrap() >= 4);
+
+        // Verify persisted event replay works from seq=0
+        let store = state.profile_store("default").await.unwrap();
+        let replayed = store.list_events_after(&session_id, 0).unwrap();
+        assert!(
+            replayed
+                .iter()
+                .any(|e| matches!(e.kind, zhermex_core::RunEventKind::RunCompleted { .. }))
+        );
     }
 }

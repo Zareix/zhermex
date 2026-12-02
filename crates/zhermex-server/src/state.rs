@@ -2,15 +2,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
+use zhermex_core::traits::LlmProvider;
 use zhermex_core::{GlobalConfig, HomeLayout, Result};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
+
+use crate::runs::RunManager;
 
 #[derive(Clone)]
 pub struct AppState {
     pub home: HomeLayout,
     pub config: Arc<RwLock<GlobalConfig>>,
     pub global_store: GlobalStore,
+    pub run_manager: RunManager,
     profile_stores: Arc<RwLock<HashMap<String, ProfileStore>>>,
+    provider_override: Option<Arc<dyn LlmProvider>>,
 }
 
 impl AppState {
@@ -22,11 +27,22 @@ impl AppState {
             home,
             config: Arc::new(RwLock::new(config)),
             global_store,
+            run_manager: RunManager::new(),
             profile_stores: Arc::new(RwLock::new(HashMap::new())),
+            provider_override: None,
         };
 
         state.bootstrap_admin_from_env()?;
         Ok(state)
+    }
+
+    pub fn with_provider_override(mut self, provider: Arc<dyn LlmProvider>) -> Self {
+        self.provider_override = Some(provider);
+        self
+    }
+
+    pub fn provider_override(&self) -> Option<Arc<dyn LlmProvider>> {
+        self.provider_override.clone()
     }
 
     /// Initializes the first admin account from env vars when the DB has no users yet.

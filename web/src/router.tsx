@@ -24,6 +24,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
+import { NewChatView, SessionChatView } from "@/components/ChatView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -85,6 +86,7 @@ function AppShell() {
     queryKey: ["sessions", RECENT_SESSIONS_LIMIT],
     queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT),
     enabled: isAuthenticated,
+    refetchInterval: 10_000,
   });
 
   const createSessionMutation = useMutation({
@@ -197,7 +199,11 @@ function AppShell() {
                 }}
                 className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm transition-colors md:py-1.5"
               >
-                <ChatCircleTextIcon className="size-3.5 shrink-0 opacity-70" />
+                {session.is_running ? (
+                  <span className="size-2 shrink-0 animate-pulse rounded-full bg-primary" />
+                ) : (
+                  <ChatCircleTextIcon className="size-3.5 shrink-0 opacity-70" />
+                )}
                 <span className="truncate">{session.title}</span>
               </Link>
             ))
@@ -365,15 +371,9 @@ function PlaceholderPage({
   );
 }
 
-function SessionPlaceholderPage() {
+function SessionPage() {
   const { sessionId } = sessionRoute.useParams();
-  return (
-    <PlaceholderPage
-      title="Chat Session"
-      phase="Phase 1"
-      description={`Active session ${sessionId} — real-time resumable streaming chat with detached Tokio runs lands in Phase 1.`}
-    />
-  );
+  return <SessionChatView key={sessionId} sessionId={sessionId} />;
 }
 
 const rootRoute = createRootRoute({
@@ -383,19 +383,13 @@ const rootRoute = createRootRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: () => (
-    <PlaceholderPage
-      title="Chat"
-      phase="Phase 1"
-      description="Start a new conversation or pick a recent session from the sidebar. Streaming agent loop lands in Phase 1."
-    />
-  ),
+  component: NewChatView,
 });
 
 const sessionRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/sessions/$sessionId",
-  component: SessionPlaceholderPage,
+  component: SessionPage,
 });
 
 const memoryRoute = createRoute({

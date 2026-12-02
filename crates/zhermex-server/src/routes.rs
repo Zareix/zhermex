@@ -1,12 +1,24 @@
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::time::Duration;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Sse;
+use axum::response::sse::{Event, KeepAlive};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use axum_extra::extract::CookieJar;
+use futures::Stream;
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
-use zhermex_storage::{AuthTokenRecord, ProfileRecord, SessionRecord, UserRecord, UserRole};
+use zhermex_core::events::{RunEventKind, SessionEvent};
+use zhermex_core::traits::{ContentPart, MessageRole, TokenUsage};
+use zhermex_storage::{
+    AuthTokenRecord, MessageRecord, ProfileRecord, RunRecord, SessionRecord, UserRecord, UserRole,
+};
 
 use crate::auth::{AuthContext, SESSION_COOKIE_NAME, build_session_cookie, clear_session_cookie};
 use crate::error::{ApiError, ErrorBody};
@@ -33,6 +45,12 @@ use crate::state::AppState;
         create_profile,
         list_sessions,
         create_session,
+        get_session,
+        update_session,
+        delete_session,
+        send_message,
+        stream_session,
+        cancel_run,
     ),
     components(schemas(
         ErrorBody,
@@ -46,11 +64,24 @@ use crate::state::AppState;
         CreatedTokenResponse,
         CreateProfileRequest,
         CreateSessionRequest,
+        UpdateSessionRequest,
+        SessionListItem,
+        SessionDetailResponse,
+        SendMessageRequest,
+        SendMessageResponse,
+        CancelRunResponse,
         UserRecord,
         UserRole,
         ProfileRecord,
         AuthTokenRecord,
         SessionRecord,
+        MessageRecord,
+        RunRecord,
+        SessionEvent,
+        RunEventKind,
+        MessageRole,
+        ContentPart,
+        TokenUsage,
     ))
 )]
 pub struct ApiDoc;
@@ -68,6 +99,15 @@ pub fn api_router() -> Router<AppState> {
         .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/profiles", get(list_profiles).post(create_profile))
         .route("/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/sessions/{id}",
+            get(get_session)
+                .patch(update_session)
+                .delete(delete_session),
+        )
+        .route("/sessions/{id}/messages", post(send_message))
+        .route("/sessions/{id}/stream", get(stream_session))
+        .route("/runs/{id}/cancel", post(cancel_run))
 }
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
@@ -479,21 +519,46 @@ pub struct ListSessionsQuery {
     pub limit: Option<i64>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionListItem {
+    #[serde(flatten)]
+    pub session: SessionRecord,
+    pub is_running: bool,
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/sessions",
     params(("limit" = Option<i64>, Query, description = "Max sessions to return (default 20)")),
-    responses((status = 200, body = Vec<SessionRecord>))
+    responses((status = 200, body = Vec<SessionListItem>))
 )]
 async fn list_sessions(
     State(state): State<AppState>,
     auth: AuthContext,
     Query(query): Query<ListSessionsQuery>,
-) -> Result<Json<Vec<SessionRecord>>, ApiError> {
+) -> Result<Json<Vec<SessionListItem>>, ApiError> {
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
-    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let slug = &auth.active_profile.slug;
+    let store = state.profile_store(slug).await?;
     let sessions = store.list_sessions(limit)?;
-    Ok(Json(sessions))
+    let active_ids: HashSet<String> = state
+        .run_manager
+        .active_session_ids(slug)
+        .await
+        .into_iter()
+        .collect();
+
+    let items = sessions
+        .into_iter()
+        .map(|session| {
+            let is_running = active_ids.contains(&session.id);
+            SessionListItem {
+                session,
+                is_running,
+            }
+        })
+        .collect();
+    Ok(Json(items))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -522,4 +587,286 @@ async fn create_session(
     let store = state.profile_store(&auth.active_profile.slug).await?;
     let session = store.create_session(title, "chat")?;
     Ok((StatusCode::CREATED, Json(session)))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SessionDetailResponse {
+    pub session: SessionRecord,
+    pub messages: Vec<MessageRecord>,
+    pub active_run: Option<RunRecord>,
+    pub latest_seq: i64,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/sessions/{id}",
+    params(("id" = String, Path, description = "Session ID")),
+    responses((status = 200, body = SessionDetailResponse), (status = 404, body = ErrorBody))
+)]
+async fn get_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Json<SessionDetailResponse>, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let session = store
+        .get_session(&id)?
+        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
+    let messages = store.list_messages(&id)?;
+    let active_run = store.get_active_run_for_session(&id)?;
+    let latest_seq = store.latest_session_seq(&id)?;
+
+    Ok(Json(SessionDetailResponse {
+        session,
+        messages,
+        active_run,
+        latest_seq,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateSessionRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
+    #[serde(default)]
+    pub model_override: Option<String>,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/sessions/{id}",
+    params(("id" = String, Path, description = "Session ID")),
+    request_body = UpdateSessionRequest,
+    responses((status = 200, body = SessionRecord), (status = 404, body = ErrorBody))
+)]
+async fn update_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateSessionRequest>,
+) -> Result<Json<SessionRecord>, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let title_ref = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let model_opt = req.model_override.as_deref().map(|m| {
+        if m.trim().is_empty() {
+            None
+        } else {
+            Some(m.trim())
+        }
+    });
+
+    let updated = store
+        .update_session(&id, title_ref, req.archived, model_opt)?
+        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
+    Ok(Json(updated))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/sessions/{id}",
+    params(("id" = String, Path, description = "Session ID")),
+    responses((status = 204), (status = 404, body = ErrorBody))
+)]
+async fn delete_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let slug = &auth.active_profile.slug;
+    state.run_manager.cancel_session(slug, &id).await;
+    let store = state.profile_store(slug).await?;
+    if !store.delete_session(&id)? {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "session '{id}' not found"
+        ))));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SendMessageRequest {
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub parts: Option<Vec<ContentPart>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SendMessageResponse {
+    pub run_id: String,
+    pub message_id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/sessions/{id}/messages",
+    params(("id" = String, Path, description = "Session ID")),
+    request_body = SendMessageRequest,
+    responses(
+        (status = 202, body = SendMessageResponse),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)
+    )
+)]
+async fn send_message(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Json(req): Json<SendMessageRequest>,
+) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    let parts = if let Some(parts) = req.parts {
+        parts
+    } else if let Some(text) = req.content {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError(ZhermexError::Validation(
+                "message content must not be empty".to_string(),
+            )));
+        }
+        vec![ContentPart::Text {
+            text: trimmed.to_string(),
+        }]
+    } else {
+        return Err(ApiError(ZhermexError::Validation(
+            "either 'content' or 'parts' is required".to_string(),
+        )));
+    };
+
+    let (run, msg) = state
+        .run_manager
+        .start_user_message_run(state.clone(), auth.active_profile.slug, id, parts)
+        .await?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SendMessageResponse {
+            run_id: run.id,
+            message_id: msg.id,
+        }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StreamQuery {
+    pub after_seq: Option<i64>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/sessions/{id}/stream",
+    params(
+        ("id" = String, Path, description = "Session ID"),
+        ("after_seq" = Option<i64>, Query, description = "Replay events strictly after this sequence number")
+    ),
+    responses((status = 200, description = "Server-Sent Events stream of SessionEvent JSON"))
+)]
+async fn stream_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<StreamQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let slug = auth.active_profile.slug;
+    let store = state.profile_store(&slug).await?;
+    if store.get_session(&id)?.is_none() {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "session '{id}' not found"
+        ))));
+    }
+
+    let after_seq = query
+        .after_seq
+        .or_else(|| {
+            headers
+                .get("last-event-id")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<i64>().ok())
+        })
+        .unwrap_or(0);
+
+    // Subscribe BEFORE querying SQLite so zero live events can be missed between replay and live tailing.
+    let mut rx = state.run_manager.subscribe(&slug, &id).await;
+    let initial_replay = store.list_events_after(&id, after_seq)?;
+
+    let stream = async_stream::stream! {
+        let mut last_sent_seq = after_seq;
+
+        for ev in initial_replay {
+            if ev.seq > last_sent_seq {
+                last_sent_seq = ev.seq;
+                if let Some(sse) = serialize_sse(&ev) {
+                    yield Ok(sse);
+                }
+            }
+        }
+
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if ev.seq > last_sent_seq {
+                        last_sent_seq = ev.seq;
+                        if let Some(sse) = serialize_sse(&ev) {
+                            yield Ok(sse);
+                        }
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    if let Ok(missed) = store.list_events_after(&id, last_sent_seq) {
+                        for ev in missed {
+                            if ev.seq > last_sent_seq {
+                                last_sent_seq = ev.seq;
+                                if let Some(sse) = serialize_sse(&ev) {
+                                    yield Ok(sse);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    };
+
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    ))
+}
+
+fn serialize_sse(ev: &SessionEvent) -> Option<Event> {
+    let json = serde_json::to_string(ev).ok()?;
+    Some(
+        Event::default()
+            .id(ev.seq.to_string())
+            .event(ev.kind.event_type())
+            .data(json),
+    )
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CancelRunResponse {
+    pub cancelled: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/runs/{id}/cancel",
+    params(("id" = String, Path, description = "Run ID")),
+    responses((status = 200, body = CancelRunResponse))
+)]
+async fn cancel_run(
+    State(state): State<AppState>,
+    _auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Json<CancelRunResponse>, ApiError> {
+    let cancelled = state.run_manager.cancel_run(&id).await;
+    Ok(Json(CancelRunResponse { cancelled }))
 }

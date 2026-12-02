@@ -24,11 +24,11 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 
 **Objectif** : pouvoir discuter avec l'agent dans la webapp en temps réel, fermer l'onglet en plein milieu d'une réponse, revenir et voir la réponse se poursuivre / terminée sans aucune perte.
 
-- [ ] `LlmProvider` trait + `OpenAiCompatProvider` (SSE streaming, reasoning/thinking deltas, tool calls incrémentaux, vision/images, usage tokens).
-- [ ] `ContextBuilder` : assemblage `SOUL.md` + `MEMORY.md` + `USER.md` + index des skills (`name` + `description`) + historique de session.
-- [ ] `RunManager` & `AgentLoop` : tâche Tokio détachée, `CancellationToken`, persistance `run_events` avec coalescing, diffusion `broadcast`.
-- [ ] Endpoints sessions & streaming : CRUD sessions, `POST /messages` (202), `GET /stream?after_seq=N` (replay + live + heartbeat), `POST /runs/{id}/cancel`.
-- [ ] UI Chat temps réel : sidebar sessions avec indicateur "running", rendu markdown streamé, bloc thinking repliable, reconnexion SSE automatique avec `after_seq`, bouton Stop.
+- [x] `LlmProvider` trait + `OpenAiCompatProvider` (SSE streaming, reasoning/thinking deltas, tool calls incrémentaux, vision/images, usage tokens).
+- [x] `ContextBuilder` : assemblage `SOUL.md` + `MEMORY.md` + `USER.md` + index des skills (`name` + `description`) + historique de session.
+- [x] `RunManager` & `AgentLoop` : tâche Tokio détachée, `CancellationToken`, persistance `run_events` avec coalescing, diffusion `broadcast`.
+- [x] Endpoints sessions & streaming : CRUD sessions, `POST /messages` (202), `GET /stream?after_seq=N` (replay + live + heartbeat), `POST /runs/{id}/cancel`.
+- [x] UI Chat temps réel : sidebar sessions avec indicateur "running", rendu markdown streamé, bloc thinking repliable, reconnexion SSE automatique avec `after_seq`, bouton Stop.
 
 ---
 

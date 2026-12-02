@@ -23,8 +23,12 @@ zhermex-tools = { path = "crates/zhermex-tools" }
 zhermex-server = { path = "crates/zhermex-server" }
 
 tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
 async-trait = "0.1"
+async-stream = "0.3"
 futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+eventsource-stream = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"

@@ -2,10 +2,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+use zhermex_core::events::{RunEventKind, SessionEvent};
+use zhermex_core::traits::{ChatMessage, ContentPart, MessageRole, TokenUsage};
 use zhermex_core::{Result, ZhermexError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -19,6 +21,39 @@ pub struct SessionRecord {
     pub summary: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MessageRecord {
+    pub id: String,
+    pub session_id: String,
+    pub run_id: Option<String>,
+    pub role: MessageRole,
+    pub parts: Vec<ContentPart>,
+    pub usage: Option<TokenUsage>,
+    pub created_at: String,
+}
+
+impl MessageRecord {
+    pub fn to_chat_message(&self) -> ChatMessage {
+        ChatMessage {
+            role: self.role.clone(),
+            parts: self.parts.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RunRecord {
+    pub id: String,
+    pub session_id: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub last_seq: i64,
+    pub model_used: Option<String>,
+    pub usage: Option<TokenUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -52,6 +87,7 @@ impl ProfileStore {
             conn: Arc::new(Mutex::new(conn)),
         };
         store.migrate()?;
+        store.mark_orphaned_runs_failed()?;
         Ok(store)
     }
 
@@ -174,6 +210,20 @@ impl ProfileStore {
         Ok(())
     }
 
+    /// Marks stale `running`/`queued` runs from an unclean shutdown as `failed`.
+    fn mark_orphaned_runs_failed(&self) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "UPDATE runs
+             SET status = 'failed', finished_at = ?1, error = 'server restarted while run was active'
+             WHERE status IN ('running', 'queued')",
+            params![now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn create_session(&self, title: &str, source: &str) -> Result<SessionRecord> {
         let id = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
@@ -198,6 +248,18 @@ impl ProfileStore {
         })
     }
 
+    pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.query_row(
+            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+             FROM sessions WHERE id = ?1",
+            params![session_id],
+            map_session_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
     pub fn list_sessions(&self, limit: i64) -> Result<Vec<SessionRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
@@ -211,18 +273,138 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let rows = stmt
-            .query_map(params![limit], |row| {
-                let archived_int: i64 = row.get(5)?;
-                Ok(SessionRecord {
+            .query_map(params![limit], map_session_row)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_session(
+        &self,
+        session_id: &str,
+        title: Option<&str>,
+        archived: Option<bool>,
+        model_override: Option<Option<&str>>,
+    ) -> Result<Option<SessionRecord>> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+
+        if let Some(t) = title {
+            conn.execute(
+                "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                params![t, now, session_id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        if let Some(a) = archived {
+            conn.execute(
+                "UPDATE sessions SET archived = ?1, updated_at = ?2 WHERE id = ?3",
+                params![i64::from(a), now, session_id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        if let Some(m) = model_override {
+            conn.execute(
+                "UPDATE sessions SET model_override = ?1, updated_at = ?2 WHERE id = ?3",
+                params![m, now, session_id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+
+        conn.query_row(
+            "SELECT id, title, source, cron_id, model_override, archived, summary, created_at, updated_at
+             FROM sessions WHERE id = ?1",
+            params![session_id],
+            map_session_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let affected = conn
+            .execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    pub fn insert_message(
+        &self,
+        session_id: &str,
+        run_id: Option<&str>,
+        role: MessageRole,
+        parts: &[ContentPart],
+        usage: Option<&TokenUsage>,
+    ) -> Result<MessageRecord> {
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let content_json =
+            serde_json::to_string(parts).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let plain_text = extract_plain_text(parts);
+        let usage_json = usage
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let role_str = role_to_str(&role);
+
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "INSERT INTO messages (id, session_id, run_id, role, content_json, plain_text, token_usage_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, session_id, run_id, role_str, content_json, plain_text, usage_json, now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(MessageRecord {
+            id,
+            session_id: session_id.to_string(),
+            run_id: run_id.map(str::to_string),
+            role,
+            parts: parts.to_vec(),
+            usage: usage.cloned(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, run_id, role, content_json, token_usage_json, created_at
+                 FROM messages
+                 WHERE session_id = ?1
+                 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                let role_str: String = row.get(3)?;
+                let content_json: String = row.get(4)?;
+                let usage_json: Option<String> = row.get(5)?;
+                let parts: Vec<ContentPart> =
+                    serde_json::from_str(&content_json).unwrap_or_default();
+                let usage: Option<TokenUsage> =
+                    usage_json.and_then(|s| serde_json::from_str(&s).ok());
+                Ok(MessageRecord {
                     id: row.get(0)?,
-                    title: row.get(1)?,
-                    source: row.get(2)?,
-                    cron_id: row.get(3)?,
-                    model_override: row.get(4)?,
-                    archived: archived_int != 0,
-                    summary: row.get(6)?,
-                    created_at: row.get(7)?,
-                    updated_at: row.get(8)?,
+                    session_id: row.get(1)?,
+                    run_id: row.get(2)?,
+                    role: str_to_role(&role_str),
+                    parts,
+                    usage,
+                    created_at: row.get(6)?,
                 })
             })
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -234,31 +416,161 @@ impl ProfileStore {
         Ok(out)
     }
 
-    pub fn insert_message(
-        &self,
-        session_id: &str,
-        run_id: Option<&str>,
-        role: &str,
-        content_json: &str,
-        plain_text: &str,
-    ) -> Result<String> {
+    pub fn create_run(&self, session_id: &str, model_used: &str) -> Result<RunRecord> {
         let id = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.execute(
-            "INSERT INTO messages (id, session_id, run_id, role, content_json, plain_text, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, session_id, run_id, role, content_json, plain_text, now],
+            "INSERT INTO runs (id, session_id, status, started_at, model_used)
+             VALUES (?1, ?2, 'running', ?3, ?4)",
+            params![id, session_id, now, model_used],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
+        Ok(RunRecord {
+            id,
+            session_id: session_id.to_string(),
+            status: "running".to_string(),
+            started_at: now,
+            finished_at: None,
+            error: None,
+            last_seq: 0,
+            model_used: Some(model_used.to_string()),
+            usage: None,
+        })
+    }
+
+    pub fn get_active_run_for_session(&self, session_id: &str) -> Result<Option<RunRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.query_row(
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json
+             FROM runs
+             WHERE session_id = ?1 AND status IN ('running', 'queued')
+             ORDER BY started_at DESC
+             LIMIT 1",
+            params![session_id],
+            map_run_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    pub fn finish_run(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        usage: Option<&TokenUsage>,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let usage_json = usage
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-            params![now, session_id],
+            "UPDATE runs
+             SET status = ?1, finished_at = ?2, error = ?3, usage_json = ?4
+             WHERE id = ?5",
+            params![status, now, error, usage_json, run_id],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Atomically allocates the next `seq` for a session, persists the event, and returns it.
+    pub fn append_session_event(
+        &self,
+        run_id: &str,
+        session_id: &str,
+        kind: RunEventKind,
+    ) -> Result<SessionEvent> {
+        let now = Utc::now().to_rfc3339();
+        let event_type = kind.event_type();
+        let payload_json =
+            serde_json::to_string(&kind).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let next_seq: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "INSERT INTO run_events (run_id, session_id, seq, event_type, payload_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![run_id, session_id, next_seq, event_type, payload_json, now],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
-        Ok(id)
+        tx.execute(
+            "UPDATE runs SET last_seq = ?1 WHERE id = ?2",
+            params![next_seq, run_id],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(SessionEvent {
+            seq: next_seq,
+            run_id: run_id.to_string(),
+            session_id: session_id.to_string(),
+            timestamp: now,
+            kind,
+        })
+    }
+
+    pub fn list_events_after(&self, session_id: &str, after_seq: i64) -> Result<Vec<SessionEvent>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, run_id, session_id, payload_json, created_at
+                 FROM run_events
+                 WHERE session_id = ?1 AND seq > ?2
+                 ORDER BY seq ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![session_id, after_seq], |row| {
+                let payload_json: String = row.get(3)?;
+                let kind: RunEventKind =
+                    serde_json::from_str(&payload_json).unwrap_or(RunEventKind::RunFailed {
+                        error: "corrupted event payload".to_string(),
+                    });
+                Ok(SessionEvent {
+                    seq: row.get(0)?,
+                    run_id: row.get(1)?,
+                    session_id: row.get(2)?,
+                    timestamp: row.get(4)?,
+                    kind,
+                })
+            })
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn latest_session_seq(&self, session_id: &str) -> Result<i64> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM run_events WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
     pub fn search_messages_fts(&self, query: &str, limit: i64) -> Result<Vec<SessionSearchHit>> {
@@ -291,13 +603,76 @@ impl ProfileStore {
     }
 }
 
+fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    let archived_int: i64 = row.get(5)?;
+    Ok(SessionRecord {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        source: row.get(2)?,
+        cron_id: row.get(3)?,
+        model_override: row.get(4)?,
+        archived: archived_int != 0,
+        summary: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn map_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
+    let usage_json: Option<String> = row.get(8)?;
+    let usage = usage_json.and_then(|s| serde_json::from_str(&s).ok());
+    Ok(RunRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        status: row.get(2)?,
+        started_at: row.get(3)?,
+        finished_at: row.get(4)?,
+        error: row.get(5)?,
+        last_seq: row.get(6)?,
+        model_used: row.get(7)?,
+        usage,
+    })
+}
+
+fn role_to_str(role: &MessageRole) -> &'static str {
+    match role {
+        MessageRole::System => "system",
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::Tool => "tool",
+    }
+}
+
+fn str_to_role(s: &str) -> MessageRole {
+    match s {
+        "system" => MessageRole::System,
+        "user" => MessageRole::User,
+        "tool" => MessageRole::Tool,
+        _ => MessageRole::Assistant,
+    }
+}
+
+fn extract_plain_text(parts: &[ContentPart]) -> String {
+    let mut out = Vec::new();
+    for p in parts {
+        match p {
+            ContentPart::Text { text } => out.push(text.as_str()),
+            ContentPart::ToolResult { content, .. } => out.push(content.as_str()),
+            ContentPart::Thinking { .. }
+            | ContentPart::ImageUrl { .. }
+            | ContentPart::ToolCall { .. } => {}
+        }
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
 
     #[test]
-    fn state_db_migrations_and_fts5_search() {
+    fn state_db_migrations_fts5_and_event_replay() {
         let dir = tempdir().unwrap();
         let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
 
@@ -306,9 +681,11 @@ mod tests {
             .insert_message(
                 &session.id,
                 None,
-                "user",
-                r#"[{"type":"text","text":"Configure Bark notifications with Zhermex"}]"#,
-                "Configure Bark notifications with Zhermex",
+                MessageRole::User,
+                &[ContentPart::Text {
+                    text: "Configure Bark notifications with Zhermex".to_string(),
+                }],
+                None,
             )
             .unwrap();
 
@@ -316,5 +693,32 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_id, session.id);
         assert!(hits[0].snippet.contains("Bark"));
+
+        let run = store.create_run(&session.id, "test-model").unwrap();
+        let e1 = store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::RunStarted {
+                    model: "test-model".to_string(),
+                },
+            )
+            .unwrap();
+        let e2 = store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::TextDelta {
+                    delta: "Hello ".to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(e1.seq, 1);
+        assert_eq!(e2.seq, 2);
+
+        let replayed = store.list_events_after(&session.id, 1).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].seq, 2);
+        assert_eq!(store.latest_session_seq(&session.id).unwrap(), 2);
     }
 }

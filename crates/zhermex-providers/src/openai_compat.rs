@@ -1,0 +1,429 @@
+use std::time::Duration;
+
+use async_trait::async_trait;
+use eventsource_stream::Eventsource;
+use futures::StreamExt;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zhermex_core::config::{ProviderConfig, interpolate_env};
+use zhermex_core::traits::{
+    ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmEventStream, LlmProvider, MessageRole,
+    TokenUsage,
+};
+use zhermex_core::{Result, ZhermexError};
+
+#[derive(Debug, Clone)]
+pub struct OpenAiCompatProvider {
+    client: reqwest::Client,
+    endpoint: String,
+    api_key: String,
+    default_headers: Vec<(String, String)>,
+}
+
+impl OpenAiCompatProvider {
+    pub fn from_config(cfg: &ProviderConfig) -> Result<Self> {
+        let base = cfg.base_url.trim_end_matches('/');
+        if base.is_empty() {
+            return Err(ZhermexError::Config(
+                "provider base_url must not be empty".to_string(),
+            ));
+        }
+
+        let endpoint = if base.ends_with("/chat/completions") {
+            base.to_string()
+        } else {
+            format!("{base}/chat/completions")
+        };
+
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| ZhermexError::Provider(format!("failed to build HTTP client: {e}")))?;
+
+        let default_headers = cfg
+            .default_headers
+            .iter()
+            .map(|(k, v)| (k.clone(), interpolate_env(v)))
+            .collect();
+
+        Ok(Self {
+            client,
+            endpoint,
+            api_key: cfg.resolved_api_key(),
+            default_headers,
+        })
+    }
+
+    fn build_headers(&self) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
+        let key = self.api_key.trim();
+        if !key.is_empty() && !key.eq_ignore_ascii_case("none") {
+            let val = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|e| {
+                ZhermexError::Config(format!("invalid provider API key header: {e}"))
+            })?;
+            headers.insert(AUTHORIZATION, val);
+        }
+
+        for (k, v) in &self.default_headers {
+            if v.is_empty() {
+                continue;
+            }
+            let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
+                ZhermexError::Config(format!("invalid provider header name '{k}': {e}"))
+            })?;
+            let val = HeaderValue::from_str(v).map_err(|e| {
+                ZhermexError::Config(format!("invalid provider header value for '{k}': {e}"))
+            })?;
+            headers.insert(name, val);
+        }
+
+        Ok(headers)
+    }
+}
+
+#[async_trait]
+impl LlmProvider for OpenAiCompatProvider {
+    async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+        let payload = build_openai_payload(&req);
+        let headers = self.build_headers()?;
+
+        let response = self
+            .client
+            .post(&self.endpoint)
+            .headers(headers)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| ZhermexError::Provider(format!("HTTP request failed: {e}")))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ZhermexError::Provider(format!(
+                "provider returned HTTP {}: {}",
+                status.as_u16(),
+                body.chars().take(600).collect::<String>()
+            )));
+        }
+
+        let sse_stream = response.bytes_stream().eventsource();
+        let mapped = sse_stream.flat_map(|event_res| {
+            let items: Vec<Result<LlmEvent>> = match event_res {
+                Err(e) => vec![Err(ZhermexError::Provider(format!(
+                    "SSE stream read error: {e}"
+                )))],
+                Ok(ev) => {
+                    let data = ev.data.trim();
+                    if data.is_empty() {
+                        Vec::new()
+                    } else if data == "[DONE]" {
+                        vec![Ok(LlmEvent::Done {
+                            finish_reason: None,
+                        })]
+                    } else {
+                        parse_sse_chunk(data)
+                    }
+                }
+            };
+            futures::stream::iter(items)
+        });
+
+        Ok(Box::pin(mapped))
+    }
+}
+
+fn build_openai_payload(req: &ChatRequest) -> Value {
+    let messages: Vec<Value> = req.messages.iter().flat_map(serialize_message).collect();
+
+    let mut body = json!({
+        "model": req.model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+
+    if let Some(temp) = req.temperature {
+        body["temperature"] = json!(temp);
+    }
+    if let Some(max_tokens) = req.max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
+    if !req.tools.is_empty() {
+        let tools: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                })
+            })
+            .collect();
+        body["tools"] = json!(tools);
+    }
+
+    body
+}
+
+fn serialize_message(msg: &ChatMessage) -> Vec<Value> {
+    match msg.role {
+        MessageRole::Tool => {
+            let mut out = Vec::new();
+            for part in &msg.parts {
+                if let ContentPart::ToolResult {
+                    tool_call_id,
+                    content,
+                    ..
+                } = part
+                {
+                    out.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": content,
+                    }));
+                }
+            }
+            out
+        }
+        MessageRole::Assistant => {
+            let mut text_buf = String::new();
+            let mut tool_calls = Vec::new();
+
+            for part in &msg.parts {
+                match part {
+                    ContentPart::Text { text } => text_buf.push_str(text),
+                    ContentPart::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    } => {
+                        let args_str = serde_json::to_string(arguments).unwrap_or_default();
+                        tool_calls.push(json!({
+                            "id": id,
+                            "type": "function",
+                            "function": {
+                                "name": name,
+                                "arguments": args_str,
+                            }
+                        }));
+                    }
+                    ContentPart::Thinking { .. }
+                    | ContentPart::ImageUrl { .. }
+                    | ContentPart::ToolResult { .. } => {}
+                }
+            }
+
+            let mut obj = json!({
+                "role": "assistant",
+                "content": if text_buf.is_empty() && !tool_calls.is_empty() { Value::Null } else { json!(text_buf) },
+            });
+            if !tool_calls.is_empty() {
+                obj["tool_calls"] = json!(tool_calls);
+            }
+            vec![obj]
+        }
+        MessageRole::System | MessageRole::User => {
+            let role = match msg.role {
+                MessageRole::System => "system",
+                MessageRole::User => "user",
+                _ => unreachable!(),
+            };
+            let has_images = msg
+                .parts
+                .iter()
+                .any(|p| matches!(p, ContentPart::ImageUrl { .. }));
+
+            if !has_images {
+                let text: String = msg
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                vec![json!({ "role": role, "content": text })]
+            } else {
+                let parts: Vec<Value> = msg
+                    .parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text { text } => Some(json!({
+                            "type": "text",
+                            "text": text,
+                        })),
+                        ContentPart::ImageUrl { url } => Some(json!({
+                            "type": "image_url",
+                            "image_url": { "url": url },
+                        })),
+                        _ => None,
+                    })
+                    .collect();
+                vec![json!({ "role": role, "content": parts })]
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SseChunk {
+    #[serde(default)]
+    choices: Vec<SseChoice>,
+    usage: Option<SseUsage>,
+    error: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseChoice {
+    delta: Option<SseDelta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseDelta {
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    reasoning: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<SseToolCallDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseToolCallDelta {
+    index: usize,
+    id: Option<String>,
+    function: Option<SseFunctionDelta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseFunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SseUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+}
+
+pub(crate) fn parse_sse_chunk(data: &str) -> Vec<Result<LlmEvent>> {
+    let chunk: SseChunk = match serde_json::from_str(data) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::debug!(error = %e, raw = %data, "ignoring unparseable SSE chunk");
+            return Vec::new();
+        }
+    };
+
+    if let Some(err) = chunk.error {
+        return vec![Err(ZhermexError::Provider(format!(
+            "upstream stream error: {err}"
+        )))];
+    }
+
+    let mut events = Vec::new();
+
+    for choice in chunk.choices {
+        if let Some(delta) = choice.delta {
+            if let Some(reasoning) = delta.reasoning_content.or(delta.reasoning)
+                && !reasoning.is_empty()
+            {
+                events.push(Ok(LlmEvent::ThinkingDelta { delta: reasoning }));
+            }
+
+            if let Some(content) = delta.content
+                && !content.is_empty()
+            {
+                events.push(Ok(LlmEvent::TextDelta { delta: content }));
+            }
+
+            for tc in delta.tool_calls {
+                let (name, arguments_delta) = match tc.function {
+                    Some(f) => (f.name, f.arguments.unwrap_or_default()),
+                    None => (None, String::new()),
+                };
+                events.push(Ok(LlmEvent::ToolCallDelta {
+                    index: tc.index,
+                    id: tc.id,
+                    name,
+                    arguments_delta,
+                }));
+            }
+        }
+
+        if let Some(reason) = choice.finish_reason
+            && !reason.is_empty()
+        {
+            events.push(Ok(LlmEvent::Done {
+                finish_reason: Some(reason),
+            }));
+        }
+    }
+
+    if let Some(usage) = chunk.usage {
+        events.push(Ok(LlmEvent::Usage(TokenUsage {
+            prompt_tokens: usage.prompt_tokens.unwrap_or(0),
+            completion_tokens: usage.completion_tokens.unwrap_or(0),
+            total_tokens: usage.total_tokens.unwrap_or(0),
+        })));
+    }
+
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_reasoning_text_tool_calls_and_usage_chunks() {
+        let reasoning_chunk = r#"{"choices":[{"delta":{"reasoning_content":"Let me think..."}}]}"#;
+        let evs = parse_sse_chunk(reasoning_chunk);
+        assert_eq!(evs.len(), 1);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::ThinkingDelta { delta } => assert_eq!(delta, "Let me think..."),
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let text_chunk = r#"{"choices":[{"delta":{"content":"Hello!"}}]}"#;
+        let evs = parse_sse_chunk(text_chunk);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::TextDelta { delta } => assert_eq!(delta, "Hello!"),
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let tc_chunk = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}"#;
+        let evs = parse_sse_chunk(tc_chunk);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::ToolCallDelta {
+                index,
+                id,
+                name,
+                arguments_delta,
+            } => {
+                assert_eq!(*index, 0);
+                assert_eq!(id.as_deref(), Some("call_1"));
+                assert_eq!(name.as_deref(), Some("read_file"));
+                assert_eq!(arguments_delta, "{\"path\":");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let usage_chunk = r#"{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}"#;
+        let evs = parse_sse_chunk(usage_chunk);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::Usage(u) => assert_eq!(u.total_tokens, 165),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+}
