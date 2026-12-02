@@ -44,7 +44,7 @@ impl OpenAiCompatProvider {
         let default_headers = cfg
             .default_headers
             .iter()
-            .map(|(k, v)| (k.clone(), interpolate_env(v)))
+            .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
 
         Ok(Self {
@@ -55,7 +55,7 @@ impl OpenAiCompatProvider {
         })
     }
 
-    fn build_headers(&self) -> Result<HeaderMap> {
+    fn build_headers(&self, session_id: Option<&str>) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
@@ -67,17 +67,34 @@ impl OpenAiCompatProvider {
             headers.insert(AUTHORIZATION, val);
         }
 
-        for (k, v) in &self.default_headers {
+        let mut has_opencode_session = false;
+        for (k, raw_v) in &self.default_headers {
+            let v = if let Some(sid) = session_id {
+                interpolate_env(&raw_v.replace("${SESSION_ID}", sid))
+            } else {
+                interpolate_env(raw_v)
+            };
             if v.is_empty() {
                 continue;
+            }
+            if k.eq_ignore_ascii_case("x-opencode-session") {
+                has_opencode_session = true;
             }
             let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
                 ZhermexError::Config(format!("invalid provider header name '{k}': {e}"))
             })?;
-            let val = HeaderValue::from_str(v).map_err(|e| {
+            let val = HeaderValue::from_str(&v).map_err(|e| {
                 ZhermexError::Config(format!("invalid provider header value for '{k}': {e}"))
             })?;
             headers.insert(name, val);
+        }
+
+        if !has_opencode_session
+            && self.endpoint.contains("opencode.ai")
+            && let Some(sid) = session_id
+            && let Ok(val) = HeaderValue::from_str(sid)
+        {
+            headers.insert(HeaderName::from_static("x-opencode-session"), val);
         }
 
         Ok(headers)
@@ -88,7 +105,7 @@ impl OpenAiCompatProvider {
 impl LlmProvider for OpenAiCompatProvider {
     async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
         let payload = build_openai_payload(&req);
-        let headers = self.build_headers()?;
+        let headers = self.build_headers(req.session_id.as_deref())?;
 
         let response = self
             .client

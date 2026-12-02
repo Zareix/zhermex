@@ -250,6 +250,7 @@ async fn execute_run(
         tools: Vec::new(), // Tool execution loop wires in Phase 2
         temperature: profile_cfg.model.temperature,
         max_tokens: profile_cfg.model.max_tokens,
+        session_id: Some(session_id.to_string()),
     };
 
     let mut stream = tokio::select! {

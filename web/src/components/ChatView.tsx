@@ -1,24 +1,57 @@
 import {
+  ArrowUpIcon,
   BrainIcon,
-  CaretDownIcon,
-  CaretRightIcon,
-  PaperPlaneRightIcon,
   StopIcon,
   TrashIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupText,
+  InputGroupTextarea,
+} from "@/components/ui/input-group";
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace";
 import { ApiClientError, type MessageRecord, api } from "@/lib/api";
 import { useSessionStream } from "@/lib/stream";
-import { cn } from "@/lib/utils";
 
-function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
+function ReasoningTrace({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const [open, setOpen] = useState(streaming);
 
   useEffect(() => {
@@ -26,28 +59,27 @@ function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: 
   }, [streaming]);
 
   return (
-    <div className="mb-2 rounded-lg border border-border/70 bg-muted/40 text-xs">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left font-medium text-muted-foreground hover:text-foreground"
-      >
-        {open ? <CaretDownIcon className="size-3.5" /> : <CaretRightIcon className="size-3.5" />}
-        <BrainIcon className={cn("size-3.5", streaming && "animate-pulse text-primary")} />
-        <span>{streaming ? "Thinking..." : "Reasoning"}</span>
-      </button>
-      {open && (
-        <div className="border-t border-border/50 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+    <Trace>
+      <TraceCollapsible open={open} onOpenChange={setOpen}>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={streaming ? "running" : undefined}>
+            <TraceIcon>
+              <BrainIcon weight="duotone" />
+            </TraceIcon>
+            <TraceTitle>{streaming ? "Thinking" : "Thought"}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="font-mono text-xs whitespace-pre-wrap">
           {text}
-        </div>
-      )}
-    </div>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
   );
 }
 
 function MarkdownBody({ content }: { content: string }) {
   return (
-    <div className="prose-zhermex space-y-2.5 text-sm leading-relaxed break-words">
+    <div className="space-y-2.5 text-sm leading-relaxed break-words">
       <Markdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -71,7 +103,7 @@ function MarkdownBody({ content }: { content: string }) {
             const isBlock = Boolean(className?.includes("language-"));
             if (isBlock) {
               return (
-                <code className="block overflow-x-auto rounded-md border border-border bg-muted/70 p-3 font-mono text-xs leading-relaxed">
+                <code className="block overflow-x-auto rounded-lg border border-border bg-muted/70 p-3 font-mono text-xs leading-relaxed">
                   {children}
                 </code>
               );
@@ -107,7 +139,7 @@ function MarkdownBody({ content }: { content: string }) {
   );
 }
 
-function MessageBubble({ message }: { message: MessageRecord }) {
+function MessageRow({ message }: { message: MessageRecord }) {
   const isUser = message.role === "user";
   const thinking = message.parts
     .filter((p) => p.type === "thinking")
@@ -120,26 +152,124 @@ function MessageBubble({ message }: { message: MessageRecord }) {
 
   if (isUser) {
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl bg-primary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-primary-foreground sm:max-w-[75%]">
-          {text}
-        </div>
-      </div>
+      <MessageScrollerItem scrollAnchor>
+        <Message align="end">
+          <MessageContent>
+            <Bubble align="end" variant="default">
+              <BubbleContent className="whitespace-pre-wrap">{text}</BubbleContent>
+            </Bubble>
+          </MessageContent>
+        </Message>
+      </MessageScrollerItem>
     );
   }
 
   return (
-    <div className="flex flex-col items-start">
-      <div className="w-full max-w-3xl">
-        {thinking && <ThinkingBlock text={thinking} />}
-        {text && <MarkdownBody content={text} />}
-        {message.usage && message.usage.total_tokens > 0 && (
-          <p className="mt-1.5 font-mono text-[10px] text-muted-foreground/70">
-            {message.usage.total_tokens} tokens ({message.usage.prompt_tokens} in /{" "}
-            {message.usage.completion_tokens} out)
-          </p>
-        )}
-      </div>
+    <MessageScrollerItem>
+      <Message align="start">
+        <MessageContent>
+          {thinking && <ReasoningTrace text={thinking} />}
+          {text && (
+            <Bubble variant="ghost">
+              <BubbleContent className="w-full">
+                <MarkdownBody content={text} />
+              </BubbleContent>
+            </Bubble>
+          )}
+          {message.usage && message.usage.total_tokens > 0 && (
+            <MessageFooter className="font-mono text-[10px] text-muted-foreground/70">
+              {message.usage.total_tokens} tokens ({message.usage.prompt_tokens} in /{" "}
+              {message.usage.completion_tokens} out)
+            </MessageFooter>
+          )}
+        </MessageContent>
+      </Message>
+    </MessageScrollerItem>
+  );
+}
+
+interface PromptComposerProps {
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+  onStop?: () => void;
+  isRunning?: boolean;
+  isSubmitting?: boolean;
+  error?: string | null;
+  placeholder?: string;
+}
+
+function PromptComposer({
+  value,
+  onChange,
+  onSubmit,
+  onStop,
+  isRunning = false,
+  isSubmitting = false,
+  error,
+  placeholder = "Message Zhermex...",
+}: PromptComposerProps) {
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      onSubmit();
+    }
+  };
+
+  return (
+    <div className="shrink-0 pt-3">
+      {error && (
+        <Alert variant="destructive" className="mb-2.5">
+          <WarningCircleIcon className="size-4" />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <form
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          onSubmit();
+        }}
+      >
+        <InputGroup className="bg-card shadow-xs">
+          <InputGroupTextarea
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={onKeyDown}
+            disabled={isRunning}
+            placeholder={isRunning ? "Agent is running..." : placeholder}
+            className="max-h-40 min-h-12 px-3 pt-2.5 pb-1"
+          />
+          <InputGroupAddon align="block-end" className="justify-between pt-1 pb-2">
+            <InputGroupText className="text-[11px]">
+              Enter to send · Shift+Enter for newline
+            </InputGroupText>
+            {isRunning && onStop ? (
+              <InputGroupButton
+                type="button"
+                variant="destructive"
+                size="icon-sm"
+                className="rounded-full"
+                title="Stop generation"
+                aria-label="Stop generation"
+                onClick={onStop}
+              >
+                <StopIcon className="size-4" weight="fill" />
+              </InputGroupButton>
+            ) : (
+              <InputGroupButton
+                type="submit"
+                variant="default"
+                size="icon-sm"
+                className="rounded-full"
+                disabled={!value.trim() || isSubmitting}
+                aria-label="Send message"
+              >
+                <ArrowUpIcon className="size-4" weight="bold" />
+              </InputGroupButton>
+            )}
+          </InputGroupAddon>
+        </InputGroup>
+      </form>
     </div>
   );
 }
@@ -173,58 +303,28 @@ export function NewChatView() {
     startMutation.mutate(trimmed);
   };
 
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submit();
-    }
-  };
-
   return (
     <div className="mx-auto flex h-full max-w-3xl flex-col justify-between">
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
-        <div className="flex size-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
-          <BrainIcon className="size-6" weight="duotone" />
-        </div>
-        <h1 className="text-xl font-semibold tracking-tight">Zhermex</h1>
-        <p className="max-w-md text-sm text-muted-foreground">
-          Ask anything. Runs execute asynchronously on the server — you can switch tabs or lose
-          connection without interrupting the agent.
-        </p>
-      </div>
+      <Empty className="border-0">
+        <EmptyHeader>
+          <EmptyMedia variant="icon" className="size-12 rounded-xl bg-primary/15 text-primary">
+            <BrainIcon className="size-6" weight="duotone" />
+          </EmptyMedia>
+          <EmptyTitle className="text-lg">Zhermex</EmptyTitle>
+          <EmptyDescription>
+            Ask anything. Runs execute asynchronously on the server — you can switch tabs or lose
+            connection without interrupting the agent.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
 
-      <div className="shrink-0 pt-3">
-        {error && (
-          <div className="mb-2 flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            <WarningCircleIcon className="size-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-        <form
-          onSubmit={(e: FormEvent) => {
-            e.preventDefault();
-            submit();
-          }}
-          className="flex items-end gap-2 rounded-xl border border-input bg-card p-2 shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30"
-        >
-          <textarea
-            rows={2}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder="Message Zhermex..."
-            className="max-h-40 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-muted-foreground md:text-sm"
-          />
-          <Button
-            type="submit"
-            size="icon"
-            disabled={!draft.trim() || startMutation.isPending}
-            aria-label="Send message"
-          >
-            <PaperPlaneRightIcon className="size-4" weight="fill" />
-          </Button>
-        </form>
-      </div>
+      <PromptComposer
+        value={draft}
+        onChange={setDraft}
+        onSubmit={submit}
+        isSubmitting={startMutation.isPending}
+        error={error}
+      />
     </div>
   );
 }
@@ -234,14 +334,12 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate();
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
   });
 
-  // Only start SSE after initial detail load so we know exact cursor & active_run
   const initialActiveRunId = detailQuery.data?.active_run?.id ?? null;
   const initialAfterSeq = initialActiveRunId ? 0 : (detailQuery.data?.latest_seq ?? 0);
 
@@ -281,23 +379,24 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
     },
   });
 
-  const messageCount = detailQuery.data?.messages.length ?? 0;
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messageCount, stream.text, stream.thinking, stream.isRunning]);
-
   if (detailQuery.isLoading) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        Loading session...
+      <div className="mx-auto flex h-full max-w-3xl flex-col gap-4 py-4">
+        <Skeleton className="h-6 w-48" />
+        <Separator />
+        <Skeleton className="ml-auto h-10 w-56 rounded-2xl" />
+        <Skeleton className="h-24 w-full rounded-xl" />
       </div>
     );
   }
 
   if (detailQuery.isError || !detailQuery.data) {
     return (
-      <div className="mx-auto max-w-2xl py-8 text-center text-sm text-destructive">
-        Session not found or failed to load.
+      <div className="mx-auto max-w-2xl py-8">
+        <Alert variant="destructive">
+          <WarningCircleIcon className="size-4" />
+          <AlertDescription>Session not found or failed to load.</AlertDescription>
+        </Alert>
       </div>
     );
   }
@@ -313,17 +412,10 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
     sendMutation.mutate(trimmed);
   };
 
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submit();
-    }
-  };
-
   return (
     <div className="mx-auto flex h-full max-w-3xl flex-col">
       {/* Session Header */}
-      <div className="mb-3 flex shrink-0 items-center justify-between gap-2 border-b border-border pb-3">
+      <div className="flex shrink-0 items-center justify-between gap-2 pb-3">
         <div className="min-w-0">
           <h1 className="truncate text-base font-semibold tracking-tight">{session.title}</h1>
           <div className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
@@ -352,86 +444,66 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
         </Button>
       </div>
 
-      {/* Messages */}
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
-        {messages.length === 0 && !isRunning ? (
-          <div className="py-12 text-center text-sm text-muted-foreground">
-            Send a message to start this conversation.
-          </div>
-        ) : (
-          messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
-        )}
+      <Separator className="mb-3 shrink-0" />
 
-        {isRunning && (
-          <div className="flex flex-col items-start">
-            <div className="w-full max-w-3xl">
-              {stream.thinking && <ThinkingBlock text={stream.thinking} streaming />}
-              {stream.text ? (
-                <MarkdownBody content={stream.text} />
+      {/* Messages via official shadcn AI Elements MessageScroller */}
+      <MessageScrollerProvider>
+        <MessageScroller className="min-h-0 flex-1">
+          <MessageScrollerViewport className="pr-1">
+            <MessageScrollerContent className="pb-6">
+              {messages.length === 0 && !isRunning ? (
+                <Empty className="border-0 py-12">
+                  <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
+                </Empty>
               ) : (
-                !stream.thinking && (
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span className="size-2 animate-pulse rounded-full bg-primary" />
-                    <span>Thinking...</span>
-                  </div>
-                )
+                messages.map((msg) => <MessageRow key={msg.id} message={msg} />)
               )}
-            </div>
-          </div>
-        )}
 
-        <div ref={bottomRef} />
-      </div>
+              {isRunning && (
+                <MessageScrollerItem>
+                  <Message align="start">
+                    <MessageContent>
+                      {stream.thinking ? (
+                        <ReasoningTrace text={stream.thinking} streaming />
+                      ) : (
+                        !stream.text && (
+                          <Trace>
+                            <TraceLine status="running">
+                              <TraceIcon>
+                                <BrainIcon weight="duotone" />
+                              </TraceIcon>
+                              <TraceTitle>Thinking</TraceTitle>
+                            </TraceLine>
+                          </Trace>
+                        )
+                      )}
+                      {stream.text && (
+                        <Bubble variant="ghost">
+                          <BubbleContent className="w-full">
+                            <MarkdownBody content={stream.text} />
+                          </BubbleContent>
+                        </Bubble>
+                      )}
+                    </MessageContent>
+                  </Message>
+                </MessageScrollerItem>
+              )}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton />
+        </MessageScroller>
+      </MessageScrollerProvider>
 
       {/* Error + Composer */}
-      <div className="shrink-0 pt-3">
-        {displayError && (
-          <div className="mb-2 flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            <WarningCircleIcon className="mt-0.5 size-4 shrink-0" />
-            <span className="break-words">{displayError}</span>
-          </div>
-        )}
-
-        <form
-          onSubmit={(e: FormEvent) => {
-            e.preventDefault();
-            submit();
-          }}
-          className="flex items-end gap-2 rounded-xl border border-input bg-card p-2 shadow-xs focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30"
-        >
-          <textarea
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onKeyDown}
-            disabled={isRunning}
-            placeholder={isRunning ? "Agent is running..." : "Message Zhermex..."}
-            className="max-h-40 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
-          />
-          {isRunning && effectiveRunId ? (
-            <Button
-              type="button"
-              variant="destructive"
-              size="icon"
-              title="Stop generation"
-              aria-label="Stop generation"
-              disabled={cancelMutation.isPending}
-              onClick={() => cancelMutation.mutate(effectiveRunId)}
-            >
-              <StopIcon className="size-4" weight="fill" />
-            </Button>
-          ) : (
-            <Button
-              type="submit"
-              size="icon"
-              disabled={!draft.trim() || sendMutation.isPending}
-              aria-label="Send message"
-            >
-              <PaperPlaneRightIcon className="size-4" weight="fill" />
-            </Button>
-          )}
-        </form>
-      </div>
+      <PromptComposer
+        value={draft}
+        onChange={setDraft}
+        onSubmit={submit}
+        onStop={effectiveRunId ? () => cancelMutation.mutate(effectiveRunId) : undefined}
+        isRunning={isRunning}
+        isSubmitting={sendMutation.isPending}
+        error={displayError}
+      />
     </div>
   );
 }
