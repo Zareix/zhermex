@@ -88,15 +88,6 @@ function AppShell() {
     refetchInterval: 10_000,
   });
 
-  const createSessionMutation = useMutation({
-    mutationFn: () => api.createSession(),
-    onSuccess: (session) => {
-      queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      setMobileNavOpen(false);
-      navigate({ to: "/sessions/$sessionId", params: { sessionId: session.id } });
-    },
-  });
-
   const logoutMutation = useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
@@ -166,8 +157,10 @@ function AppShell() {
         <Button
           variant="secondary"
           className="mb-3 w-full justify-start gap-2"
-          disabled={createSessionMutation.isPending}
-          onClick={() => createSessionMutation.mutate()}
+          onClick={() => {
+            closeMobileNav();
+            navigate({ to: "/" });
+          }}
         >
           <PlusIcon className="size-4" />
           <span>New chat</span>
@@ -296,8 +289,10 @@ function AppShell() {
           variant="ghost"
           size="icon-sm"
           aria-label="New chat"
-          disabled={createSessionMutation.isPending}
-          onClick={() => createSessionMutation.mutate()}
+          onClick={() => {
+            closeMobileNav();
+            navigate({ to: "/" });
+          }}
         >
           <PlusIcon className="size-5" />
         </Button>

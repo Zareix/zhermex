@@ -213,7 +213,7 @@ export function NewChatView() {
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder="Message Zhermex..."
-            className="max-h-40 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
+            className="max-h-40 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-muted-foreground md:text-sm"
           />
           <Button
             type="submit"
@@ -406,7 +406,7 @@ export function SessionChatView({ sessionId }: { sessionId: string }) {
             onKeyDown={onKeyDown}
             disabled={isRunning}
             placeholder={isRunning ? "Agent is running..." : "Message Zhermex..."}
-            className="max-h-40 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground disabled:opacity-60"
+            className="max-h-40 min-h-[38px] flex-1 resize-none bg-transparent px-2 py-1.5 text-base outline-none placeholder:text-muted-foreground disabled:opacity-60 md:text-sm"
           />
           {isRunning && effectiveRunId ? (
             <Button
