@@ -62,13 +62,7 @@ interface ProfileFormValues {
   useVisionOverride: boolean;
   visionProvider: string;
   visionModelName: string;
-  memoryMaxChars: number;
-  userMaxChars: number;
   compactionThreshold: number;
-  terminalTimeout: number;
-  terminalMaxBytes: number;
-  pythonRunner: string;
-  pythonTimeout: number;
   webSearchProvider: string;
   defaultNotifier: string;
   onLongRunSecs: string;
@@ -85,13 +79,7 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
     useVisionOverride: p.vision_model != null,
     visionProvider: p.vision_model?.provider ?? p.model.provider,
     visionModelName: p.vision_model?.name ?? p.model.name,
-    memoryMaxChars: p.context.memory_max_chars,
-    userMaxChars: p.context.user_max_chars,
     compactionThreshold: p.context.compaction_threshold_tokens,
-    terminalTimeout: p.tools.terminal.timeout_secs,
-    terminalMaxBytes: p.tools.terminal.max_output_bytes,
-    pythonRunner: p.tools.execute_code.runner,
-    pythonTimeout: p.tools.execute_code.timeout_secs,
     webSearchProvider: p.tools.web_search.provider,
     defaultNotifier: p.notifications.default_notifier ?? "__none__",
     onLongRunSecs:
@@ -129,19 +117,9 @@ function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): Profile
         }
       : null,
     context: {
-      memory_max_chars: Number(v.memoryMaxChars) || 12000,
-      user_max_chars: Number(v.userMaxChars) || 6000,
       compaction_threshold_tokens: Number(v.compactionThreshold) || 100000,
     },
     tools: {
-      terminal: {
-        timeout_secs: Number(v.terminalTimeout) || 120,
-        max_output_bytes: Number(v.terminalMaxBytes) || 65536,
-      },
-      execute_code: {
-        runner: v.pythonRunner,
-        timeout_secs: Number(v.pythonTimeout) || 120,
-      },
       web_search: {
         provider: v.webSearchProvider,
       },
@@ -182,10 +160,6 @@ function ProfileSettingsForm({
   const notifierItems: Record<string, string> = {
     __none__: "None (disabled)",
     ...Object.fromEntries(notifierOptions.map((n) => [n, n])),
-  };
-  const pythonRunnerItems: Record<string, string> = {
-    python3: "python3 (system)",
-    uv: "uv (uv run python)",
   };
 
   return (
@@ -247,7 +221,7 @@ function ProfileSettingsForm({
               </form.Field>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
               <form.Field name="temperature">
                 {(field) => (
                   <Field>
@@ -279,6 +253,21 @@ function ProfileSettingsForm({
                       onBlur={field.handleBlur}
                       onChange={(e) => field.handleChange(e.target.value)}
                       placeholder="8192"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+
+              <form.Field name="compactionThreshold">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="compact-tokens">Compaction tokens</FieldLabel>
+                    <Input
+                      id="compact-tokens"
+                      type="number"
+                      min="10000"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
                     />
                   </Field>
                 )}
@@ -348,135 +337,6 @@ function ProfileSettingsForm({
                 ) : null
               }
             </form.Subscribe>
-          </FieldGroup>
-        </CardContent>
-      </Card>
-
-      {/* Context & Tools Card */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Context & Execution Tools</CardTitle>
-          <CardDescription>
-            Character limits for injected memory and execution limits for shell & Python tools.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <FieldGroup>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <form.Field name="memoryMaxChars">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="mem-max">MEMORY.md budget</FieldLabel>
-                    <Input
-                      id="mem-max"
-                      type="number"
-                      min="1000"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
-                    />
-                  </Field>
-                )}
-              </form.Field>
-              <form.Field name="userMaxChars">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="user-max">USER.md budget</FieldLabel>
-                    <Input
-                      id="user-max"
-                      type="number"
-                      min="1000"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
-                    />
-                  </Field>
-                )}
-              </form.Field>
-              <form.Field name="compactionThreshold">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="compact-tokens">Compaction tokens</FieldLabel>
-                    <Input
-                      id="compact-tokens"
-                      type="number"
-                      min="10000"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
-                    />
-                  </Field>
-                )}
-              </form.Field>
-            </div>
-
-            <Separator />
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.Field name="terminalTimeout">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="term-timeout">Terminal timeout (s)</FieldLabel>
-                    <Input
-                      id="term-timeout"
-                      type="number"
-                      min="5"
-                      max="600"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
-                    />
-                  </Field>
-                )}
-              </form.Field>
-              <form.Field name="terminalMaxBytes">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="term-bytes">Terminal max output (bytes)</FieldLabel>
-                    <Input
-                      id="term-bytes"
-                      type="number"
-                      min="4096"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
-                    />
-                  </Field>
-                )}
-              </form.Field>
-              <form.Field name="pythonRunner">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="py-runner">
-                      Python runner <code className="text-xs font-normal">execute_code</code>
-                    </FieldLabel>
-                    <Select
-                      value={field.state.value}
-                      items={pythonRunnerItems}
-                      onValueChange={(val) => val && field.handleChange(val)}
-                    >
-                      <SelectTrigger id="py-runner" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="python3">python3 (system)</SelectItem>
-                        <SelectItem value="uv">uv (uv run python)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
-              </form.Field>
-              <form.Field name="pythonTimeout">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="py-timeout">Python timeout (s)</FieldLabel>
-                    <Input
-                      id="py-timeout"
-                      type="number"
-                      min="5"
-                      max="600"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
-                    />
-                  </Field>
-                )}
-              </form.Field>
-            </div>
           </FieldGroup>
         </CardContent>
       </Card>

@@ -11,9 +11,9 @@ Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs 
 | `patch` | `path`, `old_text`, `new_text`, `replace_all?` | Remplacement exact avec vérification d'unicité par défaut. |
 | `search_files` | `pattern`, `path?`, `glob?`, `max_results?` | Recherche regex native Rust (`ignore` + `grep-searcher`, respecte `.gitignore`). |
 | `terminal` | `command`, `cwd?`, `timeout_secs?` | Exécute une commande shell (`sh -c`) avec env profil et streaming live vers SSE (`ToolOutput`). |
-| `execute_code` | `code`, `runner?`, `timeout_secs?` | Exécute un script Python (`python3` ou `uv run python`) dans `workspace/` avec env profil. |
-| `memory_read` | `target` (`memory` \| `user` \| `soul`) | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec compteur de budget caractères. |
-| `memory_write` | `target`, `mode` (`replace` \| `append` \| `patch`), `content`, `old_text?` | Met à jour la mémoire / le soul en respectant le budget défini dans `profile.yaml`. |
+| `execute_code` | `code`, `timeout_secs?` | Exécute un script Python via `uv run python` dans `workspace/` avec env profil. |
+| `memory_read` | `target` (`memory` \| `user` \| `soul`) | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec indicateur de taille conseillée (non bloquant). |
+| `memory_write` | `target`, `mode` (`replace` \| `append` \| `patch`), `content`, `old_text?` | Met à jour la mémoire / le soul sans limite bloquante (alerte informative si volume élevé). |
 | `skill_view` | `name?`, `file?` | Liste les skills ou charge le `SKILL.md` complet / un fichier annexe à la demande. |
 | `skill_manage` | `action` (`create` \| `update` \| `patch` \| `delete`), `name`, `description?`, `content?`, `old_text?` | Crée ou maintient les skills (`agentskills.io`). |
 | `session_search` | `query`, `limit?` | Recherche full-text SQLite FTS5 dans les anciennes sessions du profil. |

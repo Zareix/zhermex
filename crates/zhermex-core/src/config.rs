@@ -157,16 +157,12 @@ impl Default for ModelConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct ContextConfig {
-    pub memory_max_chars: usize,
-    pub user_max_chars: usize,
     pub compaction_threshold_tokens: usize,
 }
 
 impl Default for ContextConfig {
     fn default() -> Self {
         Self {
-            memory_max_chars: 12_000,
-            user_max_chars: 6_000,
             compaction_threshold_tokens: 100_000,
         }
     }
@@ -175,41 +171,7 @@ impl Default for ContextConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct ToolsConfig {
-    pub terminal: TerminalToolConfig,
-    pub execute_code: ExecuteCodeToolConfig,
     pub web_search: WebSearchToolConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
-pub struct TerminalToolConfig {
-    pub timeout_secs: u64,
-    pub max_output_bytes: usize,
-}
-
-impl Default for TerminalToolConfig {
-    fn default() -> Self {
-        Self {
-            timeout_secs: 120,
-            max_output_bytes: 65_536,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
-pub struct ExecuteCodeToolConfig {
-    pub runner: String,
-    pub timeout_secs: u64,
-}
-
-impl Default for ExecuteCodeToolConfig {
-    fn default() -> Self {
-        Self {
-            runner: "python3".to_string(),
-            timeout_secs: 120,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

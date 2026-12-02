@@ -4,27 +4,24 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zhermex_core::config::ContextConfig;
 use zhermex_core::profile::ProfileLayout;
 use zhermex_core::traits::{
     MemoryStore, MemoryTarget, Tool, ToolContext, ToolDefinition, ToolOutput,
 };
 use zhermex_core::{Result, ZhermexError};
 
-const SOUL_MAX_CHARS: usize = 16_000;
+const RECOMMENDED_MEMORY_CHARS: usize = 12_000;
+const RECOMMENDED_USER_CHARS: usize = 6_000;
+const RECOMMENDED_SOUL_CHARS: usize = 16_000;
 
 #[derive(Clone)]
 pub struct MarkdownMemoryStore {
     layout: ProfileLayout,
-    context_cfg: ContextConfig,
 }
 
 impl MarkdownMemoryStore {
-    pub fn new(layout: ProfileLayout, context_cfg: ContextConfig) -> Self {
-        Self {
-            layout,
-            context_cfg,
-        }
+    pub fn new(layout: ProfileLayout) -> Self {
+        Self { layout }
     }
 
     pub fn path_for(&self, target: MemoryTarget) -> PathBuf {
@@ -35,23 +32,16 @@ impl MarkdownMemoryStore {
         }
     }
 
-    pub fn max_chars_for(&self, target: MemoryTarget) -> usize {
+    /// Soft advisory guideline for prompt size (never blocks reads or writes).
+    pub fn recommended_chars_for(&self, target: MemoryTarget) -> usize {
         match target {
-            MemoryTarget::Memory => self.context_cfg.memory_max_chars,
-            MemoryTarget::User => self.context_cfg.user_max_chars,
-            MemoryTarget::Soul => SOUL_MAX_CHARS,
+            MemoryTarget::Memory => RECOMMENDED_MEMORY_CHARS,
+            MemoryTarget::User => RECOMMENDED_USER_CHARS,
+            MemoryTarget::Soul => RECOMMENDED_SOUL_CHARS,
         }
     }
 
     fn write_atomic(&self, target: MemoryTarget, content: &str) -> Result<()> {
-        let max_chars = self.max_chars_for(target);
-        let len = content.chars().count();
-        if len > max_chars {
-            return Err(ZhermexError::Validation(format!(
-                "content exceeds budget for {target:?}: {len} chars > max {max_chars} chars"
-            )));
-        }
-
         let path = self.path_for(target);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -139,9 +129,14 @@ impl Tool for MemoryReadTool {
             .map_err(|e| ZhermexError::Validation(format!("invalid memory_read args: {e}")))?;
         let content = self.store.read(parsed.target).await?;
         let len = content.chars().count();
-        let max = self.store.max_chars_for(parsed.target);
+        let recommended = self.store.recommended_chars_for(parsed.target);
+        let note = if len > recommended {
+            format!(" — exceeds recommended {recommended} chars")
+        } else {
+            String::new()
+        };
         Ok(ToolOutput {
-            content: format!("[{:?}: {len}/{max} chars]\n\n{content}", parsed.target),
+            content: format!("[{:?}: {len} chars{note}]\n\n{content}", parsed.target),
             is_error: false,
         })
     }
@@ -178,7 +173,7 @@ impl Tool for MemoryWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "memory_write".to_string(),
-            description: "Update MEMORY.md ('memory'), USER.md ('user'), or SOUL.md ('soul') using replace, append, or patch mode while respecting context character budgets.".to_string(),
+            description: "Update MEMORY.md ('memory'), USER.md ('user'), or SOUL.md ('soul') using replace, append, or patch mode.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -221,9 +216,16 @@ impl Tool for MemoryWriteTool {
             Ok(()) => {
                 let updated = self.store.read(parsed.target).await?;
                 let len = updated.chars().count();
-                let max = self.store.max_chars_for(parsed.target);
+                let recommended = self.store.recommended_chars_for(parsed.target);
+                let note = if len > recommended {
+                    format!(
+                        " (warning: exceeds recommended {recommended} chars; consider keeping it concise)"
+                    )
+                } else {
+                    String::new()
+                };
                 Ok(ToolOutput {
-                    content: format!("Updated {:?} ({len}/{max} chars).", parsed.target),
+                    content: format!("Updated {:?} ({len} chars).{note}", parsed.target),
                     is_error: false,
                 })
             }

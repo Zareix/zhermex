@@ -75,49 +75,41 @@ fn parse_skill_frontmatter(raw: &str, fallback_slug: &str) -> (String, String) {
     (fallback_slug.to_string(), String::new())
 }
 
-fn read_bounded(path: &Path, max_chars: usize) -> String {
+fn read_trimmed(path: &Path) -> String {
     let Ok(content) = std::fs::read_to_string(path) else {
         return String::new();
     };
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let truncated: String = trimmed.chars().take(max_chars).collect();
-    format!("{truncated}\n\n[... truncated at {max_chars} chars ...]")
+    content.trim().to_string()
 }
 
 /// Assembles the system prompt and conversation messages for an LLM turn.
 pub struct ContextBuilder<'a> {
     layout: &'a ProfileLayout,
-    config: &'a ProfileConfig,
+    _config: &'a ProfileConfig,
 }
 
 impl<'a> ContextBuilder<'a> {
     pub fn new(layout: &'a ProfileLayout, config: &'a ProfileConfig) -> Self {
-        Self { layout, config }
+        Self {
+            layout,
+            _config: config,
+        }
     }
 
     pub fn build_system_prompt(&self) -> Result<String> {
         let mut sections = Vec::new();
 
-        let soul = read_bounded(&self.layout.soul_path(), 16_000);
+        let soul = read_trimmed(&self.layout.soul_path());
         if !soul.is_empty() {
             sections.push(soul);
         }
 
-        let user_md = read_bounded(&self.layout.user_path(), self.config.context.user_max_chars);
+        let user_md = read_trimmed(&self.layout.user_path());
         if !user_md.is_empty() {
             sections.push(format!("<user_context>\n{user_md}\n</user_context>"));
         }
 
-        let memory_md = read_bounded(
-            &self.layout.memory_path(),
-            self.config.context.memory_max_chars,
-        );
+        let memory_md = read_trimmed(&self.layout.memory_path());
         if !memory_md.is_empty() {
             sections.push(format!("<memory>\n{memory_md}\n</memory>"));
         }

@@ -71,10 +71,10 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
     return <Skeleton className="h-80 w-full rounded-xl" />;
   }
 
-  const maxChars = query.data?.max_chars ?? 12_000;
+  const recommendedChars = query.data?.recommended_chars ?? 12_000;
   const currentChars = content.length;
-  const pct = Math.min(100, Math.round((currentChars / maxChars) * 100));
-  const overBudget = currentChars > maxChars;
+  const pct = Math.min(100, Math.round((currentChars / recommendedChars) * 100));
+  const overRecommended = currentChars > recommendedChars;
 
   return (
     <Card>
@@ -86,7 +86,7 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
           </div>
           <Button
             size="sm"
-            disabled={!dirty || overBudget || saveMutation.isPending}
+            disabled={!dirty || saveMutation.isPending}
             onClick={() => saveMutation.mutate()}
           >
             {savedToast ? (
@@ -105,9 +105,9 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
 
         <div className="space-y-1.5 pt-2">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Context budget</span>
-            <span className={overBudget ? "font-mono text-destructive" : "font-mono"}>
-              {currentChars.toLocaleString()} / {maxChars.toLocaleString()} chars ({pct}%)
+            <span>Recommended size</span>
+            <span className={overRecommended ? "font-mono text-amber-600 dark:text-amber-400" : "font-mono"}>
+              {currentChars.toLocaleString()} / {recommendedChars.toLocaleString()} chars ({pct}%)
             </span>
           </div>
           <Progress value={pct} />
@@ -115,6 +115,15 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
       </CardHeader>
 
       <CardContent className="space-y-3">
+        {overRecommended && (
+          <Alert>
+            <WarningCircleIcon className="size-4 text-amber-600 dark:text-amber-400" />
+            <AlertDescription>
+              This file exceeds the recommended {recommendedChars.toLocaleString()} characters. You
+              can still save freely, though larger files use more prompt tokens on every turn.
+            </AlertDescription>
+          </Alert>
+        )}
         {error && (
           <Alert variant="destructive">
             <WarningCircleIcon className="size-4" />

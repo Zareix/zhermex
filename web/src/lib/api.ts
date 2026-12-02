@@ -125,7 +125,7 @@ export interface MemoryResponse {
   target: MemoryTarget;
   content: string;
   chars: number;
-  max_chars: number;
+  recommended_chars: number;
 }
 
 export interface SkillInfo {
@@ -190,20 +190,10 @@ export interface ProfileConfig {
   model: ModelConfig;
   vision_model: ModelConfig | null;
   context: {
-    memory_max_chars: number;
-    user_max_chars: number;
     compaction_threshold_tokens: number;
   };
   env: Record<string, string>;
   tools: {
-    terminal: {
-      timeout_secs: number;
-      max_output_bytes: number;
-    };
-    execute_code: {
-      runner: string;
-      timeout_secs: number;
-    };
     web_search: {
       provider: string;
     };

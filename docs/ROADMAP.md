@@ -38,9 +38,9 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 
 - [x] `ToolRegistry` + boucle multi-tours tool calling dans `AgentLoop` (événements `tool.started`, `tool.output`, `tool.finished`).
 - [x] Fichiers : `read_file`, `write_file`, `patch`, `search_files` (ripgrep in-process via `ignore` + `grep-searcher`).
-- [x] Exécution : `terminal` (timeout, env profil, sortie streamée & bornée) et `execute_code` (runner Python `python3` / `uv`).
+- [x] Exécution : `terminal` (env profil, sortie streamée) et `execute_code` (Python forcé via `uv run python`).
 - [x] Auto-gestion :
-  - `memory_read` / `memory_write` (`MEMORY.md`, `USER.md`, `SOUL.md` + contrôle budget taille)
+  - `memory_read` / `memory_write` (`MEMORY.md`, `USER.md`, `SOUL.md` + barre/alerte de taille recommandée non bloquante)
   - `skill_view` / `skill_manage` (format `SKILL.md` compatible `agentskills.io`)
   - `session_search` (FTS5) + `session_read`
   - `config_read` / `config_patch` (validation schéma + backup `backups/` + hot-reload)

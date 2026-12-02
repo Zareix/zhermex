@@ -980,7 +980,7 @@ pub struct MemoryResponse {
     pub target: MemoryTarget,
     pub content: String,
     pub chars: usize,
-    pub max_chars: usize,
+    pub recommended_chars: usize,
 }
 
 #[utoipa::path(
@@ -996,16 +996,15 @@ async fn get_memory(
 ) -> Result<Json<MemoryResponse>, ApiError> {
     let target = parse_memory_target(&target)?;
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
-    let store = MarkdownMemoryStore::new(layout, cfg.context);
+    let store = MarkdownMemoryStore::new(layout);
     let content = store.read(target).await?;
     let chars = content.chars().count();
-    let max_chars = store.max_chars_for(target);
+    let recommended_chars = store.recommended_chars_for(target);
     Ok(Json(MemoryResponse {
         target,
         content,
         chars,
-        max_chars,
+        recommended_chars,
     }))
 }
 
@@ -1029,16 +1028,15 @@ async fn put_memory(
 ) -> Result<Json<MemoryResponse>, ApiError> {
     let target = parse_memory_target(&target)?;
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
-    let store = MarkdownMemoryStore::new(layout, cfg.context);
+    let store = MarkdownMemoryStore::new(layout);
     store.write(target, &req.content).await?;
     let chars = req.content.chars().count();
-    let max_chars = store.max_chars_for(target);
+    let recommended_chars = store.recommended_chars_for(target);
     Ok(Json(MemoryResponse {
         target,
         content: req.content,
         chars,
-        max_chars,
+        recommended_chars,
     }))
 }
 

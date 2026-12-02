@@ -7,23 +7,22 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
-use zhermex_core::config::{ExecuteCodeToolConfig, TerminalToolConfig, interpolate_env};
+use zhermex_core::config::interpolate_env;
 use zhermex_core::traits::{Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
 
 use crate::fs::resolve_path;
 
+const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 120;
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 65_536;
+
 pub struct TerminalTool {
-    config: TerminalToolConfig,
     profile_env: BTreeMap<String, String>,
 }
 
 impl TerminalTool {
-    pub fn new(config: TerminalToolConfig, profile_env: BTreeMap<String, String>) -> Self {
-        Self {
-            config,
-            profile_env,
-        }
+    pub fn new(profile_env: BTreeMap<String, String>) -> Self {
+        Self { profile_env }
     }
 }
 
@@ -45,7 +44,7 @@ impl Tool for TerminalTool {
                 "properties": {
                     "command": { "type": "string", "description": "Shell command executed via sh -c" },
                     "cwd": { "type": "string", "description": "Optional working directory (relative to workspace or absolute)" },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Optional timeout in seconds" }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Optional timeout in seconds (default 120)" }
                 },
                 "required": ["command"]
             }),
@@ -63,7 +62,7 @@ impl Tool for TerminalTool {
             .unwrap_or_else(|| ctx.workspace_dir.clone());
         let timeout_secs = parsed
             .timeout_secs
-            .unwrap_or(self.config.timeout_secs)
+            .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECS)
             .clamp(1, 600);
 
         let mut cmd = Command::new("sh");
@@ -74,36 +73,25 @@ impl Tool for TerminalTool {
             cmd,
             ctx,
             Duration::from_secs(timeout_secs),
-            self.config.max_output_bytes,
+            DEFAULT_MAX_OUTPUT_BYTES,
         )
         .await
     }
 }
 
 pub struct ExecuteCodeTool {
-    config: ExecuteCodeToolConfig,
-    max_output_bytes: usize,
     profile_env: BTreeMap<String, String>,
 }
 
 impl ExecuteCodeTool {
-    pub fn new(
-        config: ExecuteCodeToolConfig,
-        max_output_bytes: usize,
-        profile_env: BTreeMap<String, String>,
-    ) -> Self {
-        Self {
-            config,
-            max_output_bytes,
-            profile_env,
-        }
+    pub fn new(profile_env: BTreeMap<String, String>) -> Self {
+        Self { profile_env }
     }
 }
 
 #[derive(Deserialize)]
 struct ExecuteCodeArgs {
     code: String,
-    runner: Option<String>,
     timeout_secs: Option<u64>,
 }
 
@@ -112,13 +100,12 @@ impl Tool for ExecuteCodeTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "execute_code".to_string(),
-            description: "Execute a Python script inside the profile workspace with profile environment variables.".to_string(),
+            description: "Execute a Python script via `uv run python` inside the profile workspace with profile environment variables.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "code": { "type": "string", "description": "Python source code to execute" },
-                    "runner": { "type": "string", "description": "Optional runner override ('python3' or 'uv')" },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Optional timeout in seconds" }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Optional timeout in seconds (default 120)" }
                 },
                 "required": ["code"]
             }),
@@ -130,34 +117,21 @@ impl Tool for ExecuteCodeTool {
             ZhermexError::Validation(format!("invalid execute_code arguments: {e}"))
         })?;
 
-        let runner = parsed
-            .runner
-            .as_deref()
-            .unwrap_or(&self.config.runner)
-            .trim();
         let timeout_secs = parsed
             .timeout_secs
-            .unwrap_or(self.config.timeout_secs)
+            .unwrap_or(DEFAULT_COMMAND_TIMEOUT_SECS)
             .clamp(1, 600);
 
-        let mut cmd = if runner == "uv" {
-            let mut c = Command::new("uv");
-            c.args(["run", "python", "-c", &parsed.code]);
-            c
-        } else {
-            let bin = if runner.is_empty() { "python3" } else { runner };
-            let mut c = Command::new(bin);
-            c.args(["-c", &parsed.code]);
-            c
-        };
-        cmd.current_dir(&ctx.workspace_dir);
+        let mut cmd = Command::new("uv");
+        cmd.args(["run", "python", "-c", &parsed.code])
+            .current_dir(&ctx.workspace_dir);
         apply_profile_env(&mut cmd, &self.profile_env);
 
         run_command_streaming(
             cmd,
             ctx,
             Duration::from_secs(timeout_secs),
-            self.max_output_bytes,
+            DEFAULT_MAX_OUTPUT_BYTES,
         )
         .await
     }
@@ -316,10 +290,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let ctx = test_ctx(dir.path());
 
-        let term = TerminalTool::new(
-            TerminalToolConfig::default(),
-            BTreeMap::from([("ZHERMEX_TEST_VAR".to_string(), "42".to_string())]),
-        );
+        let term = TerminalTool::new(BTreeMap::from([(
+            "ZHERMEX_TEST_VAR".to_string(),
+            "42".to_string(),
+        )]));
         let res = term
             .execute(&ctx, json!({"command": "echo val=$ZHERMEX_TEST_VAR"}))
             .await
@@ -327,7 +301,7 @@ mod tests {
         assert!(!res.is_error);
         assert!(res.content.contains("val=42"));
 
-        let py = ExecuteCodeTool::new(ExecuteCodeToolConfig::default(), 65_536, BTreeMap::new());
+        let py = ExecuteCodeTool::new(BTreeMap::new());
         let py_res = py
             .execute(&ctx, json!({"code": "print(6 * 7)"}))
             .await

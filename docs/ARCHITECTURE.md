@@ -223,19 +223,11 @@ vision_model:
   name: "anthropic/claude-sonnet-4"
 
 context:
-  memory_max_chars: 12000
-  user_max_chars: 6000
   compaction_threshold_tokens: 100000
 
 env: {}
 
 tools:
-  terminal:
-    timeout_secs: 120
-    max_output_bytes: 65536
-  execute_code:
-    runner: "python3"           # "uv" ou "python3"
-    timeout_secs: 120
   web_search:
     provider: "none"            # Pluggable (searxng/brave/tavily) ou via MCP donsetch
 
@@ -305,7 +297,7 @@ pub trait Notifier: Send + Sync {
 | | `patch` | Remplacement exact search/replace (vérification d'unicité). |
 | | `search_files` | Recherche regex/glob native (`ignore` + `grep-searcher`, perf ripgrep). |
 | **Exécution** | `terminal` | Exécution shell dans `workspace` + env profil, timeout, streaming live vers SSE. |
-| | `execute_code` | Exécution de script Python (`python3` / `uv`) dans `workspace` + env profil. |
+| | `execute_code` | Exécution de script Python via `uv run python` dans `workspace` + env profil. |
 | **Mémoire** | `memory_read` | Lecture de `MEMORY.md`, `USER.md` ou `SOUL.md`. |
 | | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères. |
 | **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |

@@ -57,21 +57,13 @@ pub fn build_builtin_registry(
     reg.register(Arc::new(fs::SearchFilesTool));
 
     // Execution
-    reg.register(Arc::new(exec::TerminalTool::new(
-        profile_cfg.tools.terminal.clone(),
-        profile_cfg.env.clone(),
-    )));
+    reg.register(Arc::new(exec::TerminalTool::new(profile_cfg.env.clone())));
     reg.register(Arc::new(exec::ExecuteCodeTool::new(
-        profile_cfg.tools.execute_code.clone(),
-        profile_cfg.tools.terminal.max_output_bytes,
         profile_cfg.env.clone(),
     )));
 
     // Memory & Soul
-    let memory_store = Arc::new(memory::MarkdownMemoryStore::new(
-        layout.clone(),
-        profile_cfg.context.clone(),
-    ));
+    let memory_store = Arc::new(memory::MarkdownMemoryStore::new(layout.clone()));
     reg.register(Arc::new(memory::MemoryReadTool::new(memory_store.clone())));
     reg.register(Arc::new(memory::MemoryWriteTool::new(memory_store)));
 
