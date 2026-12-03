@@ -131,6 +131,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                     onClick={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
+                      if (!window.confirm(`Supprimer la session « ${session.title} » ?`)) return
                       deleteSessionMutation.mutate(session.id)
                     }}
                     className={`absolute top-1/2 right-1 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-destructive ${

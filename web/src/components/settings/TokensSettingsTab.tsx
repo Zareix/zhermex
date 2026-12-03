@@ -38,6 +38,9 @@ export function TokensSettingsTab({ onError }: { onError: (msg: string) => void 
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["auth-tokens"] })
     },
+    onError: (err) => {
+      onError(err instanceof ApiClientError ? err.message : "Failed to revoke token")
+    },
   })
 
   return (
@@ -80,9 +83,15 @@ export function TokensSettingsTab({ onError }: { onError: (msg: string) => void 
                 size="xs"
                 variant="secondary"
                 onClick={() => {
-                  navigator.clipboard.writeText(newlyCreatedToken)
-                  setCopiedToken(true)
-                  setTimeout(() => setCopiedToken(false), 2000)
+                  navigator.clipboard
+                    .writeText(newlyCreatedToken)
+                    .then(() => {
+                      setCopiedToken(true)
+                      setTimeout(() => setCopiedToken(false), 2000)
+                    })
+                    .catch(() => {
+                      onError("Impossible de copier le token dans le presse-papier")
+                    })
                 }}
               >
                 {copiedToken ? (
@@ -130,7 +139,10 @@ export function TokensSettingsTab({ onError }: { onError: (msg: string) => void 
                 variant="ghost"
                 size="icon-sm"
                 title="Revoke token"
-                onClick={() => revokeTokenMutation.mutate(tok.id)}
+                onClick={() => {
+                  if (!window.confirm(`Révoquer le token « ${tok.label} » ?`)) return
+                  revokeTokenMutation.mutate(tok.id)
+                }}
               >
                 <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
               </Button>

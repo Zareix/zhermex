@@ -122,6 +122,9 @@ export function SkillsPage() {
       setDirty(false)
       queryClient.invalidateQueries({ queryKey: ["skills"] })
     },
+    onError: (err) => {
+      setError(err instanceof ApiClientError ? err.message : "Failed to delete skill")
+    },
   })
 
   return (
@@ -291,7 +294,10 @@ export function SkillsPage() {
                       size="icon-sm"
                       title="Delete skill"
                       disabled={deleteMutation.isPending}
-                      onClick={() => deleteMutation.mutate(selectedSlug)}
+                      onClick={() => {
+                        if (!window.confirm(`Supprimer la skill « ${selectedSlug} » ?`)) return
+                        deleteMutation.mutate(selectedSlug)
+                      }}
                     >
                       <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
                     </Button>

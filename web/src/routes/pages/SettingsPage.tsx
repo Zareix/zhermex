@@ -150,7 +150,7 @@ export function SettingsPage() {
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="profile" className="mt-4">
+          <TabsContent keepMounted value="profile" className="mt-4">
             {configQuery.isLoading || !configQuery.data ? (
               <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
@@ -165,7 +165,7 @@ export function SettingsPage() {
             )}
           </TabsContent>
 
-          <TabsContent value="web" className="mt-4">
+          <TabsContent keepMounted value="web" className="mt-4">
             {configQuery.isLoading || !configQuery.data ? (
               <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
@@ -180,7 +180,7 @@ export function SettingsPage() {
             )}
           </TabsContent>
 
-          <TabsContent value="mcp" className="mt-4">
+          <TabsContent keepMounted value="mcp" className="mt-4">
             {configQuery.isLoading || !configQuery.data ? (
               <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
@@ -200,7 +200,7 @@ export function SettingsPage() {
             )}
           </TabsContent>
 
-          <TabsContent value="global" className="mt-4">
+          <TabsContent keepMounted value="global" className="mt-4">
             {configQuery.isLoading || !configQuery.data ? (
               <Skeleton className="h-96 w-full rounded-xl" />
             ) : (
@@ -217,15 +217,15 @@ export function SettingsPage() {
             )}
           </TabsContent>
 
-          <TabsContent value="observability" className="mt-4">
+          <TabsContent keepMounted value="observability" className="mt-4">
             <ObservabilityTab />
           </TabsContent>
 
-          <TabsContent value="tokens" className="mt-4">
+          <TabsContent keepMounted value="tokens" className="mt-4">
             <TokensSettingsTab onError={setErrorMsg} />
           </TabsContent>
 
-          <TabsContent value="yaml" className="mt-4">
+          <TabsContent keepMounted value="yaml" className="mt-4">
             <YamlSettingsTab
               isSaving={saveConfigMutation.isPending}
               onSave={(scope, yaml) => saveConfigMutation.mutate({ scope, yaml })}

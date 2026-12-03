@@ -11,10 +11,8 @@ export interface LiveToolCall {
 }
 
 export interface LiveStreamState {
-  connected: boolean
   isRunning: boolean
   activeRunId: string | null
-  activeModel: string | null
   thinking: string
   text: string
   toolCalls: LiveToolCall[]
@@ -26,10 +24,8 @@ export interface LiveStreamState {
 }
 
 const INITIAL_STATE: LiveStreamState = {
-  connected: false,
   isRunning: false,
   activeRunId: null,
-  activeModel: null,
   thinking: "",
   text: "",
   toolCalls: [],
@@ -120,10 +116,8 @@ export function useSessionStream({
         case "run_started":
           trackedRunId = ev.run_id
           setState((prev) => ({
-            connected: true,
             isRunning: true,
             activeRunId: ev.run_id,
-            activeModel: ev.model,
             thinking: "",
             text: "",
             toolCalls: [],
@@ -274,7 +268,6 @@ export function useSessionStream({
         }
 
         retryMs = 500
-        setState((prev) => ({ ...prev, connected: true }))
 
         const reader = res.body.getReader()
         const decoder = new TextDecoder()
@@ -311,7 +304,6 @@ export function useSessionStream({
 
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- set by the cleanup closure
       if (cancelled) return
-      setState((prev) => ({ ...prev, connected: false }))
       reconnectTimer = setTimeout(() => {
         retryMs = Math.min(retryMs * 2, 5000)
         void connect()

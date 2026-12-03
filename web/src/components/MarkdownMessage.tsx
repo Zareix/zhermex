@@ -122,7 +122,6 @@ export function MarkdownMessage({
       mode={isStreaming ? "streaming" : "static"}
       isAnimating={isStreaming}
       components={markdownComponents}
-      linkSafety={{ enabled: false }}
       className="min-w-0 space-y-2.5 text-sm leading-relaxed break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
     >
       {content}

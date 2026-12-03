@@ -1,3 +1,5 @@
+import { memo } from "react"
+
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Message, MessageContent } from "@/components/ui/message"
@@ -8,7 +10,7 @@ import { ReasoningTrace } from "./ReasoningTrace"
 import { ToolCallTrace } from "./ToolCallTrace"
 import { type TurnDuration, TurnDurationFooter } from "./TurnTimers"
 
-export function MessageRow({
+export const MessageRow = memo(function MessageRow({
   message,
   toolResultMap,
   isStickyUser = false,
@@ -94,4 +96,4 @@ export function MessageRow({
       </Message>
     </MessageScrollerItem>
   )
-}
+})

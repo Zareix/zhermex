@@ -97,6 +97,43 @@ const HTTP_SEARCH_PRESETS: HttpSearchPreset[] = [
   },
 ]
 
+// Splits arguments on whitespace, keeping "quoted" and 'quoted' values whole.
+function parseArgs(raw: string): string[] {
+  const args: string[] = []
+  let current = ""
+  let quote: '"' | "'" | null = null
+  let hasToken = false
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw[i]
+    if (quote === '"' && char === "\\" && i + 1 < raw.length) {
+      current += raw[++i]
+      hasToken = true
+    } else if (quote) {
+      if (char === quote) quote = null
+      else current += char
+    } else if (char === '"' || char === "'") {
+      quote = char
+      hasToken = true
+    } else if (/\s/.test(char)) {
+      if (hasToken) {
+        args.push(current)
+        current = ""
+        hasToken = false
+      }
+    } else {
+      current += char
+      hasToken = true
+    }
+  }
+  if (hasToken) args.push(current)
+  return args
+}
+
+// Re-quotes multi-word arguments so a load/save round-trip does not split them.
+function joinArgs(args: string[]): string {
+  return args.map((arg) => (/[\s"']/.test(arg) ? JSON.stringify(arg) : arg)).join(" ")
+}
+
 function profileToWebFormValues(p: ProfileConfig): WebFormValues {
   const ws = p.tools.web_search
   const wf = p.tools.web_fetch
@@ -104,14 +141,14 @@ function profileToWebFormValues(p: ProfileConfig): WebFormValues {
   return {
     webFetchProvider: wf.provider,
     webFetchCommand: wf.command,
-    webFetchArgs: wf.args.join(" "),
+    webFetchArgs: joinArgs(wf.args),
     webSearchProvider: ws.provider,
     webSearchMethod: method,
     webSearchUrl: ws.url,
     webSearchHeaders: Object.entries(ws.headers).map(([key, value]) => ({ key, value })),
     webSearchBodyTemplate: ws.body_template ?? "",
     webSearchCommand: ws.command,
-    webSearchArgs: ws.args.join(" "),
+    webSearchArgs: joinArgs(ws.args),
   }
 }
 
@@ -128,7 +165,7 @@ function webFormValuesToProfile(v: WebFormValues, base: ProfileConfig): ProfileC
       web_fetch: {
         provider: v.webFetchProvider,
         command: v.webFetchCommand.trim(),
-        args: v.webFetchArgs.trim().split(/\s+/).filter(Boolean),
+        args: parseArgs(v.webFetchArgs),
       },
       web_search: {
         provider: v.webSearchProvider,
@@ -137,7 +174,7 @@ function webFormValuesToProfile(v: WebFormValues, base: ProfileConfig): ProfileC
         headers,
         body_template: v.webSearchBodyTemplate.trim() ? v.webSearchBodyTemplate : null,
         command: v.webSearchCommand.trim(),
-        args: v.webSearchArgs.trim().split(/\s+/).filter(Boolean),
+        args: parseArgs(v.webSearchArgs),
       },
     },
   }
@@ -434,7 +471,9 @@ export function WebSettingsTab({
                             className="inline-flex items-center gap-1.5"
                           >
                             <span>Extra arguments (optional)</span>
-                            <FieldHint>Space-separated flags appended to the command.</FieldHint>
+                            <FieldHint>
+                              Space-separated flags appended to the command (quotes supported).
+                            </FieldHint>
                           </FieldLabel>
                           <Input
                             id="web-search-args"
@@ -539,8 +578,8 @@ export function WebSettingsTab({
                           >
                             <span>Extra arguments (optional)</span>
                             <FieldHint>
-                              Space-separated flags appended to the command (supports{" "}
-                              <code>{"${URL}"}</code> and <code>{"${ENV_VAR}"}</code>).
+                              Space-separated flags appended to the command (quotes supported;
+                              supports <code>{"${URL}"}</code> and <code>{"${ENV_VAR}"}</code>).
                             </FieldHint>
                           </FieldLabel>
                           <Input

@@ -19,7 +19,7 @@ export const NOTIFY_ITEMS: Record<CronNotifyPolicy, string> = {
   always: "Always",
 }
 
-export function formatIso(iso: string | null): string {
+export function formatIso(iso: string | null, timeZone?: string | null): string {
   if (!iso) return "—"
   try {
     return new Date(iso).toLocaleString(undefined, {
@@ -27,6 +27,7 @@ export function formatIso(iso: string | null): string {
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
+      ...(timeZone ? { timeZone } : {}),
     })
   } catch {
     return iso

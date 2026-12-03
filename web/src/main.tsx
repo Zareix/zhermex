@@ -26,6 +26,9 @@ const persister = createAsyncStoragePersister({
   key: "zhermex:query-cache",
 })
 
+// Full session logs / editors would blow the 5 MB localStorage quota; lists and config stay.
+const NON_PERSISTED_QUERIES = new Set(["session", "skill", "memory", "session-queue"])
+
 const rootEl = document.getElementById("root")
 if (!rootEl) {
   throw new Error("Root element not found")
@@ -36,7 +39,16 @@ createRoot(rootEl).render(
     <QueryClientProvider client={queryClient}>
       <PersistQueryClientProvider
         client={queryClient}
-        persistOptions={{ persister, buster: "v1", maxAge: 1000 * 60 * 60 * 24 * 7 }}
+        persistOptions={{
+          persister,
+          buster: "v1",
+          maxAge: 1000 * 60 * 60 * 24 * 7,
+          dehydrateOptions: {
+            shouldDehydrateQuery: (query) =>
+              query.state.status === "success" &&
+              !NON_PERSISTED_QUERIES.has(String(query.queryKey[0])),
+          },
+        }}
       >
         <OfflineBanner />
         <TooltipProvider>

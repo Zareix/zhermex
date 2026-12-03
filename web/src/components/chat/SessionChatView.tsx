@@ -1,7 +1,7 @@
 import { BrainIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
@@ -73,7 +73,19 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   })
 
   const initialActiveRunId = detailQuery.data?.active_run?.id ?? null
-  const initialAfterSeq = initialActiveRunId ? 0 : (detailQuery.data?.latest_seq ?? 0)
+  // Replay only the active run's journal; older servers without start_seq fall back to 0.
+  const initialAfterSeq = initialActiveRunId
+    ? (detailQuery.data?.active_run?.start_seq ?? 0)
+    : (detailQuery.data?.latest_seq ?? 0)
+
+  // Coalesce message_committed refetches: one trailing fetch per burst, not one per message.
+  const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current)
+    },
+    [],
+  )
 
   const stream = useSessionStream({
     sessionId,
@@ -82,8 +94,12 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     initialActiveRunId,
     initialRunStartedAt: detailQuery.data?.active_run?.started_at ?? null,
     onMessageCommitted: () => {
-      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
       setSteering(false)
+      if (refetchTimerRef.current) clearTimeout(refetchTimerRef.current)
+      refetchTimerRef.current = setTimeout(() => {
+        refetchTimerRef.current = null
+        queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      }, 300)
     },
     onSessionUpdated: (ev) => {
       queryClient.invalidateQueries({ queryKey: ["sessions"] })
@@ -113,6 +129,10 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
       }
     },
     onRunSettled: () => {
+      if (refetchTimerRef.current) {
+        clearTimeout(refetchTimerRef.current)
+        refetchTimerRef.current = null
+      }
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
       queryClient.invalidateQueries({ queryKey: ["sessions"] })
       queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })

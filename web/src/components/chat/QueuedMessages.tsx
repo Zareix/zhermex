@@ -38,6 +38,13 @@ export function QueuedMessages({
     onError: (err) => onError(apiErrorMessage(err, "Failed to remove message")),
   })
 
+  const reorderQueuedMutation = useMutation({
+    mutationFn: ({ messageId, position }: { messageId: string; position: number }) =>
+      api.reorderQueuedMessage(sessionId, messageId, position),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] }),
+    onError: (err) => onError(apiErrorMessage(err, "Failed to reorder message")),
+  })
+
   const drainQueueMutation = useMutation({
     mutationFn: () => api.drainSessionQueue(sessionId),
     onSuccess: () => {
@@ -64,13 +71,7 @@ export function QueuedMessages({
               className="rounded-full px-1 hover:bg-background/60 disabled:opacity-30"
               aria-label="Move up"
               disabled={idx === 0}
-              onClick={() =>
-                api.reorderQueuedMessage(sessionId, q.id, idx - 1).then(() =>
-                  queryClient.invalidateQueries({
-                    queryKey: ["session-queue", sessionId],
-                  }),
-                )
-              }
+              onClick={() => reorderQueuedMutation.mutate({ messageId: q.id, position: idx - 1 })}
             >
               ↑
             </button>
@@ -79,13 +80,7 @@ export function QueuedMessages({
               className="rounded-full px-1 hover:bg-background/60 disabled:opacity-30"
               aria-label="Move down"
               disabled={idx === queuedMessages.length - 1}
-              onClick={() =>
-                api.reorderQueuedMessage(sessionId, q.id, idx + 1).then(() =>
-                  queryClient.invalidateQueries({
-                    queryKey: ["session-queue", sessionId],
-                  }),
-                )
-              }
+              onClick={() => reorderQueuedMutation.mutate({ messageId: q.id, position: idx + 1 })}
             >
               ↓
             </button>

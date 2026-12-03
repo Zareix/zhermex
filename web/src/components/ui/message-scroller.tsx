@@ -4,8 +4,6 @@ import { ArrowDownIcon } from "@phosphor-icons/react"
 import {
   MessageScroller as MessageScrollerPrimitive,
   useMessageScroller,
-  useMessageScrollerScrollable,
-  useMessageScrollerVisibility,
 } from "@shadcn/react/message-scroller"
 import { cn } from "cn"
 import * as React from "react"
@@ -125,6 +123,4 @@ export {
   MessageScrollerItem,
   MessageScrollerButton,
   useMessageScroller,
-  useMessageScrollerScrollable,
-  useMessageScrollerVisibility,
 }

@@ -104,6 +104,8 @@ export interface RunRecord {
   finished_at: string | null
   error: string | null
   last_seq: number
+  /** First event seq of this run (newer servers only). */
+  start_seq?: number
   model_used: string | null
   usage: TokenUsage | null
   ttft_ms?: number | null

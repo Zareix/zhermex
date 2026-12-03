@@ -29,7 +29,13 @@ export function NewChatPage() {
       const modelForSession =
         overrideModel && overrideModel !== defaultModel ? overrideModel : undefined
       const session = await api.createSession(undefined, modelForSession)
-      await api.sendMessage(session.id, prompt)
+      try {
+        await api.sendMessage(session.id, prompt)
+      } catch (err) {
+        // Do not leave an empty "New chat" session behind if the first send fails.
+        void api.deleteSession(session.id).catch(() => {})
+        throw err
+      }
       return session
     },
     onSuccess: (session) => {

@@ -110,7 +110,7 @@ export function CronCard({
               <span>
                 {cron.schedule} ({cron.timezone})
               </span>
-              <span>Next: {formatIso(cron.next_run_at)}</span>
+              <span>Next: {formatIso(cron.next_run_at, cron.timezone)}</span>
               {cron.last_run_at && <span>Last: {formatIso(cron.last_run_at)}</span>}
             </CardDescription>
           </div>
@@ -147,7 +147,10 @@ export function CronCard({
               size="icon-xs"
               aria-label={`Delete ${cron.name}`}
               disabled={deleteMutation.isPending}
-              onClick={() => deleteMutation.mutate()}
+              onClick={() => {
+                if (!window.confirm(`Supprimer le cron « ${cron.name} » ?`)) return
+                deleteMutation.mutate()
+              }}
             >
               <TrashIcon className="size-3.5 text-muted-foreground hover:text-destructive" />
             </Button>
