@@ -1,8 +1,9 @@
 // Zhermex desktop client — thin Electron shell.
 // Serves the bundled webapp (web/dist) over a private `app://zhermex` protocol and
 // proxies /api/v1/* to the remote Zhermex server with the stored Bearer token.
-// The token never reaches the renderer and no CORS is involved (same origin).
-const { app, BrowserWindow, Menu, ipcMain, net, protocol, safeStorage, shell } = require("electron")
+// No CORS is involved (same origin); the proxy is the only place the stored token
+// is attached (the webapp still sees the token of its own /auth/login calls).
+const { app, BrowserWindow, Menu, ipcMain, net, protocol, safeStorage, session, shell } = require("electron")
 const path = require("node:path")
 const fs = require("node:fs")
 const fsp = require("node:fs/promises")
@@ -35,7 +36,8 @@ const configPath = () => path.join(app.getPath("userData"), "config.json")
 
 function readConfig() {
   try {
-    return JSON.parse(fs.readFileSync(configPath(), "utf8"))
+    const parsed = JSON.parse(fs.readFileSync(configPath(), "utf8"))
+    return parsed && typeof parsed === "object" ? parsed : {}
   } catch {
     return {}
   }
@@ -43,7 +45,37 @@ function readConfig() {
 
 function writeConfig(config) {
   fs.mkdirSync(app.getPath("userData"), { recursive: true })
-  fs.writeFileSync(configPath(), JSON.stringify(config, null, 2))
+  const file = configPath()
+  const tmp = `${file}.tmp`
+  // 0600: the file holds the server URL (which the proxy sends the token to) and,
+  // without a keychain, the token itself. Rename so a crash never truncates it.
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2), { mode: 0o600 })
+  fs.renameSync(tmp, file)
+  cachedState = null
+}
+
+// Cached config + decrypted token: the proxy would otherwise do a sync disk read
+// and a keychain decrypt on the main thread for every single API request.
+let cachedState = null
+
+function loadState() {
+  if (cachedState) return cachedState
+  const config = readConfig()
+  let token = null
+  if (config.token_enc && safeStorage.isEncryptionAvailable()) {
+    try {
+      token = safeStorage.decryptString(Buffer.from(config.token_enc, "base64"))
+    } catch {
+      // fall through: treat as logged out
+    }
+  }
+  if (!token) token = typeof config.token === "string" && config.token ? config.token : null
+  cachedState = { config, token }
+  return cachedState
+}
+
+function getToken() {
+  return loadState().token
 }
 
 function storeToken(token) {
@@ -58,23 +90,28 @@ function storeToken(token) {
   writeConfig(config)
 }
 
-function getToken() {
-  const config = readConfig()
-  if (config.token_enc && safeStorage.isEncryptionAvailable()) {
-    try {
-      return safeStorage.decryptString(Buffer.from(config.token_enc, "base64"))
-    } catch {
-      // fall through: treat as logged out
-    }
-  }
-  return typeof config.token === "string" && config.token ? config.token : null
+// Best effort: a token we drop locally must not stay usable on the server.
+function revokeToken({ config, token }) {
+  if (!token || !config.serverUrl) return
+  net
+    .fetch(`${config.serverUrl}/api/v1/auth/logout`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    })
+    .catch(() => {}) // offline: nothing better to do, the token still has its server TTL
 }
 
 // --- Requests: static files + API proxy ---
 
 async function handleRequest(req) {
   const url = new URL(req.url)
-  const pathname = decodeURIComponent(url.pathname)
+  let pathname
+  try {
+    pathname = decodeURIComponent(url.pathname)
+  } catch {
+    pathname = url.pathname // malformed escape: let it 404 instead of failing the request
+  }
   if (pathname.startsWith("/api/")) return proxyApi(req, url)
   if (pathname === "/onboarding") {
     const html = await fsp.readFile(path.join(__dirname, "onboarding.html"))
@@ -87,7 +124,7 @@ async function serveStatic(pathname) {
   let rel = pathname.replace(/^\/+/, "") || "index.html"
   if (rel.endsWith("/")) rel += "index.html"
   let file = path.normalize(path.join(DIST_DIR, rel))
-  if (!file.startsWith(DIST_DIR)) return new Response("Forbidden", { status: 403 })
+  if (!file.startsWith(DIST_DIR + path.sep)) return new Response("Forbidden", { status: 403 })
   let buf
   try {
     buf = await fsp.readFile(file)
@@ -108,7 +145,7 @@ const FORWARD_HEADERS = ["content-type", "accept", "x-zhermex-profile"]
 const HOP_HEADERS = ["content-encoding", "content-length", "transfer-encoding"]
 
 async function proxyApi(req, url) {
-  const config = readConfig()
+  const { config, token } = loadState()
   if (!config.serverUrl) {
     return new Response("Desktop client is not configured", { status: 503 })
   }
@@ -117,9 +154,10 @@ async function proxyApi(req, url) {
     const value = req.headers.get(name)
     if (value) headers.set(name, value)
   }
-  const token = getToken()
   if (token) headers.set("authorization", `Bearer ${token}`)
-  const init = { method: req.method, headers }
+  // req.signal: abort the upstream call when the renderer goes away, instead of
+  // leaving the upstream request (and its body stream) open.
+  const init = { method: req.method, headers, signal: req.signal }
   if (req.method !== "GET" && req.method !== "HEAD") {
     init.body = req.body
     init.duplex = "half"
@@ -148,6 +186,7 @@ async function apiFetch(method, url, body, bearer) {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20_000), // a hung server must not freeze the onboarding UI
   })
   const data = await res.json().catch(() => null)
   if (!res.ok) {
@@ -156,21 +195,44 @@ async function apiFetch(method, url, body, bearer) {
   return data
 }
 
+const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"]
+
+// Returns the normalized base URL, or throws a message meant for the onboarding form.
+function parseServerUrl(raw) {
+  const input = String(raw ?? "").trim()
+  if (input.length > 2048) throw new Error("Server URL is too long")
+  let url
+  try {
+    url = new URL(input)
+  } catch {
+    throw new Error("Enter a valid server URL, e.g. https://zhermex.example.com")
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("Enter a server URL starting with http:// or https://")
+  }
+  // Plain http would send the password in clear text; only allow it on this machine.
+  if (url.protocol === "http:" && !LOOPBACK.includes(url.hostname)) {
+    throw new Error("Use https:// for a remote server — http:// sends your password in clear text.")
+  }
+  return url.href.replace(/\/+$/, "") // canonical form: what gets stored and fetched
+}
+
 ipcMain.handle("desktop:connect", async (_event, payload) => {
   const { serverUrl, username, password } = payload ?? {}
-  const base = String(serverUrl ?? "").trim().replace(/\/+$/, "")
+  const previous = loadState()
   try {
-    if (!/^https?:\/\//.test(base)) {
-      throw new Error("Enter a server URL starting with http:// or https://")
+    const base = parseServerUrl(serverUrl)
+    if (typeof username !== "string" || typeof password !== "string") {
+      throw new Error("Enter your username and password")
     }
-    if (!username || !password) throw new Error("Enter your username and password")
+    if (!username.trim() || !password) throw new Error("Enter your username and password")
 
     const status = await apiFetch("GET", `${base}/api/v1/auth/status`)
     if (status?.needs_setup) {
       throw new Error("This server has no account yet — run `zhermex init` / finish setup first.")
     }
     const login = await apiFetch("POST", `${base}/api/v1/auth/login`, {
-      username,
+      username: username.trim(),
       password,
       label: "desktop",
     })
@@ -180,12 +242,20 @@ ipcMain.handle("desktop:connect", async (_event, payload) => {
       { label: "desktop" },
       login.token,
     )
+    if (typeof created?.token !== "string" || !created.token) {
+      throw new Error("The server did not return an API token")
+    }
     storeToken(created.token)
     writeConfig({ ...readConfig(), serverUrl: base })
+    // Switching servers: the token minted for the previous one should not stay valid.
+    if (previous.config.serverUrl && previous.config.serverUrl !== base) revokeToken(previous)
 
+    const win = mainWindow
     onboardingWindow?.close()
-    createMainWindow()
-    return { username: login.user?.username ?? username }
+    // A window already showing the old server must drop its in-memory state.
+    if (win) win.webContents.reload()
+    else createMainWindow()
+    return { username: login.user?.username ?? username.trim() }
   } catch (err) {
     if (err instanceof TypeError) {
       throw new Error("Could not reach the server — check the URL and your connection.")
@@ -195,10 +265,15 @@ ipcMain.handle("desktop:connect", async (_event, payload) => {
 })
 
 ipcMain.handle("desktop:save-token", (_event, token) => {
-  if (typeof token === "string" && token) storeToken(token)
+  // Renderer-supplied: only accept a plausible session token, and only once a
+  // server is configured (otherwise there is nothing to authenticate against).
+  if (typeof token !== "string" || !token || token.length > 4096) return
+  if (!loadState().config.serverUrl) return
+  storeToken(token)
 })
 
 ipcMain.handle("desktop:logout", () => {
+  revokeToken(loadState())
   const config = readConfig()
   delete config.token_enc
   delete config.token
@@ -206,6 +281,10 @@ ipcMain.handle("desktop:logout", () => {
   if (mainWindow) {
     mainWindow.destroy()
     mainWindow = null
+  }
+  if (onboardingWindow) {
+    onboardingWindow.destroy()
+    onboardingWindow = null
   }
   createOnboardingWindow(false)
 })
@@ -230,6 +309,33 @@ function maybeDebugCapture(win, name) {
   }, 3000)
 }
 
+// Explicit rather than relying on Electron defaults: the renderer only ever needs
+// the preload bridge, never Node.
+const WEB_PREFERENCES = {
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+}
+
+// A page loaded in these windows keeps their preload bridge: never let remote
+// content replace the app. External links go to the system browser instead.
+function lockDownWebContents(contents) {
+  const openExternal = (target) => {
+    if (/^https?:\/\//.test(target)) shell.openExternal(target).catch(() => {})
+  }
+  const guard = (event, target) => {
+    if (target.startsWith(`app://${HOST}/`)) return
+    event.preventDefault()
+    openExternal(target)
+  }
+  contents.on("will-navigate", guard)
+  contents.on("will-redirect", guard)
+  contents.setWindowOpenHandler(({ url: target }) => {
+    openExternal(target)
+    return { action: "deny" }
+  })
+}
+
 function createMainWindow() {
   if (mainWindow) {
     mainWindow.focus()
@@ -242,7 +348,7 @@ function createMainWindow() {
     minHeight: 480,
     title: "Zhermex",
     show: false,
-    webPreferences: { preload: path.join(__dirname, "preload.cjs") },
+    webPreferences: { ...WEB_PREFERENCES, preload: path.join(__dirname, "preload.cjs") },
   })
   mainWindow.once("ready-to-show", () => {
     mainWindow.show()
@@ -251,12 +357,10 @@ function createMainWindow() {
   mainWindow.on("closed", () => {
     mainWindow = null
   })
-  // Open external links in the system browser, never inside the app window.
-  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:\/\//.test(target)) shell.openExternal(target)
-    return { action: "deny" }
-  })
-  mainWindow.loadURL(`app://${HOST}/`)
+  lockDownWebContents(mainWindow.webContents)
+  // Unhandled rejections are fatal in the main process: a failed load must not
+  // take the app down (e.g. web/dist not built).
+  mainWindow.loadURL(`app://${HOST}/`).catch((err) => console.error("Failed to load app:", err))
 }
 
 function createOnboardingWindow(cancelable) {
@@ -278,7 +382,10 @@ function createOnboardingWindow(cancelable) {
     fullscreenable: false,
     title: "Connect to Zhermex",
     show: false,
-    webPreferences: { preload: path.join(__dirname, "preload-onboarding.cjs") },
+    webPreferences: {
+      ...WEB_PREFERENCES,
+      preload: path.join(__dirname, "preload-onboarding.cjs"),
+    },
   })
   onboardingWindow.setMenuBarVisibility(false)
   onboardingWindow.once("ready-to-show", () => {
@@ -288,7 +395,10 @@ function createOnboardingWindow(cancelable) {
   onboardingWindow.on("closed", () => {
     onboardingWindow = null
   })
-  onboardingWindow.loadURL(`app://${HOST}/onboarding?${params.toString()}`)
+  lockDownWebContents(onboardingWindow.webContents)
+  onboardingWindow
+    .loadURL(`app://${HOST}/onboarding?${params.toString()}`)
+    .catch((err) => console.error("Failed to load onboarding:", err))
 }
 
 function buildMenu() {
@@ -328,7 +438,21 @@ protocol.registerSchemesAsPrivileged([
   { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ])
 
+// A second instance would race the first one on config.json and show duplicate
+// windows: focus the existing window instead.
+const singleInstance = app.requestSingleInstanceLock()
+if (!singleInstance) app.quit()
+else {
+  app.on("second-instance", () => {
+    const win = mainWindow ?? onboardingWindow
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  })
+}
+
 app.whenReady().then(() => {
+  if (!singleInstance) return
   // Test/E2E hook: isolate userData and pre-seed the connection without onboarding.
   // shortcut: env-only dev helper, no UI surface
   const envUserData = process.env.ZHERMEX_DESKTOP_USER_DATA
@@ -341,6 +465,11 @@ app.whenReady().then(() => {
   }
   const bootstrapToken = process.env.ZHERMEX_DESKTOP_BOOTSTRAP_TOKEN
   if (bootstrapToken && !getToken()) storeToken(bootstrapToken)
+
+  // Local content only: camera, mic, geolocation, notifications… stay denied.
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) =>
+    callback(permission === "clipboard-sanitized-write"),
+  )
 
   protocol.handle(SCHEME, handleRequest)
   buildMenu()
