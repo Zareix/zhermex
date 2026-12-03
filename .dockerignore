@@ -3,9 +3,11 @@
 .env
 .env.*
 .zhermex
+**/node_modules
 target
-web/node_modules
 web/dist
+mobile/ios
+mobile/android
 docs
 *.log
 .DS_Store

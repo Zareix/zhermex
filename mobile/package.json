@@ -23,7 +23,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "postinstall": "nitro-ui prepare",
+    "postinstall": "nitro-ui prepare || echo '[mobile] prepare skipped: no platform binaries for this OS/arch'",
     "start": "nitro-ui start",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
