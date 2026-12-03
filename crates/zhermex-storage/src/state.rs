@@ -63,6 +63,10 @@ pub struct RunRecord {
     /// for new runs; derived from `finished_at - started_at` for older runs.
     #[serde(default)]
     pub duration_ms: Option<i64>,
+    /// Sequence of the run's first persisted event (0 for legacy runs), so a
+    /// client can replay only this run with `after_seq = start_seq - 1`.
+    #[serde(default)]
+    pub start_seq: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -140,7 +144,8 @@ impl ProfileStore {
                 usage_json TEXT,
                 ttft_ms INTEGER,
                 turns_count INTEGER NOT NULL DEFAULT 0,
-                duration_ms INTEGER
+                duration_ms INTEGER,
+                start_seq INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, started_at DESC);
@@ -296,6 +301,11 @@ impl ProfileStore {
             "runs",
             "duration_ms",
             "ALTER TABLE runs ADD COLUMN duration_ms INTEGER",
+        )?;
+        ensure_column(
+            "runs",
+            "start_seq",
+            "ALTER TABLE runs ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 0",
         )?;
         Ok(())
     }
@@ -847,10 +857,17 @@ impl ProfileStore {
         let id = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().expect("state db mutex poisoned");
+        let start_seq: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.execute(
-            "INSERT INTO runs (id, session_id, status, started_at, model_used)
-             VALUES (?1, ?2, 'running', ?3, ?4)",
-            params![id, session_id, now, model_used],
+            "INSERT INTO runs (id, session_id, status, started_at, model_used, start_seq)
+             VALUES (?1, ?2, 'running', ?3, ?4, ?5)",
+            params![id, session_id, now, model_used, start_seq],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
@@ -867,13 +884,14 @@ impl ProfileStore {
             ttft_ms: None,
             turns_count: 0,
             duration_ms: None,
+            start_seq,
         })
     }
 
     pub fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms, start_seq
              FROM runs WHERE id = ?1",
             params![run_id],
             map_run_row,
@@ -885,7 +903,7 @@ impl ProfileStore {
     pub fn get_active_run_for_session(&self, session_id: &str) -> Result<Option<RunRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms, start_seq
              FROM runs
              WHERE session_id = ?1 AND status IN ('running', 'queued')
              ORDER BY started_at DESC
@@ -902,7 +920,7 @@ impl ProfileStore {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
             .prepare(
-                "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms
+                "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms, start_seq
                  FROM runs
                  WHERE session_id = ?1
                  ORDER BY started_at ASC",
@@ -1107,7 +1125,45 @@ impl ProfileStore {
         .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
+    /// Deletes a finished run's streaming deltas up to its last committed
+    /// message. Deltas are only useful live (the message holds the full text);
+    /// structural events are kept for replay and cursor consistency.
+    pub fn prune_run_deltas(&self, session_id: &str, run_id: &str) -> Result<usize> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let bound: Option<i64> = conn
+            .query_row(
+                "SELECT MAX(seq) FROM run_events
+                 WHERE run_id = ?1 AND event_type = 'message_committed'",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let Some(bound) = bound else {
+            return Ok(0);
+        };
+        conn.execute(
+            "DELETE FROM run_events
+             WHERE session_id = ?1 AND run_id = ?2 AND seq <= ?3
+               AND event_type IN ('text_delta', 'thinking_delta')",
+            params![session_id, run_id, bound],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
     pub fn search_messages_fts(&self, query: &str, limit: i64) -> Result<Vec<SessionSearchHit>> {
+        // FTS5 MATCH rejects raw user input ("hello (", "-foo", "foo:bar"...).
+        // Search each whitespace token as a quoted phrase so operators and
+        // punctuation are treated literally.
+        let sanitized = query
+            .split_whitespace()
+            .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let effective = if sanitized.is_empty() {
+            query
+        } else {
+            &sanitized
+        };
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
             .prepare(
@@ -1120,7 +1176,7 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let rows = stmt
-            .query_map(params![query, limit], |row| {
+            .query_map(params![effective, limit], |row| {
                 Ok(SessionSearchHit {
                     session_id: row.get(0)?,
                     message_id: row.get(1)?,
@@ -1174,6 +1230,7 @@ fn map_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         ttft_ms: row.get(9)?,
         turns_count: row.get(10)?,
         duration_ms,
+        start_seq: row.get(12)?,
     })
 }
 
@@ -1442,5 +1499,113 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].id, "fixed-id");
         assert_eq!(msgs[0].role, MessageRole::User);
+    }
+
+    #[test]
+    fn malformed_fts_queries_do_not_error() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("FTS", "chat").unwrap();
+        store
+            .insert_message(
+                &session.id,
+                None,
+                MessageRole::User,
+                &text_parts("hello world"),
+                None,
+            )
+            .unwrap();
+
+        let hits = store.search_messages_fts("hello (", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        for query in ["and", "foo:bar", "-foo", "\"", "NEAR(", "*"] {
+            assert!(
+                store.search_messages_fts(query, 10).is_ok(),
+                "query {query:?} should not error"
+            );
+        }
+    }
+
+    #[test]
+    fn prune_run_deltas_keeps_structural_events() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Prune", "chat").unwrap();
+        let run = store.create_run(&session.id, "m").unwrap();
+
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::RunStarted {
+                    model: "m".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::TextDelta {
+                    delta: "partial".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::MessageCommitted {
+                    message_id: "msg".to_string(),
+                    role: MessageRole::Assistant,
+                },
+            )
+            .unwrap();
+        // Simulates an event after the last commit (e.g. run_completed).
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::ToolOutput {
+                    tool_call_id: "c".to_string(),
+                    chunk: "late".to_string(),
+                },
+            )
+            .unwrap();
+
+        let removed = store.prune_run_deltas(&session.id, &run.id).unwrap();
+        assert_eq!(removed, 1);
+        let kinds: Vec<_> = store
+            .list_events_after(&session.id, 0)
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.event_type())
+            .collect();
+        assert!(!kinds.contains(&"text_delta"));
+        assert!(kinds.contains(&"run_started"));
+        assert!(kinds.contains(&"message_committed"));
+        assert!(kinds.contains(&"tool_output"));
+    }
+
+    #[test]
+    fn run_start_seq_points_at_first_event() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Seq", "chat").unwrap();
+
+        let first = store.create_run(&session.id, "m").unwrap();
+        assert_eq!(first.start_seq, 1);
+        store
+            .append_session_event(
+                &first.id,
+                &session.id,
+                RunEventKind::TextDelta {
+                    delta: "a".to_string(),
+                },
+            )
+            .unwrap();
+
+        let second = store.create_run(&session.id, "m").unwrap();
+        assert_eq!(second.start_seq, 2);
     }
 }

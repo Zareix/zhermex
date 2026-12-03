@@ -57,10 +57,21 @@ pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()
     Ok(())
 }
 
+/// Debug builds only: a known `admin` / `password` login is enabled when
+/// `ZHERMEX_DEV_LOGIN=1` is set explicitly, so a debug build is never open by
+/// default.
+#[cfg(debug_assertions)]
+pub(crate) fn dev_login_enabled() -> bool {
+    std::env::var("ZHERMEX_DEV_LOGIN").is_ok_and(|v| v == "1")
+}
+
 /// Debug builds used for local development get a known `admin` / `password`
 /// account so the mobile simulator can sign in without a setup step.
 #[cfg(debug_assertions)]
 fn seed_dev_admin(state: &AppState) -> Result<()> {
+    if !dev_login_enabled() {
+        return Ok(());
+    }
     if state.global_store.get_user_by_username("admin")?.is_some() {
         return Ok(());
     }
@@ -138,6 +149,9 @@ mod tests {
 
     #[tokio::test]
     async fn dev_admin_password_login_works_in_debug_builds() {
+        // The dev login is opt-in only; enable it for this test.
+        // SAFETY: test-local env mutation, read synchronously by the login handler.
+        unsafe { std::env::set_var("ZHERMEX_DEV_LOGIN", "1") };
         // Fresh local home: serve() seeds admin/password.
         let dir = tempdir().unwrap();
         let state = AppState::init(HomeLayout::from_root(dir.path())).unwrap();

@@ -267,7 +267,8 @@ impl GlobalStore {
         let id = Uuid::now_v7().to_string();
         let now = Utc::now();
         let created_at = now.to_rfc3339();
-        let expires_at = ttl_days.map(|days| (now + Duration::days(days)).to_rfc3339());
+        let expires_at =
+            ttl_days.map(|days| (now + Duration::days(days.clamp(1, 3650))).to_rfc3339());
 
         let conn = self.conn.lock().expect("global db mutex poisoned");
         conn.execute(

@@ -457,10 +457,14 @@ async fn auth_login(
     let mut auth = state
         .global_store
         .authenticate(&req.username, &req.password);
-    // Local dev fallback: the simulator uses admin/password even if an existing
-    // local admin was created with another password.
+    // Local dev fallback: the simulator uses admin/password, but only when the
+    // explicit ZHERMEX_DEV_LOGIN=1 opt-in is set on a debug build.
     #[cfg(debug_assertions)]
-    if auth.is_err() && req.username.trim() == "admin" && req.password == "password" {
+    if crate::dev_login_enabled()
+        && auth.is_err()
+        && req.username.trim() == "admin"
+        && req.password == "password"
+    {
         auth = match state.global_store.get_user_by_username("admin")? {
             Some(user) => Ok(user),
             None => auth,
@@ -593,10 +597,11 @@ async fn create_token(
         )));
     }
 
-    let (record, token) =
-        state
-            .global_store
-            .create_auth_session(&auth.user.id, label, req.ttl_days)?;
+    let (record, token) = state.global_store.create_auth_session(
+        &auth.user.id,
+        label,
+        req.ttl_days.map(|d| d.clamp(1, 3650)),
+    )?;
 
     Ok((
         StatusCode::CREATED,
@@ -1229,7 +1234,13 @@ async fn stream_session(
         loop {
             match rx.recv().await {
                 Ok(ev) => {
-                    if ev.seq > last_sent_seq {
+                    // Ephemeral events carry seq 0: forward them without
+                    // advancing the replay cursor.
+                    if ev.seq == 0 {
+                        if let Some(sse) = serialize_sse(&ev) {
+                            yield Ok(sse);
+                        }
+                    } else if ev.seq > last_sent_seq {
                         last_sent_seq = ev.seq;
                         if let Some(sse) = serialize_sse(&ev) {
                             yield Ok(sse);
@@ -1262,12 +1273,14 @@ async fn stream_session(
 
 fn serialize_sse(ev: &SessionEvent) -> Option<Event> {
     let json = serde_json::to_string(ev).ok()?;
-    Some(
-        Event::default()
-            .id(ev.seq.to_string())
-            .event(ev.kind.event_type())
-            .data(json),
-    )
+    let event = Event::default().event(ev.kind.event_type()).data(json);
+    // seq 0 is an ephemeral event (not persisted): no id, so a replaying
+    // client does not resume from a seq that does not exist.
+    Some(if ev.seq > 0 {
+        event.id(ev.seq.to_string())
+    } else {
+        event
+    })
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1283,10 +1296,14 @@ pub struct CancelRunResponse {
 )]
 async fn cancel_run(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<Json<CancelRunResponse>, ApiError> {
-    let cancelled = state.run_manager.cancel_run(&id).await;
+    let cancelled = state
+        .run_manager
+        .cancel_run_scoped(&auth.active_profile.slug, &id)
+        .await
+        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("run '{id}' not found"))))?;
     Ok(Json(CancelRunResponse { cancelled }))
 }
 
@@ -1723,9 +1740,24 @@ pub struct ProviderModelsResponse {
 )]
 async fn list_provider_models(
     State(state): State<AppState>,
-    _auth: AuthContext,
+    auth: AuthContext,
     Path(name): Path<String>,
 ) -> Result<Json<ProviderModelsResponse>, ApiError> {
+    // Only expose model lists for providers the active profile actually uses;
+    // otherwise any account could probe the global config.
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let allowed = profile_cfg.model.provider == name
+        || profile_cfg
+            .vision_model
+            .as_ref()
+            .is_some_and(|m| m.provider == name);
+    if !allowed {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "provider '{name}' not found in profile config"
+        ))));
+    }
+
     let provider_cfg = {
         let global = state.config.read().await;
         global.providers.get(&name).cloned().ok_or_else(|| {

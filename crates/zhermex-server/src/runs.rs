@@ -58,6 +58,9 @@ pub struct RunManager {
     // be held across an await.
     steer_channels:
         Arc<std::sync::RwLock<HashMap<SessionKey, mpsc::UnboundedSender<SteerRequest>>>>,
+    // Serializes persist+broadcast per session so subscribers never see a
+    // higher seq before a lower one (which the SSE cursor would drop).
+    emit_locks: Arc<std::sync::Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl RunManager {
@@ -123,6 +126,30 @@ impl RunManager {
             return true;
         }
         false
+    }
+
+    /// Cancels `run_id` only when it belongs to `profile_slug`.
+    /// `None` means the run is active under another profile.
+    pub async fn cancel_run_scoped(&self, profile_slug: &str, run_id: &str) -> Option<bool> {
+        let owner = self
+            .active_sessions
+            .read()
+            .await
+            .iter()
+            .find(|(_, id)| id.as_str() == run_id)
+            .map(|((profile, _), _)| profile == profile_slug);
+        match owner {
+            Some(false) => None,
+            _ => Some(self.cancel_run(run_id).await),
+        }
+    }
+
+    async fn emit_lock(&self, key: SessionKey) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.emit_locks.lock().expect("emit locks mutex poisoned");
+            locks.entry(key).or_default().clone()
+        };
+        lock.lock_owned().await
     }
 
     pub async fn cancel_session(&self, profile_slug: &str, session_id: &str) -> bool {
@@ -234,12 +261,47 @@ impl RunManager {
         }
 
         let key = (profile_slug.clone(), session_id.clone());
-        if self.active_sessions.read().await.contains_key(&key) {
-            return Err(ZhermexError::Conflict(
-                "a run is already in progress for this session".to_string(),
-            ));
+        // Reserve the session before any write so two concurrent submissions
+        // cannot both persist a message (the loser would leave an orphan).
+        {
+            let mut active_sessions = self.active_sessions.write().await;
+            if active_sessions.contains_key(&key) {
+                return Err(ZhermexError::Conflict(
+                    "a run is already in progress for this session".to_string(),
+                ));
+            }
+            active_sessions.insert(key.clone(), String::new());
         }
 
+        let result = self
+            .prepare_and_spawn_run(
+                state,
+                profile_slug,
+                session_id,
+                parts,
+                trace_ctx,
+                key.clone(),
+            )
+            .await;
+        if result.is_err() {
+            let mut active_sessions = self.active_sessions.write().await;
+            if active_sessions.get(&key).is_some_and(String::is_empty) {
+                active_sessions.remove(&key);
+            }
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_and_spawn_run(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        session_id: String,
+        parts: Vec<ContentPart>,
+        trace_ctx: RunTraceContext,
+        key: SessionKey,
+    ) -> Result<(RunRecord, MessageRecord)> {
         let store = state.profile_store(&profile_slug).await?;
         let session = store
             .get_session(&session_id)?
@@ -281,16 +343,10 @@ impl RunManager {
         let run = store.create_run(&session_id, &model_name)?;
         let cancel = CancellationToken::new();
 
-        {
-            let mut active_sessions = self.active_sessions.write().await;
-            if active_sessions.contains_key(&key) {
-                let _ = store.finish_run(&run.id, "cancelled", Some("concurrent run"), None);
-                return Err(ZhermexError::Conflict(
-                    "a run is already in progress for this session".to_string(),
-                ));
-            }
-            active_sessions.insert(key.clone(), run.id.clone());
-        }
+        self.active_sessions
+            .write()
+            .await
+            .insert(key.clone(), run.id.clone());
         self.active_runs
             .write()
             .await
@@ -523,6 +579,7 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                                 },
                             )
                             .await;
+                            let _ = store.prune_run_deltas(&session_id, &run_id);
                         } else {
                             tracing::debug!(
                                 run_id = %run_id,
@@ -1110,9 +1167,14 @@ async fn execute_run(
 
         // Execute requested tool calls and persist MessageRole::Tool results
         let mut tool_result_parts = Vec::new();
-        for (call_id, name, args_val) in resolved_tool_calls {
+        let mut pending_calls = resolved_tool_calls.into_iter();
+        while let Some((call_id, name, args_val)) = pending_calls.next() {
             if cancel.is_cancelled() {
                 cancelled = true;
+                // Every resolved ToolCall needs a ToolResult, otherwise the
+                // next provider call rejects the history as malformed.
+                tool_result_parts.push(cancelled_tool_result(call_id));
+                push_cancelled_tool_results(&mut tool_result_parts, pending_calls);
                 break;
             }
 
@@ -1278,6 +1340,12 @@ async fn execute_run(
         });
     }
 
+    // Steers that arrived after the last turn boundary are still persisted so
+    // the user's message is never lost (the queue-drain path picks it up).
+    while let Ok(req) = steer_rx.try_recv() {
+        persist_steer(manager, store, profile_slug, session_id, run_id, &req).await?;
+    }
+
     let final_usage = has_usage.then_some(total_usage);
     let run_duration_ms = run_clock.elapsed().as_millis() as u64;
     if cancelled {
@@ -1299,6 +1367,7 @@ async fn execute_run(
             RunEventKind::RunCancelled,
         )
         .await?;
+        let _ = store.prune_run_deltas(session_id, run_id);
         Ok(RunExecutionSummary {
             status: "cancelled",
             turns_count,
@@ -1327,12 +1396,30 @@ async fn execute_run(
             },
         )
         .await?;
+        let _ = store.prune_run_deltas(session_id, run_id);
         Ok(RunExecutionSummary {
             status: "completed",
             turns_count,
             ttft_ms: first_ttft_ms,
             usage: final_usage,
         })
+    }
+}
+
+fn cancelled_tool_result(tool_call_id: String) -> ContentPart {
+    ContentPart::ToolResult {
+        tool_call_id,
+        content: "cancelled".to_string(),
+        is_error: true,
+    }
+}
+
+fn push_cancelled_tool_results(
+    out: &mut Vec<ContentPart>,
+    remaining: impl Iterator<Item = (String, String, serde_json::Value)>,
+) {
+    for (call_id, _, _) in remaining {
+        out.push(cancelled_tool_result(call_id));
     }
 }
 
@@ -1682,6 +1769,9 @@ pub(crate) async fn emit_event(
     run_id: &str,
     kind: RunEventKind,
 ) -> Result<SessionEvent> {
+    let _guard = manager
+        .emit_lock((profile_slug.to_string(), session_id.to_string()))
+        .await;
     let event = store.append_session_event(run_id, session_id, kind)?;
     let tx = manager.sender(profile_slug, session_id).await;
     let _ = tx.send(event.clone());
@@ -1690,20 +1780,24 @@ pub(crate) async fn emit_event(
 
 async fn broadcast_ephemeral_event(
     manager: &RunManager,
-    store: &ProfileStore,
     profile_slug: &str,
     session_id: &str,
     run_id: &str,
     kind: RunEventKind,
 ) {
-    let next_seq = store.latest_session_seq(session_id).unwrap_or(0) + 1;
+    // seq 0 marks a non-persisted event: the SSE stream forwards it without an
+    // id and without moving the replay cursor, so it cannot collide with the
+    // next persisted seq.
     let event = SessionEvent {
-        seq: next_seq,
+        seq: 0,
         run_id: run_id.to_string(),
         session_id: session_id.to_string(),
         timestamp: Utc::now().to_rfc3339(),
         kind,
     };
+    let _guard = manager
+        .emit_lock((profile_slug.to_string(), session_id.to_string()))
+        .await;
     let tx = manager.sender(profile_slug, session_id).await;
     let _ = tx.send(event);
 }
@@ -1745,7 +1839,6 @@ impl SessionLifecycleHook for ServerSessionHook {
         if current_session_id != Some(target_session_id) {
             broadcast_ephemeral_event(
                 &self.manager,
-                &self.store,
                 profile_slug,
                 target_session_id,
                 run_id.unwrap_or(""),
@@ -1769,7 +1862,6 @@ impl SessionLifecycleHook for ServerSessionHook {
         if is_current {
             broadcast_ephemeral_event(
                 &self.manager,
-                &self.store,
                 profile_slug,
                 target_session_id,
                 run_id.unwrap_or(""),
@@ -1790,7 +1882,6 @@ impl SessionLifecycleHook for ServerSessionHook {
             }
             broadcast_ephemeral_event(
                 &self.manager,
-                &self.store,
                 profile_slug,
                 target_session_id,
                 run_id.unwrap_or(""),
@@ -2344,6 +2435,33 @@ mod tests {
         assert!(!is_cron_session(Some(&session("web", None))));
         assert!(!is_cron_session(None));
     }
+
+    #[test]
+    fn cancelled_tool_calls_are_filled_with_error_results() {
+        let mut parts = vec![cancelled_tool_result("call_0".to_string())];
+        let remaining = vec![
+            ("call_1".to_string(), "a".to_string(), serde_json::json!({})),
+            ("call_2".to_string(), "b".to_string(), serde_json::json!({})),
+        ];
+        push_cancelled_tool_results(&mut parts, remaining.into_iter());
+
+        let ids: Vec<_> = parts
+            .iter()
+            .map(|p| match p {
+                ContentPart::ToolResult {
+                    tool_call_id,
+                    content,
+                    is_error,
+                } => {
+                    assert_eq!(content, "cancelled");
+                    assert!(is_error);
+                    tool_call_id.as_str()
+                }
+                _ => panic!("expected a ToolResult"),
+            })
+            .collect();
+        assert_eq!(ids, vec!["call_0", "call_1", "call_2"]);
+    }
 }
 
 #[cfg(test)]
@@ -2477,6 +2595,46 @@ mod steer_tests {
             })
             .collect::<Vec<_>>()
             .join("")
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_leave_no_orphan_message() {
+        let env = setup().await;
+        let start = |text: &'static str| {
+            env.state.run_manager.start_user_message_run(
+                env.state.clone(),
+                "default".to_string(),
+                env.session_id.clone(),
+                vec![ContentPart::Text {
+                    text: text.to_string(),
+                }],
+            )
+        };
+
+        let (first, second) = tokio::join!(start("first"), start("second"));
+        assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+
+        let user_messages = env
+            .store
+            .list_messages(&env.session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == MessageRole::User)
+            .count();
+        assert_eq!(user_messages, 1, "loser must not persist an orphan message");
+
+        env.state
+            .run_manager
+            .cancel_session("default", &env.session_id)
+            .await;
+        wait_until(std::time::Duration::from_secs(10), || async {
+            !env.state
+                .run_manager
+                .is_session_running("default", &env.session_id)
+                .await
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
