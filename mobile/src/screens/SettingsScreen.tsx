@@ -197,6 +197,11 @@ export function SettingsScreen() {
                 onPress={() => navigation.push('Mcp')}
               />
               <NavRow
+                title="Usage & System Health"
+                subtitle="Tokens, tool latency, storage & OTLP"
+                onPress={() => navigation.push('Observability')}
+              />
+              <NavRow
                 title="Notifications & Web"
                 subtitle="Bark test & web tools overview"
                 onPress={() => navigation.push('Notifications')}

@@ -7,6 +7,7 @@ use chrono::Utc;
 use futures::StreamExt;
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
@@ -21,6 +22,13 @@ use zhermex_tools::notify::build_notifier;
 use zhermex_tools::sessions::SessionLifecycleHook;
 
 use crate::state::AppState;
+use crate::telemetry::{MAX_CAPTURED_CONTENT_CHARS, clip_trace_content, extract_mcp_server};
+
+#[derive(Debug, Clone, Default)]
+pub struct RunTraceContext {
+    pub request_id: Option<String>,
+    pub user_id: Option<String>,
+}
 
 const BROADCAST_CAPACITY: usize = 512;
 const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
@@ -92,6 +100,10 @@ impl RunManager {
             .collect()
     }
 
+    pub async fn active_runs_count(&self) -> usize {
+        self.active_runs.read().await.len()
+    }
+
     pub async fn cancel_run(&self, run_id: &str) -> bool {
         if let Some(cancel) = self.active_runs.read().await.get(run_id) {
             cancel.cancel();
@@ -119,6 +131,24 @@ impl RunManager {
         profile_slug: String,
         session_id: String,
         parts: Vec<ContentPart>,
+    ) -> Result<(RunRecord, MessageRecord)> {
+        self.start_user_message_run_traced(
+            state,
+            profile_slug,
+            session_id,
+            parts,
+            RunTraceContext::default(),
+        )
+        .await
+    }
+
+    pub async fn start_user_message_run_traced(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        session_id: String,
+        parts: Vec<ContentPart>,
+        trace_ctx: RunTraceContext,
     ) -> Result<(RunRecord, MessageRecord)> {
         if parts.is_empty() {
             return Err(ZhermexError::Validation(
@@ -189,6 +219,14 @@ impl RunManager {
             .await
             .insert(run.id.clone(), cancel.clone());
 
+        let run_source = if is_cron_session(Some(&session)) {
+            "cron"
+        } else {
+            "chat"
+        };
+        let req_id_str = trace_ctx.request_id.as_deref().unwrap_or("");
+        let user_id_str = trace_ctx.user_id.as_deref().unwrap_or("");
+
         if let Some((prompt_text, placeholder_title)) = auto_rename_seed {
             let title_manager = self.clone();
             let title_state = state.clone();
@@ -198,88 +236,183 @@ impl RunManager {
             let title_run_id = run.id.clone();
             let title_model = model_name.clone();
             let title_cfg = profile_cfg.clone();
-            tokio::spawn(async move {
-                auto_rename_session_in_background(
-                    title_manager,
-                    title_state,
-                    title_store,
-                    title_slug,
-                    title_sid,
-                    title_run_id,
-                    title_model,
-                    title_cfg,
-                    prompt_text,
-                    placeholder_title,
-                )
-                .await;
-            });
+            let title_span = tracing::info_span!(
+                "session.auto_title",
+                run_id = %run.id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                request_id = %req_id_str,
+                user_id = %user_id_str,
+            );
+            tokio::spawn(
+                async move {
+                    auto_rename_session_in_background(
+                        title_manager,
+                        title_state,
+                        title_store,
+                        title_slug,
+                        title_sid,
+                        title_run_id,
+                        title_model,
+                        title_cfg,
+                        prompt_text,
+                        placeholder_title,
+                    )
+                    .await;
+                }
+                .instrument(title_span),
+            );
         }
 
         let manager = self.clone();
         let run_id = run.id.clone();
         let run_model = model_name.clone();
-        tokio::spawn(async move {
-            let started_at = Instant::now();
-            let outcome = execute_run(
-                &manager,
-                &state,
-                &store,
-                &profile_slug,
-                &session_id,
-                &run_id,
-                &run_model,
-                &profile_cfg,
-                cancel,
-            )
-            .await;
-
-            let failed_err = outcome.as_ref().err().map(ToString::to_string);
-            if let Err(err) = outcome {
-                let session_still_exists = store.get_session(&session_id).ok().flatten().is_some();
-                if session_still_exists {
-                    tracing::error!(run_id = %run_id, error = %err, "agent run failed unexpectedly");
-                    let _ = store.finish_run(&run_id, "failed", Some(&err.to_string()), None);
-                    let _ = emit_event(
-                        &manager,
-                        &store,
-                        &profile_slug,
-                        &session_id,
-                        &run_id,
-                        RunEventKind::RunFailed {
-                            error: err.to_string(),
-                        },
-                    )
-                    .await;
-                } else {
-                    tracing::debug!(run_id = %run_id, session_id = %session_id, "run stopped after session was deleted");
-                }
-            }
-
-            let session_record = store.get_session(&session_id).ok().flatten();
-            let latest_title = session_record
-                .as_ref()
-                .map(|s| s.title.clone())
-                .unwrap_or(session_title);
-
-            // Cron runs already notify through their own `notify_policy`; the generic
-            // long-run notification would only duplicate it.
-            if !is_cron_session(session_record.as_ref()) {
-                maybe_notify_long_run(
+        let run_span = tracing::info_span!(
+            "agent.run",
+            otel.name = "agent.run",
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            source = %run_source,
+            request_id = %req_id_str,
+            user_id = %user_id_str,
+            "gen_ai.system" = %profile_cfg.model.provider,
+            "gen_ai.request.model" = %run_model,
+            status = tracing::field::Empty,
+            turns = tracing::field::Empty,
+            "gen_ai.usage.input_tokens" = tracing::field::Empty,
+            "gen_ai.usage.output_tokens" = tracing::field::Empty,
+            total_tokens = tracing::field::Empty,
+            ttft_ms = tracing::field::Empty,
+            duration_ms = tracing::field::Empty,
+            error = tracing::field::Empty,
+        );
+        let run_span_for_task = run_span.clone();
+        tokio::spawn(
+            async move {
+                let started_at = Instant::now();
+                let outcome = execute_run(
+                    &manager,
                     &state,
+                    &store,
+                    &profile_slug,
+                    &session_id,
+                    &run_id,
+                    &run_model,
+                    run_source,
                     &profile_cfg,
-                    &latest_title,
-                    started_at.elapsed(),
-                    failed_err.as_deref(),
+                    cancel,
                 )
                 .await;
-            }
 
-            manager.active_runs.write().await.remove(&run_id);
-            let mut sessions_map = manager.active_sessions.write().await;
-            if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
-                sessions_map.remove(&key);
+                let duration_ms = started_at.elapsed().as_millis() as u64;
+                let failed_err = outcome.as_ref().err().map(ToString::to_string);
+                match outcome {
+                    Ok(summary) => {
+                        run_span_for_task.record("status", summary.status);
+                        run_span_for_task.record("turns", summary.turns_count);
+                        run_span_for_task.record("duration_ms", duration_ms);
+                        if let Some(ttft) = summary.ttft_ms {
+                            run_span_for_task.record("ttft_ms", ttft);
+                        }
+                        if let Some(ref u) = summary.usage {
+                            run_span_for_task.record("gen_ai.usage.input_tokens", u.prompt_tokens);
+                            run_span_for_task
+                                .record("gen_ai.usage.output_tokens", u.completion_tokens);
+                            run_span_for_task.record("total_tokens", u.total_tokens);
+                        }
+                        tracing::info!(
+                            event = "run.finished",
+                            run_id = %run_id,
+                            session_id = %session_id,
+                            profile = %profile_slug,
+                            source = %run_source,
+                            model = %run_model,
+                            status = %summary.status,
+                            turns = summary.turns_count,
+                            duration_ms,
+                            ttft_ms = ?summary.ttft_ms,
+                            prompt_tokens = summary.usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
+                            completion_tokens = summary.usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                            total_tokens = summary.usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
+                            "run.finished"
+                        );
+                    }
+                    Err(err) => {
+                        run_span_for_task.record("status", "failed");
+                        run_span_for_task.record("duration_ms", duration_ms);
+                        run_span_for_task.record("error", tracing::field::display(&err));
+                        let session_still_exists =
+                            store.get_session(&session_id).ok().flatten().is_some();
+                        if session_still_exists {
+                            tracing::error!(
+                                event = "run.finished",
+                                run_id = %run_id,
+                                session_id = %session_id,
+                                profile = %profile_slug,
+                                source = %run_source,
+                                model = %run_model,
+                                status = "failed",
+                                duration_ms,
+                                error = %err,
+                                "run.finished"
+                            );
+                            let _ = store.finish_run_with_metrics(
+                                &run_id,
+                                "failed",
+                                Some(&err.to_string()),
+                                None,
+                                None,
+                                0,
+                            );
+                            let _ = emit_event(
+                                &manager,
+                                &store,
+                                &profile_slug,
+                                &session_id,
+                                &run_id,
+                                RunEventKind::RunFailed {
+                                    error: err.to_string(),
+                                },
+                            )
+                            .await;
+                        } else {
+                            tracing::debug!(
+                                run_id = %run_id,
+                                session_id = %session_id,
+                                "run stopped after session was deleted"
+                            );
+                        }
+                    }
+                }
+
+                let session_record = store.get_session(&session_id).ok().flatten();
+                let latest_title = session_record
+                    .as_ref()
+                    .map(|s| s.title.clone())
+                    .unwrap_or(session_title);
+
+                // Cron runs already notify through their own `notify_policy`; the generic
+                // long-run notification would only duplicate it.
+                if !is_cron_session(session_record.as_ref()) {
+                    maybe_notify_long_run(
+                        &state,
+                        &profile_cfg,
+                        &latest_title,
+                        started_at.elapsed(),
+                        failed_err.as_deref(),
+                    )
+                    .await;
+                }
+
+                manager.active_runs.write().await.remove(&run_id);
+                let mut sessions_map = manager.active_sessions.write().await;
+                if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
+                    sessions_map.remove(&key);
+                }
             }
-        });
+            .instrument(run_span),
+        );
 
         Ok((run, user_msg))
     }
@@ -292,6 +425,13 @@ struct PendingToolCall {
     arguments_raw: String,
 }
 
+struct RunExecutionSummary {
+    status: &'static str,
+    turns_count: i64,
+    ttft_ms: Option<i64>,
+    usage: Option<TokenUsage>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute_run(
     manager: &RunManager,
@@ -301,9 +441,20 @@ async fn execute_run(
     session_id: &str,
     run_id: &str,
     model_name: &str,
+    run_source: &str,
     initial_profile_cfg: &ProfileConfig,
     cancel: CancellationToken,
-) -> Result<()> {
+) -> Result<RunExecutionSummary> {
+    tracing::info!(
+        event = "run.started",
+        run_id = %run_id,
+        session_id = %session_id,
+        profile = %profile_slug,
+        source = %run_source,
+        model = %model_name,
+        "run.started"
+    );
+
     emit_event(
         manager,
         store,
@@ -320,6 +471,8 @@ async fn execute_run(
     let mut total_usage = TokenUsage::default();
     let mut has_usage = false;
     let mut cancelled = false;
+    let mut turns_count: i64 = 0;
+    let mut first_ttft_ms: Option<i64> = None;
 
     for iteration in 0..MAX_TOOL_ITERATIONS {
         if cancel.is_cancelled() {
@@ -330,6 +483,7 @@ async fn execute_run(
         // Reload profile config each turn so agent config_patch / memory / skill changes take effect immediately
         let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())
             .unwrap_or_else(|_| initial_profile_cfg.clone());
+        let capture_content = state.config.read().await.observability.otlp.capture_content;
         let provider = resolve_provider(state, &profile_cfg).await?;
         let cron_state = state.clone();
         let cron_trigger = Arc::new(move |slug: String, cron_id: String| {
@@ -387,7 +541,19 @@ async fn execute_run(
             && let Some(split) =
                 find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES)
         {
-            match summarize_messages_with_llm(
+            let compact_span = tracing::info_span!(
+                "context.compact",
+                otel.name = "context.compact",
+                profile = %profile_slug,
+                session_id = %session_id,
+                run_id = %run_id,
+                model = %model_name,
+                compacted_messages = split,
+                summary_chars = tracing::field::Empty,
+                duration_ms = tracing::field::Empty,
+            );
+            let compact_started = Instant::now();
+            let compact_result = summarize_messages_with_llm(
                 provider.as_ref(),
                 model_name,
                 session_id,
@@ -395,9 +561,14 @@ async fn execute_run(
                 &active_records[..split],
                 &cancel,
             )
-            .await
-            {
+            .instrument(compact_span.clone())
+            .await;
+            compact_span.record("duration_ms", compact_started.elapsed().as_millis() as u64);
+
+            match compact_result {
                 Ok(new_summary) if !new_summary.trim().is_empty() => {
+                    let summary_chars = new_summary.chars().count();
+                    compact_span.record("summary_chars", summary_chars);
                     let through_id = active_records[split - 1].id.clone();
                     let _ = store.update_session_summary(session_id, &new_summary, &through_id);
                     let _ = emit_event(
@@ -408,7 +579,7 @@ async fn execute_run(
                         run_id,
                         RunEventKind::ContextCompacted {
                             compacted_messages: split,
-                            summary_chars: new_summary.chars().count(),
+                            summary_chars,
                         },
                     )
                     .await;
@@ -437,6 +608,10 @@ async fn execute_run(
             }
         }
 
+        let turn_num = (iteration + 1) as u64;
+        let provider_name = profile_cfg.model.provider.clone();
+        let prompt_preview = capture_content.then(|| format_last_prompt_preview(&messages));
+
         let request = ChatRequest {
             model: model_name.to_string(),
             messages,
@@ -446,105 +621,217 @@ async fn execute_run(
             session_id: Some(session_id.to_string()),
         };
 
-        let mut stream = tokio::select! {
-            _ = cancel.cancelled() => {
-                cancelled = true;
-                break;
-            }
-            res = provider.stream_chat(request) => res?,
-        };
+        let chat_span = tracing::info_span!(
+            "gen_ai.chat",
+            otel.name = "gen_ai.chat",
+            "gen_ai.operation.name" = "chat",
+            "gen_ai.system" = %provider_name,
+            "gen_ai.request.model" = %model_name,
+            turn = turn_num,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            "gen_ai.usage.input_tokens" = tracing::field::Empty,
+            "gen_ai.usage.output_tokens" = tracing::field::Empty,
+            "gen_ai.response.finish_reasons" = tracing::field::Empty,
+            ttft_ms = tracing::field::Empty,
+            duration_ms = tracing::field::Empty,
+            "error.type" = tracing::field::Empty,
+        );
 
+        if let Some(ref preview) = prompt_preview {
+            chat_span.in_scope(|| {
+                tracing::info!(
+                    event = "gen_ai.content.prompt",
+                    "gen_ai.prompt" = %preview,
+                    "gen_ai.content.prompt"
+                );
+            });
+        }
+
+        let turn_started = Instant::now();
+        let mut turn_ttft_ms: Option<u64> = None;
+        let mut turn_finish_reason: Option<String> = None;
         let mut turn_thinking = String::new();
         let mut turn_text = String::new();
         let mut pending_thinking = String::new();
         let mut pending_text = String::new();
         let mut pending_tool_calls: BTreeMap<usize, PendingToolCall> = BTreeMap::new();
         let mut turn_usage: Option<TokenUsage> = None;
-        let mut flush_tick = tokio::time::interval(DELTA_FLUSH_INTERVAL);
-        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        loop {
-            tokio::select! {
+        let turn_stream_result: Result<()> = async {
+            let mut stream = tokio::select! {
                 _ = cancel.cancelled() => {
                     cancelled = true;
-                    break;
+                    return Ok(());
                 }
-                _ = flush_tick.tick() => {
-                    flush_deltas(
-                        manager, store, profile_slug, session_id, run_id,
-                        &mut pending_thinking, &mut pending_text,
-                    ).await?;
-                }
-                maybe_item = stream.next() => {
-                    match maybe_item {
-                        None => break,
-                        Some(Err(err)) => {
-                            flush_deltas(
-                                manager, store, profile_slug, session_id, run_id,
-                                &mut pending_thinking, &mut pending_text,
-                            ).await?;
-                            return Err(err);
+                res = provider.stream_chat(request) => res?,
+            };
+
+            let mut flush_tick = tokio::time::interval(DELTA_FLUSH_INTERVAL);
+            flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        cancelled = true;
+                        break;
+                    }
+                    _ = flush_tick.tick() => {
+                        flush_deltas(
+                            manager, store, profile_slug, session_id, run_id,
+                            &mut pending_thinking, &mut pending_text,
+                        ).await?;
+                    }
+                    maybe_item = stream.next() => {
+                        match maybe_item {
+                            None => break,
+                            Some(Err(err)) => {
+                                flush_deltas(
+                                    manager, store, profile_slug, session_id, run_id,
+                                    &mut pending_thinking, &mut pending_text,
+                                ).await?;
+                                return Err(err);
+                            }
+                            Some(Ok(event)) => match event {
+                                LlmEvent::ThinkingDelta { delta } => {
+                                    if turn_ttft_ms.is_none() {
+                                        turn_ttft_ms = Some(turn_started.elapsed().as_millis() as u64);
+                                    }
+                                    if !pending_text.is_empty() {
+                                        flush_deltas(
+                                            manager, store, profile_slug, session_id, run_id,
+                                            &mut pending_thinking, &mut pending_text,
+                                        ).await?;
+                                    }
+                                    turn_thinking.push_str(&delta);
+                                    pending_thinking.push_str(&delta);
+                                }
+                                LlmEvent::TextDelta { delta } => {
+                                    if turn_ttft_ms.is_none() {
+                                        turn_ttft_ms = Some(turn_started.elapsed().as_millis() as u64);
+                                    }
+                                    if !pending_thinking.is_empty() {
+                                        flush_deltas(
+                                            manager, store, profile_slug, session_id, run_id,
+                                            &mut pending_thinking, &mut pending_text,
+                                        ).await?;
+                                    }
+                                    turn_text.push_str(&delta);
+                                    pending_text.push_str(&delta);
+                                }
+                                LlmEvent::ToolCallDelta {
+                                    index,
+                                    id,
+                                    name,
+                                    arguments_delta,
+                                } => {
+                                    if turn_ttft_ms.is_none() {
+                                        turn_ttft_ms = Some(turn_started.elapsed().as_millis() as u64);
+                                    }
+                                    let entry = pending_tool_calls.entry(index).or_default();
+                                    if let Some(id_str) = id
+                                        && !id_str.is_empty()
+                                    {
+                                        entry.id = id_str;
+                                    }
+                                    if let Some(name_str) = name
+                                        && !name_str.is_empty()
+                                    {
+                                        entry.name.push_str(&name_str);
+                                    }
+                                    entry.arguments_raw.push_str(&arguments_delta);
+                                }
+                                LlmEvent::Usage(u) => {
+                                    turn_usage = Some(u);
+                                }
+                                LlmEvent::Done { finish_reason } => {
+                                    if let Some(reason) = finish_reason {
+                                        turn_finish_reason = Some(reason);
+                                    }
+                                }
+                            },
                         }
-                        Some(Ok(event)) => match event {
-                            LlmEvent::ThinkingDelta { delta } => {
-                                if !pending_text.is_empty() {
-                                    flush_deltas(
-                                        manager, store, profile_slug, session_id, run_id,
-                                        &mut pending_thinking, &mut pending_text,
-                                    ).await?;
-                                }
-                                turn_thinking.push_str(&delta);
-                                pending_thinking.push_str(&delta);
-                            }
-                            LlmEvent::TextDelta { delta } => {
-                                if !pending_thinking.is_empty() {
-                                    flush_deltas(
-                                        manager, store, profile_slug, session_id, run_id,
-                                        &mut pending_thinking, &mut pending_text,
-                                    ).await?;
-                                }
-                                turn_text.push_str(&delta);
-                                pending_text.push_str(&delta);
-                            }
-                            LlmEvent::ToolCallDelta {
-                                index,
-                                id,
-                                name,
-                                arguments_delta,
-                            } => {
-                                let entry = pending_tool_calls.entry(index).or_default();
-                                if let Some(id_str) = id
-                                    && !id_str.is_empty()
-                                {
-                                    entry.id = id_str;
-                                }
-                                if let Some(name_str) = name
-                                    && !name_str.is_empty()
-                                {
-                                    entry.name.push_str(&name_str);
-                                }
-                                entry.arguments_raw.push_str(&arguments_delta);
-                            }
-                            LlmEvent::Usage(u) => {
-                                turn_usage = Some(u);
-                            }
-                            LlmEvent::Done { .. } => {}
-                        },
                     }
                 }
             }
+
+            flush_deltas(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                run_id,
+                &mut pending_thinking,
+                &mut pending_text,
+            )
+            .await?;
+
+            Ok(())
+        }
+        .instrument(chat_span.clone())
+        .await;
+
+        let turn_duration_ms = turn_started.elapsed().as_millis() as u64;
+        chat_span.record("duration_ms", turn_duration_ms);
+        if let Some(ttft) = turn_ttft_ms {
+            chat_span.record("ttft_ms", ttft);
+            if first_ttft_ms.is_none() {
+                first_ttft_ms = Some(ttft as i64);
+            }
+        }
+        if let Some(ref reason) = turn_finish_reason {
+            chat_span.record("gen_ai.response.finish_reasons", reason.as_str());
+        }
+        if let Some(ref u) = turn_usage {
+            chat_span.record("gen_ai.usage.input_tokens", u.prompt_tokens);
+            chat_span.record("gen_ai.usage.output_tokens", u.completion_tokens);
         }
 
-        flush_deltas(
-            manager,
-            store,
-            profile_slug,
-            session_id,
-            run_id,
-            &mut pending_thinking,
-            &mut pending_text,
-        )
-        .await?;
+        if let Err(err) = turn_stream_result {
+            chat_span.record("error.type", "provider_error");
+            chat_span.in_scope(|| {
+                tracing::warn!(
+                    event = "llm.turn.completed",
+                    provider = %provider_name,
+                    model = %model_name,
+                    turn = turn_num,
+                    ttft_ms = ?turn_ttft_ms,
+                    duration_ms = turn_duration_ms,
+                    error = %err,
+                    "llm.turn.completed"
+                );
+            });
+            return Err(err);
+        }
+
+        if !cancelled {
+            turns_count += 1;
+        }
+
+        chat_span.in_scope(|| {
+            if capture_content && !turn_text.is_empty() {
+                let clipped = clip_trace_content(&turn_text, MAX_CAPTURED_CONTENT_CHARS);
+                tracing::info!(
+                    event = "gen_ai.content.completion",
+                    "gen_ai.completion" = %clipped,
+                    "gen_ai.content.completion"
+                );
+            }
+            tracing::info!(
+                event = "llm.turn.completed",
+                provider = %provider_name,
+                model = %model_name,
+                turn = turn_num,
+                ttft_ms = ?turn_ttft_ms,
+                duration_ms = turn_duration_ms,
+                prompt_tokens = turn_usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
+                completion_tokens = turn_usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                total_tokens = turn_usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
+                finish_reason = ?turn_finish_reason,
+                "llm.turn.completed"
+            );
+        });
 
         if let Some(ref u) = turn_usage {
             has_usage = true;
@@ -620,6 +907,34 @@ async fn execute_run(
                 break;
             }
 
+            let mcp_server = extract_mcp_server(&name).map(str::to_string);
+            let tool_span = tracing::info_span!(
+                "execute_tool",
+                otel.name = "execute_tool",
+                "gen_ai.operation.name" = "execute_tool",
+                "gen_ai.tool.name" = %name,
+                "tool.name" = %name,
+                "gen_ai.tool.call.id" = %call_id,
+                "mcp.server" = %mcp_server.as_deref().unwrap_or(""),
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                duration_ms = tracing::field::Empty,
+                is_error = tracing::field::Empty,
+            );
+
+            if capture_content {
+                let args_clipped =
+                    clip_trace_content(&args_val.to_string(), MAX_CAPTURED_CONTENT_CHARS);
+                tool_span.in_scope(|| {
+                    tracing::info!(
+                        event = "gen_ai.tool.input",
+                        tool_arguments = %args_clipped,
+                        "gen_ai.tool.input"
+                    );
+                });
+            }
+
             emit_event(
                 manager,
                 store,
@@ -634,6 +949,7 @@ async fn execute_run(
             )
             .await?;
 
+            let tool_started = Instant::now();
             let output = execute_single_tool(
                 manager,
                 store,
@@ -647,13 +963,53 @@ async fn execute_run(
                 args_val,
                 cancel.clone(),
             )
+            .instrument(tool_span.clone())
             .await;
+            let tool_duration_ms = tool_started.elapsed().as_millis() as u64;
+
+            tool_span.record("duration_ms", tool_duration_ms);
+            tool_span.record("is_error", output.is_error);
+            tool_span.in_scope(|| {
+                if capture_content {
+                    let out_clipped =
+                        clip_trace_content(&output.content, MAX_CAPTURED_CONTENT_CHARS);
+                    tracing::info!(
+                        event = "gen_ai.tool.output",
+                        tool_output = %out_clipped,
+                        "gen_ai.tool.output"
+                    );
+                }
+                tracing::info!(
+                    event = "tool.executed",
+                    tool_name = %name,
+                    mcp_server = ?mcp_server,
+                    tool_call_id = %call_id,
+                    duration_ms = tool_duration_ms,
+                    is_error = output.is_error,
+                    "tool.executed"
+                );
+            });
 
             // If the tool deleted the active session itself, stop cleanly without writing
             // further messages or events against the removed row.
             if store.get_session(session_id)?.is_none() {
-                return Ok(());
+                return Ok(RunExecutionSummary {
+                    status: "completed",
+                    turns_count,
+                    ttft_ms: first_ttft_ms,
+                    usage: has_usage.then_some(total_usage),
+                });
             }
+
+            let _ = store.record_tool_execution(
+                run_id,
+                session_id,
+                &call_id,
+                &name,
+                mcp_server.as_deref(),
+                tool_duration_ms as i64,
+                output.is_error,
+            );
 
             emit_event(
                 manager,
@@ -665,6 +1021,7 @@ async fn execute_run(
                     tool_call_id: call_id.clone(),
                     content: output.content.clone(),
                     is_error: output.is_error,
+                    duration_ms: Some(tool_duration_ms),
                 },
             )
             .await?;
@@ -704,12 +1061,24 @@ async fn execute_run(
     }
 
     if store.get_session(session_id)?.is_none() {
-        return Ok(());
+        return Ok(RunExecutionSummary {
+            status: "completed",
+            turns_count,
+            ttft_ms: first_ttft_ms,
+            usage: has_usage.then_some(total_usage),
+        });
     }
 
     let final_usage = has_usage.then_some(total_usage);
     if cancelled {
-        store.finish_run(run_id, "cancelled", None, final_usage.as_ref())?;
+        store.finish_run_with_metrics(
+            run_id,
+            "cancelled",
+            None,
+            final_usage.as_ref(),
+            first_ttft_ms,
+            turns_count,
+        )?;
         emit_event(
             manager,
             store,
@@ -719,20 +1088,59 @@ async fn execute_run(
             RunEventKind::RunCancelled,
         )
         .await?;
+        Ok(RunExecutionSummary {
+            status: "cancelled",
+            turns_count,
+            ttft_ms: first_ttft_ms,
+            usage: final_usage,
+        })
     } else {
-        store.finish_run(run_id, "completed", None, final_usage.as_ref())?;
+        store.finish_run_with_metrics(
+            run_id,
+            "completed",
+            None,
+            final_usage.as_ref(),
+            first_ttft_ms,
+            turns_count,
+        )?;
         emit_event(
             manager,
             store,
             profile_slug,
             session_id,
             run_id,
-            RunEventKind::RunCompleted { usage: final_usage },
+            RunEventKind::RunCompleted {
+                usage: final_usage.clone(),
+            },
         )
         .await?;
+        Ok(RunExecutionSummary {
+            status: "completed",
+            turns_count,
+            ttft_ms: first_ttft_ms,
+            usage: final_usage,
+        })
     }
+}
 
-    Ok(())
+fn format_last_prompt_preview(messages: &[ChatMessage]) -> String {
+    let last_text = messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.role, MessageRole::User | MessageRole::Tool))
+        .map(|m| {
+            m.parts
+                .iter()
+                .filter_map(|p| match p {
+                    ContentPart::Text { text } => Some(text.as_str()),
+                    ContentPart::ToolResult { content, .. } => Some(content.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    clip_trace_content(&last_text, MAX_CAPTURED_CONTENT_CHARS)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1353,6 +1761,17 @@ pub async fn compact_session_now(
         .unwrap_or_else(|| profile_cfg.model.name.clone());
 
     let cancel = CancellationToken::new();
+    let compact_span = tracing::info_span!(
+        "context.compact",
+        otel.name = "context.compact",
+        profile = %profile_slug,
+        session_id = %session_id,
+        model = %model_name,
+        compacted_messages = split,
+        summary_chars = tracing::field::Empty,
+        duration_ms = tracing::field::Empty,
+    );
+    let compact_started = Instant::now();
     let new_summary = summarize_messages_with_llm(
         provider.as_ref(),
         &model_name,
@@ -1361,7 +1780,10 @@ pub async fn compact_session_now(
         &active_records[..split],
         &cancel,
     )
+    .instrument(compact_span.clone())
     .await?;
+    compact_span.record("duration_ms", compact_started.elapsed().as_millis() as u64);
+    compact_span.record("summary_chars", new_summary.chars().count());
 
     let through_id = active_records[split - 1].id.clone();
     store.update_session_summary(session_id, &new_summary, &through_id)?;

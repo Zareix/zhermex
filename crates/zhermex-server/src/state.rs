@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::sync::RwLock;
 use zhermex_core::traits::LlmProvider;
@@ -18,6 +19,7 @@ pub struct AppState {
     pub run_manager: RunManager,
     pub mcp_manager: McpClientManager,
     pub cron_engine: CronEngine,
+    pub started_at: Instant,
     profile_stores: Arc<RwLock<HashMap<String, ProfileStore>>>,
     provider_override: Option<Arc<dyn LlmProvider>>,
 }
@@ -34,6 +36,7 @@ impl AppState {
             run_manager: RunManager::new(),
             mcp_manager: McpClientManager::new(),
             cron_engine: CronEngine::new(),
+            started_at: Instant::now(),
             profile_stores: Arc::new(RwLock::new(HashMap::new())),
             provider_override: None,
         };

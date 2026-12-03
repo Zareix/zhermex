@@ -1,5 +1,6 @@
 import {
   BellIcon,
+  ChartBarIcon,
   CheckIcon,
   CodeIcon,
   CopyIcon,
@@ -20,6 +21,7 @@ import { type FormEvent, useEffect, useState } from "react"
 
 import { McpSettingsTab } from "@/components/McpSettingsTab"
 import { ProviderModelField } from "@/components/ModelSelector"
+import { ObservabilityTab } from "@/components/ObservabilityTab"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -47,12 +49,21 @@ import {
   type GlobalConfig,
   type LogFormat,
   type NotifierConfig,
+  type OtlpProtocol,
   type ProfileConfig,
   type ProviderConfig,
   api,
 } from "@/lib/api"
 
-export const SETTINGS_TABS = ["profile", "web", "mcp", "global", "tokens", "yaml"] as const
+export const SETTINGS_TABS = [
+  "profile",
+  "web",
+  "mcp",
+  "global",
+  "observability",
+  "tokens",
+  "yaml",
+] as const
 export type SettingsTab = (typeof SETTINGS_TABS)[number]
 
 export function isSettingsTab(value: string): value is SettingsTab {
@@ -529,6 +540,11 @@ const LOG_FORMAT_ITEMS: Record<LogFormat, string> = {
   json: "JSON (structured)",
 }
 
+const OTLP_PROTOCOL_ITEMS: Record<OtlpProtocol, string> = {
+  http_protobuf: "HTTP / Protobuf",
+  grpc: "gRPC",
+}
+
 interface GlobalFormValues {
   bind: string
   cookieSecure: boolean
@@ -536,9 +552,16 @@ interface GlobalFormValues {
   logFormat: LogFormat
   providers: ProviderRow[]
   notifiers: NotifierRow[]
+  otlpEnabled: boolean
+  otlpEndpoint: string
+  otlpProtocol: OtlpProtocol
+  otlpServiceName: string
+  otlpCaptureContent: boolean
+  otlpHeaders: EnvRow[]
 }
 
 function globalToFormValues(g: GlobalConfig): GlobalFormValues {
+  const { otlp } = g.observability
   return {
     bind: g.server.bind,
     cookieSecure: g.server.cookie_secure,
@@ -557,10 +580,16 @@ function globalToFormValues(g: GlobalConfig): GlobalFormValues {
       body_template: cfg.body_template ?? "",
       headers: cfg.headers,
     })),
+    otlpEnabled: otlp.enabled,
+    otlpEndpoint: otlp.endpoint,
+    otlpProtocol: otlp.protocol,
+    otlpServiceName: otlp.service_name,
+    otlpCaptureContent: otlp.capture_content,
+    otlpHeaders: Object.entries(otlp.headers).map(([key, value]) => ({ key, value })),
   }
 }
 
-function formValuesToGlobal(v: GlobalFormValues): GlobalConfig {
+function formValuesToGlobal(v: GlobalFormValues, base: GlobalConfig): GlobalConfig {
   const providers: Record<string, ProviderConfig> = {}
   for (const p of v.providers) {
     const key = p.name.trim()
@@ -586,6 +615,12 @@ function formValuesToGlobal(v: GlobalFormValues): GlobalConfig {
     }
   }
 
+  const otlpHeaders: Record<string, string> = {}
+  for (const row of v.otlpHeaders) {
+    const key = row.key.trim()
+    if (key) otlpHeaders[key] = row.value
+  }
+
   return {
     server: {
       bind: v.bind.trim() || "127.0.0.1:8787",
@@ -595,6 +630,17 @@ function formValuesToGlobal(v: GlobalFormValues): GlobalConfig {
     },
     providers,
     notifiers,
+    observability: {
+      otlp: {
+        enabled: v.otlpEnabled,
+        endpoint: v.otlpEndpoint.trim(),
+        protocol: v.otlpProtocol,
+        service_name: v.otlpServiceName.trim() || "zhermex",
+        headers: otlpHeaders,
+        capture_content: v.otlpCaptureContent,
+      },
+      model_pricing: base.observability.model_pricing,
+    },
   }
 }
 
@@ -621,7 +667,7 @@ function GlobalSettingsForm({
   const form = useForm({
     defaultValues: globalToFormValues(data.global),
     onSubmit: async ({ value }) => {
-      await onSave(formValuesToGlobal(value))
+      await onSave(formValuesToGlobal(value, data.global))
     },
   })
 
@@ -1003,6 +1049,184 @@ function GlobalSettingsForm({
         </CardContent>
       </Card>
 
+      {/* OpenTelemetry (OTLP) */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">OpenTelemetry (OTLP GenAI Traces)</CardTitle>
+          <CardDescription>
+            Opt-in OTLP exporter compatible with Langfuse, Arize Phoenix, Grafana Tempo, and Jaeger.
+            Changes to OTLP exporter settings take effect on server restart.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <form.Field name="otlpEnabled">
+              {(field) => (
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldContent>
+                    <FieldLabel htmlFor="otlp-enabled" className="inline-flex items-center gap-1.5">
+                      <span>Enable OTLP trace export</span>
+                      <FieldHint>Zero overhead when disabled.</FieldHint>
+                    </FieldLabel>
+                  </FieldContent>
+                  <Switch
+                    id="otlp-enabled"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <form.Field name="otlpEndpoint">
+                {(field) => (
+                  <Field className="sm:col-span-2">
+                    <FieldLabel htmlFor="otlp-endpoint">Endpoint</FieldLabel>
+                    <Input
+                      id="otlp-endpoint"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="${OTEL_EXPORTER_OTLP_ENDPOINT}"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="otlpProtocol">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="otlp-protocol">Protocol</FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      items={OTLP_PROTOCOL_ITEMS}
+                      onValueChange={(val) => {
+                        if (val === "http_protobuf" || val === "grpc") {
+                          field.handleChange(val)
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="otlp-protocol" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="http_protobuf">HTTP / Protobuf</SelectItem>
+                        <SelectItem value="grpc">gRPC</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="otlpServiceName">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="otlp-service-name">Service name</FieldLabel>
+                    <Input
+                      id="otlp-service-name"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="zhermex"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="otlpCaptureContent">
+                {(field) => (
+                  <Field orientation="horizontal" className="items-center justify-between pt-4">
+                    <FieldContent>
+                      <FieldLabel
+                        htmlFor="otlp-capture-content"
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        <span>Capture prompt & tool content</span>
+                        <FieldHint>
+                          Privacy-first default is off (exports metadata, timings, and tokens only).
+                        </FieldHint>
+                      </FieldLabel>
+                    </FieldContent>
+                    <Switch
+                      id="otlp-capture-content"
+                      checked={field.state.value}
+                      onCheckedChange={(checked) => field.handleChange(checked)}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <Separator />
+
+            <form.Field name="otlpHeaders" mode="array">
+              {(field) => (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="inline-flex items-center gap-1.5">
+                      <p className="text-sm font-medium">OTLP headers</p>
+                      <FieldHint>
+                        Supports <code>{"${ENV_VAR}"}</code> placeholders (e.g.{" "}
+                        <code>Authorization</code>).
+                      </FieldHint>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => field.pushValue({ key: "", value: "" })}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      <span>Add header</span>
+                    </Button>
+                  </div>
+                  {field.state.value.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No custom OTLP headers.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {field.state.value.map((_, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <form.Field name={`otlpHeaders[${idx}].key`}>
+                            {(sub) => (
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="Authorization"
+                                className="font-mono"
+                              />
+                            )}
+                          </form.Field>
+                          <form.Field name={`otlpHeaders[${idx}].value`}>
+                            {(sub) => (
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="Bearer ${OTEL_EXPORTER_OTLP_AUTH}"
+                                className="font-mono"
+                              />
+                            )}
+                          </form.Field>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Remove header"
+                            onClick={() => field.removeValue(idx)}
+                          >
+                            <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
       <div className="flex justify-end">
         <Button type="submit" disabled={isSaving}>
           <FloppyDiskIcon className="size-4" />
@@ -1147,6 +1371,10 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
               <BellIcon className="size-3.5" />
               <span>Providers & Notifiers</span>
             </TabsTrigger>
+            <TabsTrigger value="observability">
+              <ChartBarIcon className="size-3.5" />
+              <span>Usage & Health</span>
+            </TabsTrigger>
             <TabsTrigger value="tokens">
               <KeyIcon className="size-3.5" />
               <span>API Tokens</span>
@@ -1222,6 +1450,10 @@ export function SettingsPage({ tab = "profile" }: { tab?: SettingsTab }) {
                 }}
               />
             )}
+          </TabsContent>
+
+          <TabsContent value="observability" className="mt-4">
+            <ObservabilityTab />
           </TabsContent>
 
           <TabsContent value="tokens" className="mt-4 space-y-4">

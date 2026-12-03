@@ -506,6 +506,24 @@
         }
       }
     },
+    "/api/v1/health/details": {
+      "get": {
+        "tags": [],
+        "operationId": "health_details",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthDetailsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/mcp": {
       "get": {
         "tags": [],
@@ -1269,10 +1287,82 @@
           }
         }
       }
+    },
+    "/api/v1/stats": {
+      "get": {
+        "tags": [],
+        "operationId": "get_usage_stats",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start timestamp (RFC3339 or YYYY-MM-DD)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Inclusive end timestamp (RFC3339 or YYYY-MM-DD)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Lookback window in days when 'from' is omitted (default 30; 0 for all time)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageStatsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ActiveRunsHealth": {
+        "type": "object",
+        "required": [
+          "profile_count",
+          "total_count",
+          "active_session_ids"
+        ],
+        "properties": {
+          "active_session_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "profile_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "AuthStatusResponse": {
         "type": "object",
         "required": [
@@ -1882,6 +1972,86 @@
           }
         }
       },
+      "CronsHealthSummary": {
+        "type": "object",
+        "required": [
+          "total",
+          "enabled",
+          "running",
+          "next_scheduled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_scheduled": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScheduledCronItem"
+            }
+          },
+          "running": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DailyUsagePoint": {
+        "type": "object",
+        "required": [
+          "date",
+          "runs",
+          "chat_runs",
+          "cron_runs",
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens"
+        ],
+        "properties": {
+          "chat_runs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cron_runs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": "string"
+          },
+          "estimated_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -1904,6 +2074,24 @@
             },
             "propertyNames": {
               "type": "string"
+            }
+          },
+          "observability": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ObservabilityConfig"
+              }
+            ],
+            "default": {
+              "model_pricing": {},
+              "otlp": {
+                "capture_content": false,
+                "enabled": false,
+                "endpoint": "",
+                "headers": {},
+                "protocol": "http_protobuf",
+                "service_name": "zhermex"
+              }
             }
           },
           "providers": {
@@ -1937,6 +2125,51 @@
               "log_format": "compact",
               "session_ttl_days": 30
             }
+          }
+        }
+      },
+      "HealthDetailsResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "version",
+          "uptime_secs",
+          "profile",
+          "active_runs",
+          "mcp",
+          "storage",
+          "crons",
+          "observability"
+        ],
+        "properties": {
+          "active_runs": {
+            "$ref": "#/components/schemas/ActiveRunsHealth"
+          },
+          "crons": {
+            "$ref": "#/components/schemas/CronsHealthSummary"
+          },
+          "mcp": {
+            "$ref": "#/components/schemas/McpHealthSummary"
+          },
+          "observability": {
+            "$ref": "#/components/schemas/ObservabilityHealthSummary"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "storage": {
+            "$ref": "#/components/schemas/StorageHealthSummary"
+          },
+          "uptime_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
           }
         }
       },
@@ -1980,6 +2213,40 @@
           },
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "McpHealthSummary": {
+        "type": "object",
+        "required": [
+          "total",
+          "enabled",
+          "connected",
+          "failed",
+          "servers"
+        ],
+        "properties": {
+          "connected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpServerHealthItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -2033,6 +2300,36 @@
           }
         }
       },
+      "McpServerHealthItem": {
+        "type": "object",
+        "required": [
+          "name",
+          "enabled",
+          "connected",
+          "tools_count"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "tools_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "McpServerStatus": {
         "type": "object",
         "required": [
@@ -2066,6 +2363,37 @@
           },
           "transport": {
             "$ref": "#/components/schemas/McpTransport"
+          }
+        }
+      },
+      "McpServerUsageStat": {
+        "type": "object",
+        "required": [
+          "server",
+          "calls",
+          "errors",
+          "error_rate",
+          "avg_duration_ms"
+        ],
+        "properties": {
+          "avg_duration_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "calls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "errors": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "server": {
+            "type": "string"
           }
         }
       },
@@ -2235,6 +2563,78 @@
           }
         }
       },
+      "ModelPricing": {
+        "type": "object",
+        "properties": {
+          "input_per_million_usd": {
+            "type": "number",
+            "format": "double",
+            "description": "Cost in USD per 1,000,000 prompt/input tokens.",
+            "default": 0.0
+          },
+          "output_per_million_usd": {
+            "type": "number",
+            "format": "double",
+            "description": "Cost in USD per 1,000,000 completion/output tokens.",
+            "default": 0.0
+          }
+        }
+      },
+      "ModelUsageStat": {
+        "type": "object",
+        "required": [
+          "model",
+          "runs",
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens"
+        ],
+        "properties": {
+          "avg_duration_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "avg_ttft_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "estimated_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "NotifierConfig": {
         "type": "object",
         "required": [
@@ -2272,6 +2672,110 @@
         "type": "string",
         "enum": [
           "webhook"
+        ]
+      },
+      "ObservabilityConfig": {
+        "type": "object",
+        "properties": {
+          "model_pricing": {
+            "type": "object",
+            "description": "Optional per-model token pricing (USD per 1M tokens) for estimated cost analytics.",
+            "default": {},
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModelPricing"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "otlp": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OtlpConfig"
+              }
+            ],
+            "default": {
+              "capture_content": false,
+              "enabled": false,
+              "endpoint": "",
+              "headers": {},
+              "protocol": "http_protobuf",
+              "service_name": "zhermex"
+            }
+          }
+        }
+      },
+      "ObservabilityHealthSummary": {
+        "type": "object",
+        "required": [
+          "log_format",
+          "otlp_enabled",
+          "otlp_protocol",
+          "otlp_service_name",
+          "otlp_capture_content"
+        ],
+        "properties": {
+          "log_format": {
+            "$ref": "#/components/schemas/LogFormat"
+          },
+          "otlp_capture_content": {
+            "type": "boolean"
+          },
+          "otlp_enabled": {
+            "type": "boolean"
+          },
+          "otlp_protocol": {
+            "$ref": "#/components/schemas/OtlpProtocol"
+          },
+          "otlp_service_name": {
+            "type": "string"
+          }
+        }
+      },
+      "OtlpConfig": {
+        "type": "object",
+        "properties": {
+          "capture_content": {
+            "type": "boolean",
+            "default": false
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "endpoint": {
+            "type": "string",
+            "default": ""
+          },
+          "headers": {
+            "type": "object",
+            "default": {},
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "protocol": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OtlpProtocol"
+              }
+            ],
+            "default": "http_protobuf"
+          },
+          "service_name": {
+            "type": "string",
+            "default": "zhermex"
+          }
+        }
+      },
+      "OtlpProtocol": {
+        "type": "string",
+        "enum": [
+          "http_protobuf",
+          "grpc"
         ]
       },
       "ProfileConfig": {
@@ -2681,6 +3185,14 @@
               "content": {
                 "type": "string"
               },
+              "duration_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "minimum": 0
+              },
               "is_error": {
                 "type": "boolean"
               },
@@ -2897,6 +3409,17 @@
           "status": {
             "type": "string"
           },
+          "ttft_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "turns_count": {
+            "type": "integer",
+            "format": "int64"
+          },
           "usage": {
             "oneOf": [
               {
@@ -2906,6 +3429,43 @@
                 "$ref": "#/components/schemas/TokenUsage"
               }
             ]
+          }
+        }
+      },
+      "ScheduledCronItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "schedule",
+          "timezone",
+          "next_run_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CronKind"
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
           }
         }
       },
@@ -3168,6 +3728,12 @@
           "files"
         ],
         "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "content": {
             "type": "string"
           },
@@ -3196,6 +3762,12 @@
           "description"
         ],
         "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "description": {
             "type": "string"
           },
@@ -3204,6 +3776,92 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "SourceBucket": {
+        "type": "object",
+        "required": [
+          "runs",
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens"
+        ],
+        "properties": {
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "estimated_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SourceSplitStats": {
+        "type": "object",
+        "required": [
+          "chat",
+          "cron"
+        ],
+        "properties": {
+          "chat": {
+            "$ref": "#/components/schemas/SourceBucket"
+          },
+          "cron": {
+            "$ref": "#/components/schemas/SourceBucket"
+          }
+        }
+      },
+      "StorageHealthSummary": {
+        "type": "object",
+        "required": [
+          "global_db_bytes",
+          "profile_db_bytes",
+          "profile_sessions_count",
+          "profile_messages_count",
+          "profile_runs_count"
+        ],
+        "properties": {
+          "global_db_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "profile_db_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "profile_messages_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile_runs_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile_sessions_count": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -3267,6 +3925,48 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "ToolUsageStat": {
+        "type": "object",
+        "required": [
+          "tool_name",
+          "calls",
+          "errors",
+          "error_rate",
+          "avg_duration_ms",
+          "max_duration_ms"
+        ],
+        "properties": {
+          "avg_duration_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "calls": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_rate": {
+            "type": "number",
+            "format": "double"
+          },
+          "errors": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mcp_server": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_name": {
+            "type": "string"
           }
         }
       },
@@ -3393,6 +4093,132 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UsageStatsResponse": {
+        "type": "object",
+        "required": [
+          "profile",
+          "from",
+          "to",
+          "totals",
+          "by_source",
+          "daily",
+          "by_model",
+          "tools",
+          "mcp_servers"
+        ],
+        "properties": {
+          "by_model": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelUsageStat"
+            }
+          },
+          "by_source": {
+            "$ref": "#/components/schemas/SourceSplitStats"
+          },
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DailyUsagePoint"
+            }
+          },
+          "from": {
+            "type": "string"
+          },
+          "mcp_servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpServerUsageStat"
+            }
+          },
+          "profile": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolUsageStat"
+            }
+          },
+          "totals": {
+            "$ref": "#/components/schemas/UsageTotals"
+          }
+        }
+      },
+      "UsageTotals": {
+        "type": "object",
+        "required": [
+          "runs_total",
+          "runs_completed",
+          "runs_failed",
+          "runs_cancelled",
+          "turns_total",
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens"
+        ],
+        "properties": {
+          "avg_duration_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "avg_ttft_ms": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "estimated_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runs_cancelled": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runs_completed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runs_failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runs_total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "turns_total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

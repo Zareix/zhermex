@@ -3,6 +3,152 @@ export interface HealthResponse {
   version: string
 }
 
+export interface UsageTotals {
+  runs_total: number
+  runs_completed: number
+  runs_failed: number
+  runs_cancelled: number
+  turns_total: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  avg_ttft_ms: number | null
+  avg_duration_ms: number | null
+  estimated_cost_usd: number | null
+}
+
+export interface SourceBucket {
+  runs: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost_usd: number | null
+}
+
+export interface SourceSplitStats {
+  chat: SourceBucket
+  cron: SourceBucket
+}
+
+export interface DailyUsagePoint {
+  date: string
+  runs: number
+  chat_runs: number
+  cron_runs: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost_usd: number | null
+}
+
+export interface ModelUsageStat {
+  model: string
+  runs: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  avg_ttft_ms: number | null
+  avg_duration_ms: number | null
+  estimated_cost_usd: number | null
+}
+
+export interface ToolUsageStat {
+  tool_name: string
+  mcp_server: string | null
+  calls: number
+  errors: number
+  error_rate: number
+  avg_duration_ms: number
+  max_duration_ms: number
+}
+
+export interface McpServerUsageStat {
+  server: string
+  calls: number
+  errors: number
+  error_rate: number
+  avg_duration_ms: number
+}
+
+export interface UsageStatsResponse {
+  profile: string
+  from: string
+  to: string
+  totals: UsageTotals
+  by_source: SourceSplitStats
+  daily: DailyUsagePoint[]
+  by_model: ModelUsageStat[]
+  tools: ToolUsageStat[]
+  mcp_servers: McpServerUsageStat[]
+}
+
+export interface ActiveRunsHealth {
+  profile_count: number
+  total_count: number
+  active_session_ids: string[]
+}
+
+export interface McpServerHealthItem {
+  name: string
+  enabled: boolean
+  connected: boolean
+  tools_count: number
+  error: string | null
+}
+
+export interface McpHealthSummary {
+  total: number
+  enabled: number
+  connected: number
+  failed: number
+  servers: McpServerHealthItem[]
+}
+
+export interface StorageHealthSummary {
+  global_db_bytes: number
+  profile_db_bytes: number
+  profile_sessions_count: number
+  profile_messages_count: number
+  profile_runs_count: number
+}
+
+export interface ScheduledCronItem {
+  id: string
+  name: string
+  kind: CronKind
+  schedule: string
+  timezone: string
+  next_run_at: string
+  last_status: string | null
+}
+
+export interface CronsHealthSummary {
+  total: number
+  enabled: number
+  running: number
+  next_scheduled: ScheduledCronItem[]
+}
+
+export interface ObservabilityHealthSummary {
+  log_format: 'compact' | 'json'
+  otlp_enabled: boolean
+  otlp_protocol: 'http_protobuf' | 'grpc'
+  otlp_service_name: string
+  otlp_capture_content: boolean
+}
+
+export interface HealthDetailsResponse {
+  status: string
+  version: string
+  uptime_secs: number
+  profile: string
+  active_runs: ActiveRunsHealth
+  mcp: McpHealthSummary
+  storage: StorageHealthSummary
+  crons: CronsHealthSummary
+  observability: ObservabilityHealthSummary
+}
+
 export interface UserRecord {
   id: string
   username: string

@@ -40,6 +40,8 @@ pub enum RunEventKind {
         tool_call_id: String,
         content: String,
         is_error: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     MessageCommitted {
         message_id: String,

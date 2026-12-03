@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+#[cfg(test)]
 use tracing_subscriber::EnvFilter;
 use zhermex_core::{GlobalConfig, HomeLayout, LogFormat};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
@@ -130,8 +131,16 @@ async fn main() -> Result<()> {
 
     let home = HomeLayout::resolve(cli.home)?;
 
+    let loaded_cfg = GlobalConfig::load_if_exists(&home.config_path())
+        .ok()
+        .flatten();
     let log_format = resolve_log_format(cli.log_format, &home);
-    init_tracing(log_format);
+    let otlp_cfg = if matches!(cli.command, Commands::Serve { .. }) {
+        loaded_cfg.as_ref().map(|c| c.observability.otlp.clone())
+    } else {
+        None
+    };
+    let _telemetry_guard = zhermex_server::telemetry::init_telemetry(log_format, otlp_cfg.as_ref());
 
     match cli.command {
         Commands::Serve { bind } => {
@@ -244,12 +253,7 @@ fn resolve_log_format(cli_override: Option<CliLogFormat>, home: &HomeLayout) -> 
         .unwrap_or_default()
 }
 
-fn default_env_filter() -> EnvFilter {
-    EnvFilter::try_from_env("ZHERMEX_LOG")
-        .or_else(|_| EnvFilter::try_from_default_env())
-        .unwrap_or_else(|_| EnvFilter::new("zhermex=info,tower_http=info"))
-}
-
+#[cfg(test)]
 fn build_tracing_subscriber<W>(
     format: LogFormat,
     filter: EnvFilter,
@@ -280,12 +284,6 @@ where
                 .finish(),
         ),
     }
-}
-
-fn init_tracing(format: LogFormat) {
-    use tracing_subscriber::util::SubscriberInitExt;
-
-    build_tracing_subscriber(format, default_env_filter(), std::io::stdout).init();
 }
 
 #[cfg(test)]

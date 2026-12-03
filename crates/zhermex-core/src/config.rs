@@ -36,6 +36,7 @@ pub struct GlobalConfig {
     pub server: ServerConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
     pub notifiers: BTreeMap<String, NotifierConfig>,
+    pub observability: ObservabilityConfig,
 }
 
 impl Default for GlobalConfig {
@@ -55,7 +56,114 @@ impl Default for GlobalConfig {
             server: ServerConfig::default(),
             providers,
             notifiers: BTreeMap::new(),
+            observability: ObservabilityConfig::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ObservabilityConfig {
+    pub otlp: OtlpConfig,
+    /// Optional per-model token pricing (USD per 1M tokens) for estimated cost analytics.
+    pub model_pricing: BTreeMap<String, ModelPricing>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OtlpProtocol {
+    #[default]
+    #[serde(alias = "http/protobuf", alias = "http")]
+    HttpProtobuf,
+    Grpc,
+}
+
+impl std::fmt::Display for OtlpProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HttpProtobuf => f.write_str("http_protobuf"),
+            Self::Grpc => f.write_str("grpc"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct OtlpConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub protocol: OtlpProtocol,
+    pub service_name: String,
+    pub headers: BTreeMap<String, String>,
+    pub capture_content: bool,
+}
+
+impl Default for OtlpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: String::new(),
+            protocol: OtlpProtocol::HttpProtobuf,
+            service_name: "zhermex".to_string(),
+            headers: BTreeMap::new(),
+            capture_content: false,
+        }
+    }
+}
+
+impl OtlpConfig {
+    pub fn resolved_endpoint(&self) -> String {
+        let interpolated = interpolate_env(&self.endpoint).trim().to_string();
+        if !interpolated.is_empty() {
+            return interpolated;
+        }
+        std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn resolved_service_name(&self) -> String {
+        let interpolated = interpolate_env(&self.service_name).trim().to_string();
+        if !interpolated.is_empty() {
+            return interpolated;
+        }
+        std::env::var("OTEL_SERVICE_NAME")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "zhermex".to_string())
+    }
+
+    pub fn resolved_headers(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (k, raw_v) in &self.headers {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let val = interpolate_env(raw_v).trim().to_string();
+            if !val.is_empty() {
+                out.insert(key.to_string(), val);
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ModelPricing {
+    /// Cost in USD per 1,000,000 prompt/input tokens.
+    pub input_per_million_usd: f64,
+    /// Cost in USD per 1,000,000 completion/output tokens.
+    pub output_per_million_usd: f64,
+}
+
+impl ModelPricing {
+    pub fn estimate_cost_usd(&self, prompt_tokens: u64, completion_tokens: u64) -> f64 {
+        (prompt_tokens as f64 / 1_000_000.0) * self.input_per_million_usd
+            + (completion_tokens as f64 / 1_000_000.0) * self.output_per_million_usd
     }
 }
 
@@ -470,5 +578,55 @@ server:
 "#;
         let parsed: GlobalConfig = serde_yaml_ng::from_str(json_yaml).unwrap();
         assert_eq!(parsed.server.log_format, LogFormat::Json);
+    }
+
+    #[test]
+    fn observability_config_defaults_and_yaml_parsing() {
+        let default_cfg = GlobalConfig::default();
+        assert!(!default_cfg.observability.otlp.enabled);
+        assert_eq!(
+            default_cfg.observability.otlp.protocol,
+            OtlpProtocol::HttpProtobuf
+        );
+        assert_eq!(default_cfg.observability.otlp.service_name, "zhermex");
+        assert!(!default_cfg.observability.otlp.capture_content);
+        assert!(default_cfg.observability.model_pricing.is_empty());
+
+        let yaml = r#"
+observability:
+  otlp:
+    enabled: true
+    endpoint: "${OTEL_EXPORTER_OTLP_ENDPOINT}"
+    protocol: grpc
+    service_name: "zhermex-prod"
+    headers:
+      Authorization: "Bearer ${OTEL_EXPORTER_OTLP_AUTH}"
+    capture_content: false
+  model_pricing:
+    "anthropic/claude-sonnet-4":
+      input_per_million_usd: 3.0
+      output_per_million_usd: 15.0
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert!(parsed.observability.otlp.enabled);
+        assert_eq!(parsed.observability.otlp.protocol, OtlpProtocol::Grpc);
+        assert_eq!(parsed.observability.otlp.service_name, "zhermex-prod");
+        assert!(!parsed.observability.otlp.capture_content);
+        assert_eq!(
+            parsed
+                .observability
+                .otlp
+                .headers
+                .get("Authorization")
+                .map(String::as_str),
+            Some("Bearer ${OTEL_EXPORTER_OTLP_AUTH}")
+        );
+        let pricing = parsed
+            .observability
+            .model_pricing
+            .get("anthropic/claude-sonnet-4")
+            .unwrap();
+        let cost = pricing.estimate_cost_usd(500_000, 100_000);
+        assert!((cost - 3.0).abs() < 1e-9);
     }
 }

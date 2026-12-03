@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rmcp::ServiceExt;
@@ -105,9 +105,25 @@ impl McpClientManager {
         servers: &BTreeMap<String, McpServerConfig>,
         profile_env: &BTreeMap<String, String>,
     ) -> Vec<McpServerStatus> {
+        let started = Instant::now();
         self.sync_profile(profile_slug, servers, profile_env, true)
             .await;
-        self.status_for_profile(profile_slug, servers).await
+        let statuses = self.status_for_profile(profile_slug, servers).await;
+        let connected_count = statuses.iter().filter(|s| s.connected).count();
+        let failed_count = statuses
+            .iter()
+            .filter(|s| s.enabled && !s.connected && s.error.is_some())
+            .count();
+        tracing::info!(
+            event = "mcp.reloaded",
+            profile = %profile_slug,
+            total_servers = statuses.len(),
+            connected_count,
+            failed_count,
+            duration_ms = started.elapsed().as_millis() as u64,
+            "mcp.reloaded"
+        );
+        statuses
     }
 
     /// Returns current status for every MCP server configured on the profile.
@@ -168,7 +184,7 @@ impl McpClientManager {
         force_reload: bool,
     ) {
         let mut to_connect: Vec<(String, McpServerConfig, String)> = Vec::new();
-        let mut stale_services: Vec<RunningService<RoleClient, ()>> = Vec::new();
+        let mut stale_services: Vec<(String, RunningService<RoleClient, ()>)> = Vec::new();
 
         {
             let mut guard = self.profiles.write().await;
@@ -184,7 +200,7 @@ impl McpClientManager {
                 if let Some(mut entry) = map.remove(&key)
                     && let Some(conn) = entry.connection.take()
                 {
-                    stale_services.push(conn._service);
+                    stale_services.push((key, conn._service));
                 }
             }
 
@@ -194,7 +210,7 @@ impl McpClientManager {
                     if let Some(mut old) = map.remove(name)
                         && let Some(conn) = old.connection.take()
                     {
-                        stale_services.push(conn._service);
+                        stale_services.push((name.clone(), conn._service));
                     }
                     map.insert(
                         name.clone(),
@@ -221,7 +237,7 @@ impl McpClientManager {
                     if let Some(mut old) = map.remove(name)
                         && let Some(conn) = old.connection.take()
                     {
-                        stale_services.push(conn._service);
+                        stale_services.push((name.clone(), conn._service));
                     }
                     to_connect.push((name.clone(), cfg.clone(), fp));
                 }
@@ -229,8 +245,14 @@ impl McpClientManager {
         }
 
         // Shut down stale connections outside the lock
-        for svc in stale_services {
+        for (server_name, svc) in stale_services {
             let _ = tokio::time::timeout(Duration::from_secs(3), svc.cancel()).await;
+            tracing::info!(
+                event = "mcp.disconnected",
+                profile = %profile_slug,
+                server = %server_name,
+                "mcp.disconnected"
+            );
         }
 
         if to_connect.is_empty() {
@@ -240,6 +262,11 @@ impl McpClientManager {
         // Connect each needed server outside the lock
         let mut results: Vec<(String, ServerEntry)> = Vec::with_capacity(to_connect.len());
         for (name, cfg, fp) in to_connect {
+            let connect_started = Instant::now();
+            let transport_label = match cfg.transport {
+                McpTransport::Stdio => "stdio",
+                McpTransport::StreamableHttp => "streamable_http",
+            };
             match tokio::time::timeout(
                 MCP_CONNECT_TIMEOUT,
                 connect_mcp_server(&name, &cfg, profile_env),
@@ -248,10 +275,13 @@ impl McpClientManager {
             {
                 Ok(Ok(conn)) => {
                     tracing::info!(
+                        event = "mcp.connected",
                         profile = %profile_slug,
                         server = %name,
-                        tools = conn.tools.len(),
-                        "connected MCP server"
+                        transport = transport_label,
+                        tools_count = conn.tools.len(),
+                        duration_ms = connect_started.elapsed().as_millis() as u64,
+                        "mcp.connected"
                     );
                     results.push((
                         name,
@@ -266,8 +296,11 @@ impl McpClientManager {
                 }
                 Ok(Err(err)) => {
                     tracing::warn!(
+                        event = "mcp.disconnected",
                         profile = %profile_slug,
                         server = %name,
+                        transport = transport_label,
+                        duration_ms = connect_started.elapsed().as_millis() as u64,
                         error = %err,
                         "failed to connect MCP server"
                     );
@@ -287,7 +320,14 @@ impl McpClientManager {
                         "timed out after {}s connecting to MCP server '{name}'",
                         MCP_CONNECT_TIMEOUT.as_secs()
                     );
-                    tracing::warn!(profile = %profile_slug, server = %name, "{msg}");
+                    tracing::warn!(
+                        event = "mcp.disconnected",
+                        profile = %profile_slug,
+                        server = %name,
+                        transport = transport_label,
+                        duration_ms = connect_started.elapsed().as_millis() as u64,
+                        "{msg}"
+                    );
                     results.push((
                         name,
                         ServerEntry {

@@ -39,6 +39,7 @@ export type SettingsStackParamList = {
     name?: string
   }
   Mcp: undefined
+  Observability: undefined
   Notifications: undefined
   ConfigYaml: undefined
   Profiles: undefined

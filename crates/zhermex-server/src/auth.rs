@@ -8,6 +8,7 @@ use zhermex_storage::{AuthTokenRecord, ProfileRecord, UserRecord};
 
 use crate::error::ApiError;
 use crate::state::AppState;
+use crate::telemetry::RequestId;
 
 pub const SESSION_COOKIE_NAME: &str = "zhermex_session";
 pub const PROFILE_HEADER_NAME: &str = "x-zhermex-profile";
@@ -18,6 +19,7 @@ pub struct AuthContext {
     pub session: AuthTokenRecord,
     pub raw_token: String,
     pub active_profile: ProfileRecord,
+    pub request_id: Option<String>,
 }
 
 pub fn extract_raw_token(parts: &Parts, jar: &CookieJar) -> Option<String> {
@@ -87,11 +89,18 @@ impl FromRequestParts<AppState> for AuthContext {
                 )))
             })?;
 
+        let request_id = parts.extensions.get::<RequestId>().map(|r| r.0.clone());
+
+        let current_span = tracing::Span::current();
+        current_span.record("user_id", tracing::field::display(&user.id));
+        current_span.record("profile", tracing::field::display(&active_profile.slug));
+
         Ok(Self {
             user,
             session,
             raw_token,
             active_profile,
+            request_id,
         })
     }
 }

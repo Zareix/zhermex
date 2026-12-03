@@ -5,11 +5,11 @@ pub mod error;
 pub mod routes;
 pub mod runs;
 pub mod state;
+pub mod telemetry;
 
-use axum::Router;
+use axum::{Router, middleware};
 use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
-use tower_http::trace::TraceLayer;
 use utoipa::OpenApi as _;
 use zhermex_core::{HomeLayout, Result, ZhermexError};
 
@@ -27,7 +27,9 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/v1", routes::api_router())
         .fallback(embed::serve_embedded_spa)
         .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(
+            telemetry::request_correlation_middleware,
+        ))
         .with_state(state)
 }
 
@@ -1145,5 +1147,199 @@ mod tests {
                 .iter()
                 .any(|e| e.kind.event_type() == "session_deleted")
         );
+    }
+
+    #[tokio::test]
+    async fn observability_request_id_stats_and_health_details_work() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home)
+            .unwrap()
+            .with_provider_override(Arc::new(MockToolCallingProvider {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }));
+        let app = build_router(state.clone());
+
+        // 1. X-Request-Id is generated when absent and propagated when supplied
+        let res = app
+            .clone()
+            .oneshot(Request::get("/api/v1/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let generated_req_id = res
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("x-request-id response header must be present");
+        assert!(!generated_req_id.is_empty());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/health")
+                    .header("x-request-id", "req-custom-123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("req-custom-123")
+        );
+
+        // 2. /stats and /health/details require authentication
+        let unauth_stats = app
+            .clone()
+            .oneshot(Request::get("/api/v1/stats").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth_stats.status(), StatusCode::UNAUTHORIZED);
+
+        let unauth_health = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/health/details")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_health.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Setup user and execute a multi-turn tool run
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{session_id}/messages"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("x-request-id", "req-run-456")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Write hello.txt"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..40 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // 4. Verify /api/v1/stats and /api/v1/usage report turns, TTFT, and tool duration
+        for path in ["/api/v1/stats?days=30", "/api/v1/usage?days=30"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let stats: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(stats["profile"], "default");
+            assert_eq!(stats["totals"]["runs_total"], 1);
+            assert_eq!(stats["totals"]["runs_completed"], 1);
+            assert_eq!(stats["totals"]["turns_total"], 2);
+            assert!(stats["totals"]["avg_ttft_ms"].is_number());
+            assert_eq!(stats["by_source"]["chat"]["runs"], 1);
+            assert_eq!(stats["by_source"]["cron"]["runs"], 0);
+            assert_eq!(stats["tools"][0]["tool_name"], "write_file");
+            assert_eq!(stats["tools"][0]["calls"], 1);
+            assert_eq!(stats["tools"][0]["errors"], 0);
+        }
+
+        // 5. Verify /api/v1/health/details reports DB sizes, counts, and observability config
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/health/details")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let details: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(details["status"], "ok");
+        assert_eq!(details["profile"], "default");
+        assert!(details["storage"]["global_db_bytes"].as_u64().unwrap() > 0);
+        assert!(details["storage"]["profile_db_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(details["storage"]["profile_runs_count"], 1);
+        assert_eq!(details["observability"]["otlp_enabled"], false);
+        assert_eq!(details["observability"]["otlp_capture_content"], false);
+
+        // 6. Verify OpenAPI includes the new endpoints
+        let spec = openapi_json_pretty().unwrap();
+        let spec_val: serde_json::Value = serde_json::from_str(&spec).unwrap();
+        assert!(spec_val["paths"]["/api/v1/stats"].is_object());
+        assert!(spec_val["paths"]["/api/v1/health/details"].is_object());
     }
 }

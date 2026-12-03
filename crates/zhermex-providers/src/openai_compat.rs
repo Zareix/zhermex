@@ -124,6 +124,15 @@ impl LlmProvider for OpenAiCompatProvider {
         let payload = build_openai_payload(&req);
         let headers = self.build_headers(req.session_id.as_deref(), true)?;
 
+        tracing::debug!(
+            endpoint = %self.endpoint,
+            model = %req.model,
+            session_id = ?req.session_id,
+            message_count = req.messages.len(),
+            tool_count = req.tools.len(),
+            "sending OpenAI-compatible chat request"
+        );
+
         let response = self
             .client
             .post(&self.endpoint)
@@ -131,11 +140,25 @@ impl LlmProvider for OpenAiCompatProvider {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| ZhermexError::Provider(format!("HTTP request failed: {e}")))?;
+            .map_err(|e| {
+                tracing::warn!(
+                    endpoint = %self.endpoint,
+                    model = %req.model,
+                    error = %e,
+                    "LLM HTTP request failed"
+                );
+                ZhermexError::Provider(format!("HTTP request failed: {e}"))
+            })?;
 
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                endpoint = %self.endpoint,
+                model = %req.model,
+                status = status.as_u16(),
+                "LLM provider returned non-success HTTP status"
+            );
             return Err(ZhermexError::Provider(format!(
                 "provider returned HTTP {}: {}",
                 status.as_u16(),

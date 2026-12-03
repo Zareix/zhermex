@@ -88,6 +88,6 @@ just fmt          # Formate le workspace Rust + web/ (oxfmt)
 
 Avant de considérer une feature terminée :
 1. **Build & checks** : exécuter `just build-web && just fmt && just check && just test && just build-debug`.
-2. **Test navigateur obligatoire** : tester chaque nouvelle feature dans le navigateur (via les outils `preview_*` de T3 Code : desktop + viewport mobile, thèmes light/dark, flux interactif complet et vérification 0 erreur console/réseau).
+2. **Test navigateur obligatoire avec screenshots** : tester chaque nouvelle feature dans le navigateur (via les outils `preview_*` de T3 Code : desktop + viewport mobile, thèmes light/dark, flux interactif complet et vérification 0 erreur console/réseau), et **toujours sauvegarder (`save: true`) puis inclure des screenshots du résultat** directement dans la réponse finale (`![description](/chemin/absolu/vers/screenshot.png)`). Idem pour toute vérification live sur simulateur/émulateur mobile (`device_screenshot`).
    - Si le navigateur T3 ne peut pas se lancer sur l'hôte courant (ex: bibliothèques système absentes sur NixOS), **signaler clairement le blocage** et exécuter un test end-to-end live complet (HTTP + SSE + persistence) contre le binaire compilé.
 3. **Documentation & Git** : mettre à jour `docs/ROADMAP.md` (et `docs/` si l'architecture/API évolue), puis faire un commit clair et pousser quand demandé.

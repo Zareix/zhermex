@@ -121,7 +121,7 @@ zhermex/
 - **Config** : `serde`, `serde_yml` (ou `serde_yaml_ng`), `schemars`.
 - **Outils & MCP** : `rmcp` (SDK officiel MCP Rust), `ignore` + `grep-searcher` + `grep-regex` (ripgrep in-process), `croner` + `chrono-tz`.
 - **Assets embarqués** : `rust-embed` + `mime_guess`.
-- **Logs** : `tracing` + `tracing-subscriber`.
+- **Logs & Observabilité** : `tracing` + `tracing-subscriber` (`compact` / `json` NDJSON), middleware HTTP `X-Request-Id`, pont opt-in `tracing-opentelemetry` + `opentelemetry-otlp` (`http_protobuf` / `grpc`) suivant les conventions sémantiques OpenTelemetry GenAI (`agent.run` → `gen_ai.chat`, `execute_tool`, `context.compact`, `cron.run`).
 
 ---
 
@@ -321,8 +321,9 @@ pub trait Notifier: Send + Sync {
 - **`sessions`** : `id`, `title`, `created_at`, `updated_at`, `source` (`chat` | `cron`), `cron_id`, `model_override`, `archived`, `summary`.
 - **`messages`** : `id`, `session_id`, `run_id`, `role`, `content_json`, `token_usage_json`, `created_at`.
 - **`messages_fts`** *(FTS5)* : indexe `session_id`, `message_id`, `plain_text` via triggers sur `messages`.
-- **`runs`** : `id`, `session_id`, `status` (`queued` | `running` | `completed` | `failed` | `cancelled`), `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`.
+- **`runs`** : `id`, `session_id`, `status` (`queued` | `running` | `completed` | `failed` | `cancelled`), `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`, `ttft_ms`, `turns_count`.
 - **`run_events`** : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`.
+- **`tool_executions`** : `id`, `run_id`, `session_id`, `tool_call_id`, `tool_name`, `mcp_server`, `duration_ms`, `is_error`, `created_at` (agrégations latence & taux d'erreur pour `/api/v1/stats`).
 - **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
 
@@ -341,6 +342,7 @@ pub trait Notifier: Send + Sync {
 
 ### Protégé (Cookie ou `Authorization: Bearer`)
 - **OpenAPI** : `GET /api/v1/openapi.json`
+- **Observabilité & Santé** : `GET /api/v1/stats` (alias `/api/v1/usage`) · `GET /api/v1/health/details`
 - **Profils** : `GET /api/v1/profiles` · `POST /api/v1/profiles`
 - **Sessions & Streaming** :
   - `GET /api/v1/sessions` · `POST /api/v1/sessions` · `GET /api/v1/sessions/{id}` · `PATCH /api/v1/sessions/{id}` · `DELETE /api/v1/sessions/{id}`

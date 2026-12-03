@@ -58,6 +58,8 @@ export const zhermex = createClient<paths>({
 | Groupe | Méthode & Chemin | Description |
 | :--- | :--- | :--- |
 | **Système** | `GET /health` | Statut et version du binaire (`{ status, version }`). |
+| | `GET /health/details` | Santé détaillée authentifiée : runs actifs, connectivité MCP, taille SQLite (`global.db` + `state.db`), prochains crons planifiés et état OTLP/logs. |
+| | `GET /stats` (alias `GET /usage`) | Analytique d'usage authentifiée par profil (`?days=30` ou `?from=...&to=...`) : tokens/jour, split Chat vs. Cron, ventilation par modèle (+ coût estimé si `model_pricing` configuré), latence & taux d'erreur des outils et serveurs MCP. |
 | | `GET /openapi.json` | Spécification OpenAPI 3.1 complète générée par `utoipa`. |
 | **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`. |
 | | `POST /auth/setup` | Création du premier compte admin + profil initial. |
@@ -94,7 +96,7 @@ export const zhermex = createClient<paths>({
    - `text_delta` (`delta`)
    - `tool_started` (`tool_call_id`, `name`, `arguments`)
    - `tool_output` (`tool_call_id`, `chunk`)
-   - `tool_finished` (`tool_call_id`, `content`, `is_error`)
+   - `tool_finished` (`tool_call_id`, `content`, `is_error`, `duration_ms?`)
    - `message_committed` (`message_id`, `role`)
    - `context_compacted` (`compacted_messages`, `summary_chars`)
    - `run_completed` (`usage`)

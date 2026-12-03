@@ -11,6 +11,7 @@ import type {
   CronNotifyPolicy,
   CronPayload,
   CronRecord,
+  HealthDetailsResponse,
   HealthResponse,
   McpServerStatus,
   MemoryResponse,
@@ -25,6 +26,7 @@ import type {
   SkillDetail,
   SkillInfo,
   TestNotifyResponse,
+  UsageStatsResponse,
 } from './types'
 
 export class ApiClientError extends Error {
@@ -136,6 +138,10 @@ export async function checkHealth(serverUrl: string, signal?: AbortSignal): Prom
 export const zhermexApi = {
   health: (serverUrl?: string, signal?: AbortSignal) =>
     request<HealthResponse>('/health', { baseUrl: serverUrl, token: null, profileSlug: null, signal }),
+
+  healthDetails: () => request<HealthDetailsResponse>('/health/details'),
+
+  usageStats: (days = 30) => request<UsageStatsResponse>(`/stats?days=${days}`),
 
   authStatus: (serverUrl?: string, token?: string | null) =>
     request<AuthStatusResponse>('/auth/status', { baseUrl: serverUrl, token }),

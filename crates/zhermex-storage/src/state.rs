@@ -55,6 +55,10 @@ pub struct RunRecord {
     pub last_seq: i64,
     pub model_used: Option<String>,
     pub usage: Option<TokenUsage>,
+    #[serde(default)]
+    pub ttft_ms: Option<i64>,
+    #[serde(default)]
+    pub turns_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -120,10 +124,13 @@ impl ProfileStore {
                 error TEXT,
                 last_seq INTEGER NOT NULL DEFAULT 0,
                 model_used TEXT,
-                usage_json TEXT
+                usage_json TEXT,
+                ttft_ms INTEGER,
+                turns_count INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, started_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
 
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
@@ -206,27 +213,60 @@ impl ProfileStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_cron_runs_cron ON cron_runs(cron_id, started_at DESC);
+
+            CREATE TABLE IF NOT EXISTS tool_executions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                tool_call_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                mcp_server TEXT,
+                duration_ms INTEGER NOT NULL,
+                is_error INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tool_executions_created
+                ON tool_executions(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_tool_executions_name
+                ON tool_executions(tool_name);
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;
 
-        // Idempotent column migration for existing state.db instances.
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(sessions)")
-            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        let cols: Vec<String> = stmt
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(|e| ZhermexError::Storage(e.to_string()))?
-            .filter_map(std::result::Result::ok)
-            .collect();
-        drop(stmt);
-        if !cols.iter().any(|c| c == "summary_through_message_id") {
-            conn.execute(
-                "ALTER TABLE sessions ADD COLUMN summary_through_message_id TEXT",
-                [],
-            )
-            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        }
+        // Idempotent column migrations for existing state.db instances.
+        let ensure_column = |table: &str, column: &str, alter_sql: &str| -> Result<()> {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let cols: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            drop(stmt);
+            if !cols.iter().any(|c| c == column) {
+                conn.execute(alter_sql, [])
+                    .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            }
+            Ok(())
+        };
+
+        ensure_column(
+            "sessions",
+            "summary_through_message_id",
+            "ALTER TABLE sessions ADD COLUMN summary_through_message_id TEXT",
+        )?;
+        ensure_column(
+            "runs",
+            "ttft_ms",
+            "ALTER TABLE runs ADD COLUMN ttft_ms INTEGER",
+        )?;
+        ensure_column(
+            "runs",
+            "turns_count",
+            "ALTER TABLE runs ADD COLUMN turns_count INTEGER NOT NULL DEFAULT 0",
+        )?;
         Ok(())
     }
 
@@ -533,13 +573,15 @@ impl ProfileStore {
             last_seq: 0,
             model_used: Some(model_used.to_string()),
             usage: None,
+            ttft_ms: None,
+            turns_count: 0,
         })
     }
 
     pub fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count
              FROM runs WHERE id = ?1",
             params![run_id],
             map_run_row,
@@ -551,7 +593,7 @@ impl ProfileStore {
     pub fn get_active_run_for_session(&self, session_id: &str) -> Result<Option<RunRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count
              FROM runs
              WHERE session_id = ?1 AND status IN ('running', 'queued')
              ORDER BY started_at DESC
@@ -570,6 +612,18 @@ impl ProfileStore {
         error: Option<&str>,
         usage: Option<&TokenUsage>,
     ) -> Result<()> {
+        self.finish_run_with_metrics(run_id, status, error, usage, None, 0)
+    }
+
+    pub fn finish_run_with_metrics(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        usage: Option<&TokenUsage>,
+        ttft_ms: Option<i64>,
+        turns_count: i64,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let usage_json = usage
             .map(serde_json::to_string)
@@ -578,12 +632,59 @@ impl ProfileStore {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.execute(
             "UPDATE runs
-             SET status = ?1, finished_at = ?2, error = ?3, usage_json = ?4
-             WHERE id = ?5",
-            params![status, now, error, usage_json, run_id],
+             SET status = ?1, finished_at = ?2, error = ?3, usage_json = ?4,
+                 ttft_ms = COALESCE(?5, ttft_ms), turns_count = ?6
+             WHERE id = ?7",
+            params![status, now, error, usage_json, ttft_ms, turns_count, run_id],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_tool_execution(
+        &self,
+        run_id: &str,
+        session_id: &str,
+        tool_call_id: &str,
+        tool_name: &str,
+        mcp_server: Option<&str>,
+        duration_ms: i64,
+        is_error: bool,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "INSERT INTO tool_executions (
+                run_id, session_id, tool_call_id, tool_name, mcp_server, duration_ms, is_error, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                run_id,
+                session_id,
+                tool_call_id,
+                tool_name,
+                mcp_server,
+                duration_ms,
+                i64::from(is_error),
+                now,
+            ],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn counts_summary(&self) -> Result<(i64, i64, i64)> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let sessions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let messages: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let runs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok((sessions, messages, runs))
     }
 
     /// Atomically allocates the next `seq` for a session, persists the event, and returns it.
@@ -740,6 +841,8 @@ fn map_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         last_seq: row.get(6)?,
         model_used: row.get(7)?,
         usage,
+        ttft_ms: row.get(9)?,
+        turns_count: row.get(10)?,
     })
 }
 

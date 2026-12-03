@@ -10,8 +10,9 @@ Zhermex sépare la configuration en deux niveaux :
 - `ZHERMEX_BIND` : override `host:port` (ex: `0.0.0.0:8787`).
 - `ZHERMEX_LOG` : filtre `tracing` (ex: `zhermex=info`).
 - `ZHERMEX_LOG_FORMAT` : format de sortie des logs (`compact` par défaut, ou `json` pour des logs structurés NDJSON ; également configurable via `--log-format` ou `server.log_format` dans `config.yaml`).
+- `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_AUTH` / `OTEL_SERVICE_NAME` : utilisables via interpolation `${...}` (ou en fallback direct pour l'endpoint/service) lorsque `observability.otlp.enabled: true`.
 - `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : création automatique du premier compte admin si `global.db` est vide.
-- **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` des notifiers et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
+- **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` des notifiers, `observability.otlp.endpoint`, `observability.otlp.headers`, et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
 - **Variable spéciale `${SESSION_ID}`** : disponible dans `providers.<name>.default_headers` (injectée aussi automatiquement en `x-opencode-session` pour les endpoints `opencode.ai`).
 
 ## Exemple `config.yaml` (avec OpenCode Go + Bark)
@@ -45,6 +46,20 @@ notifiers:
         "group": {{group | json}},
         "sound": "minuet"
       }
+
+observability:
+  otlp:
+    enabled: false                           # opt-in (zéro surcharge si false)
+    endpoint: "${OTEL_EXPORTER_OTLP_ENDPOINT}"
+    protocol: http_protobuf                  # http_protobuf (défaut) | grpc
+    service_name: "zhermex"
+    headers:
+      Authorization: "${OTEL_EXPORTER_OTLP_AUTH}"
+    capture_content: false                   # confidentialité par défaut (métadonnées/timings/tokens uniquement)
+  model_pricing:                             # optionnel : USD / 1M tokens pour estimer les coûts dans /api/v1/stats
+    "anthropic/claude-sonnet-4":
+      input_per_million_usd: 3.0
+      output_per_million_usd: 15.0
 ```
 
 ## Exemple `profile.yaml` (`tools.web_fetch` & `tools.web_search`)

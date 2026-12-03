@@ -106,6 +106,8 @@ export interface RunRecord {
   last_seq: number
   model_used: string | null
   usage: TokenUsage | null
+  ttft_ms?: number | null
+  turns_count?: number
 }
 
 export interface SessionDetailResponse {
@@ -169,10 +171,178 @@ export interface NotifierConfig {
   body_template: string | null
 }
 
+export type OtlpProtocol = "http_protobuf" | "grpc"
+
+export interface OtlpConfig {
+  enabled: boolean
+  endpoint: string
+  protocol: OtlpProtocol
+  service_name: string
+  headers: Record<string, string>
+  capture_content: boolean
+}
+
+export interface ModelPricing {
+  input_per_million_usd: number
+  output_per_million_usd: number
+}
+
+export interface ObservabilityConfig {
+  otlp: OtlpConfig
+  model_pricing: Record<string, ModelPricing>
+}
+
 export interface GlobalConfig {
   server: ServerConfig
   providers: Record<string, ProviderConfig>
   notifiers: Record<string, NotifierConfig>
+  observability: ObservabilityConfig
+}
+
+export interface UsageTotals {
+  runs_total: number
+  runs_completed: number
+  runs_failed: number
+  runs_cancelled: number
+  turns_total: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  avg_ttft_ms: number | null
+  avg_duration_ms: number | null
+  estimated_cost_usd: number | null
+}
+
+export interface SourceBucket {
+  runs: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost_usd: number | null
+}
+
+export interface SourceSplitStats {
+  chat: SourceBucket
+  cron: SourceBucket
+}
+
+export interface DailyUsagePoint {
+  date: string
+  runs: number
+  chat_runs: number
+  cron_runs: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost_usd: number | null
+}
+
+export interface ModelUsageStat {
+  model: string
+  runs: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  avg_ttft_ms: number | null
+  avg_duration_ms: number | null
+  estimated_cost_usd: number | null
+}
+
+export interface ToolUsageStat {
+  tool_name: string
+  mcp_server: string | null
+  calls: number
+  errors: number
+  error_rate: number
+  avg_duration_ms: number
+  max_duration_ms: number
+}
+
+export interface McpServerUsageStat {
+  server: string
+  calls: number
+  errors: number
+  error_rate: number
+  avg_duration_ms: number
+}
+
+export interface UsageStatsResponse {
+  profile: string
+  from: string
+  to: string
+  totals: UsageTotals
+  by_source: SourceSplitStats
+  daily: DailyUsagePoint[]
+  by_model: ModelUsageStat[]
+  tools: ToolUsageStat[]
+  mcp_servers: McpServerUsageStat[]
+}
+
+export interface ActiveRunsHealth {
+  profile_count: number
+  total_count: number
+  active_session_ids: string[]
+}
+
+export interface McpServerHealthItem {
+  name: string
+  enabled: boolean
+  connected: boolean
+  tools_count: number
+  error: string | null
+}
+
+export interface McpHealthSummary {
+  total: number
+  enabled: number
+  connected: number
+  failed: number
+  servers: McpServerHealthItem[]
+}
+
+export interface StorageHealthSummary {
+  global_db_bytes: number
+  profile_db_bytes: number
+  profile_sessions_count: number
+  profile_messages_count: number
+  profile_runs_count: number
+}
+
+export interface ScheduledCronItem {
+  id: string
+  name: string
+  kind: CronKind
+  schedule: string
+  timezone: string
+  next_run_at: string
+  last_status: string | null
+}
+
+export interface CronsHealthSummary {
+  total: number
+  enabled: number
+  running: number
+  next_scheduled: ScheduledCronItem[]
+}
+
+export interface ObservabilityHealthSummary {
+  log_format: LogFormat
+  otlp_enabled: boolean
+  otlp_protocol: OtlpProtocol
+  otlp_service_name: string
+  otlp_capture_content: boolean
+}
+
+export interface HealthDetailsResponse {
+  status: string
+  version: string
+  uptime_secs: number
+  profile: string
+  active_runs: ActiveRunsHealth
+  mcp: McpHealthSummary
+  storage: StorageHealthSummary
+  crons: CronsHealthSummary
+  observability: ObservabilityHealthSummary
 }
 
 export interface ModelConfig {
@@ -328,7 +498,13 @@ export type SessionEvent = {
   | { type: "text_delta"; delta: string }
   | { type: "tool_started"; tool_call_id: string; name: string; arguments: unknown }
   | { type: "tool_output"; tool_call_id: string; chunk: string }
-  | { type: "tool_finished"; tool_call_id: string; content: string; is_error: boolean }
+  | {
+      type: "tool_finished"
+      tool_call_id: string
+      content: string
+      is_error: boolean
+      duration_ms?: number
+    }
   | { type: "message_committed"; message_id: string; role: MessageRole }
   | { type: "context_compacted"; compacted_messages: number; summary_chars: number }
   | {
@@ -410,6 +586,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>("/health"),
+  healthDetails: () => request<HealthDetailsResponse>("/health/details"),
+  usageStats: (params?: { days?: number; from?: string; to?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.days !== undefined) qs.set("days", String(params.days))
+    if (params?.from) qs.set("from", params.from)
+    if (params?.to) qs.set("to", params.to)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ""
+    return request<UsageStatsResponse>(`/stats${suffix}`)
+  },
   authStatus: () => request<AuthStatusResponse>("/auth/status"),
   setup: (body: {
     username: string

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::path::Path as FsPath;
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -9,12 +10,16 @@ use axum::response::sse::{Event, KeepAlive};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use axum_extra::extract::CookieJar;
+use chrono::{Duration as ChronoDuration, Utc};
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
-use zhermex_core::config::{GlobalConfig, ProfileConfig};
+use zhermex_core::config::{
+    GlobalConfig, LogFormat, ModelPricing, ObservabilityConfig, OtlpConfig, OtlpProtocol,
+    ProfileConfig,
+};
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
     ContentPart, LlmProvider, MemoryStore, MemoryTarget, MessageRole, Notification,
@@ -23,8 +28,9 @@ use zhermex_core::traits::{
 use zhermex_providers::OpenAiCompatProvider;
 use zhermex_storage::{
     AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
-    CronRunRecord, MessageRecord, ProfileRecord, RunRecord, SessionRecord, UpdateCronInput,
-    UserRecord, UserRole,
+    CronRunRecord, DailyUsagePoint, McpServerUsageStat, MessageRecord, ModelUsageStat,
+    ProfileRecord, RunRecord, SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat,
+    UpdateCronInput, UsageTotals, UserRecord, UserRole,
 };
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
@@ -40,7 +46,7 @@ use crate::auth::{
     clear_session_cookie,
 };
 use crate::error::{ApiError, ErrorBody};
-use crate::runs::compact_session_now;
+use crate::runs::{RunTraceContext, compact_session_now};
 use crate::state::AppState;
 
 #[derive(OpenApi)]
@@ -52,6 +58,8 @@ use crate::state::AppState;
     ),
     paths(
         health,
+        health_details,
+        get_usage_stats,
         auth_status,
         auth_setup,
         auth_login,
@@ -94,6 +102,27 @@ use crate::state::AppState;
     components(schemas(
         ErrorBody,
         HealthResponse,
+        HealthDetailsResponse,
+        ActiveRunsHealth,
+        McpHealthSummary,
+        McpServerHealthItem,
+        StorageHealthSummary,
+        CronsHealthSummary,
+        ScheduledCronItem,
+        ObservabilityHealthSummary,
+        UsageStatsResponse,
+        UsageTotals,
+        SourceBucket,
+        SourceSplitStats,
+        DailyUsagePoint,
+        ModelUsageStat,
+        ToolUsageStat,
+        McpServerUsageStat,
+        LogFormat,
+        ObservabilityConfig,
+        OtlpConfig,
+        OtlpProtocol,
+        ModelPricing,
         AuthStatusResponse,
         SetupRequest,
         LoginRequest,
@@ -155,6 +184,9 @@ pub struct ApiDoc;
 pub fn api_router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/health/details", get(health_details))
+        .route("/stats", get(get_usage_stats))
+        .route("/usage", get(get_usage_stats))
         .route("/openapi.json", get(openapi_json))
         .route("/auth/status", get(auth_status))
         .route("/auth/setup", post(auth_setup))
@@ -856,7 +888,16 @@ async fn send_message(
 
     let (run, msg) = state
         .run_manager
-        .start_user_message_run(state.clone(), auth.active_profile.slug, id, parts)
+        .start_user_message_run_traced(
+            state.clone(),
+            auth.active_profile.slug,
+            id,
+            parts,
+            RunTraceContext {
+                request_id: auth.request_id,
+                user_id: Some(auth.user.id),
+            },
+        )
         .await?;
 
     Ok((
@@ -1256,6 +1297,13 @@ fn preserve_redacted_secrets(existing: &GlobalConfig, incoming: &mut GlobalConfi
                     *hv = prev_v.clone();
                 }
             }
+        }
+    }
+    for (hk, hv) in incoming.observability.otlp.headers.iter_mut() {
+        if hv == "***REDACTED***"
+            && let Some(prev_v) = existing.observability.otlp.headers.get(hk)
+        {
+            *hv = prev_v.clone();
         }
     }
 }
@@ -1721,5 +1769,303 @@ async fn compact_session(
         compacted_messages: outcome.compacted_messages,
         summary: outcome.summary,
         summary_through_message_id: outcome.summary_through_message_id,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StatsQuery {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub days: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UsageStatsResponse {
+    pub profile: String,
+    pub from: String,
+    pub to: String,
+    pub totals: UsageTotals,
+    pub by_source: SourceSplitStats,
+    pub daily: Vec<DailyUsagePoint>,
+    pub by_model: Vec<ModelUsageStat>,
+    pub tools: Vec<ToolUsageStat>,
+    pub mcp_servers: Vec<McpServerUsageStat>,
+}
+
+fn normalize_bound_start(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 10 && trimmed.as_bytes()[4] == b'-' && trimmed.as_bytes()[7] == b'-' {
+        format!("{trimmed}T00:00:00Z")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn normalize_bound_end(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() == 10 && trimmed.as_bytes()[4] == b'-' && trimmed.as_bytes()[7] == b'-' {
+        format!("{trimmed}T23:59:59.999999999Z")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/stats",
+    params(
+        ("from" = Option<String>, Query, description = "Inclusive start timestamp (RFC3339 or YYYY-MM-DD)"),
+        ("to" = Option<String>, Query, description = "Inclusive end timestamp (RFC3339 or YYYY-MM-DD)"),
+        ("days" = Option<i64>, Query, description = "Lookback window in days when 'from' is omitted (default 30; 0 for all time)")
+    ),
+    responses((status = 200, body = UsageStatsResponse))
+)]
+async fn get_usage_stats(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<StatsQuery>,
+) -> Result<Json<UsageStatsResponse>, ApiError> {
+    let now = Utc::now();
+    let to_iso = query
+        .to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_bound_end)
+        .unwrap_or_else(|| now.to_rfc3339());
+
+    let from_iso = if let Some(raw_from) = query
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        normalize_bound_start(raw_from)
+    } else {
+        let days = query.days.unwrap_or(30);
+        if days <= 0 {
+            "1970-01-01T00:00:00Z".to_string()
+        } else {
+            (now - ChronoDuration::days(days.clamp(1, 3650))).to_rfc3339()
+        }
+    };
+
+    let slug = auth.active_profile.slug;
+    let store = state.profile_store(&slug).await?;
+    let pricing = state
+        .config
+        .read()
+        .await
+        .observability
+        .model_pricing
+        .clone();
+
+    let report = store.query_usage_stats(&from_iso, &to_iso, &pricing)?;
+    Ok(Json(UsageStatsResponse {
+        profile: slug,
+        from: report.from,
+        to: report.to,
+        totals: report.totals,
+        by_source: report.by_source,
+        daily: report.daily,
+        by_model: report.by_model,
+        tools: report.tools,
+        mcp_servers: report.mcp_servers,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActiveRunsHealth {
+    pub profile_count: usize,
+    pub total_count: usize,
+    pub active_session_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpServerHealthItem {
+    pub name: String,
+    pub enabled: bool,
+    pub connected: bool,
+    pub tools_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct McpHealthSummary {
+    pub total: usize,
+    pub enabled: usize,
+    pub connected: usize,
+    pub failed: usize,
+    pub servers: Vec<McpServerHealthItem>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StorageHealthSummary {
+    pub global_db_bytes: u64,
+    pub profile_db_bytes: u64,
+    pub profile_sessions_count: i64,
+    pub profile_messages_count: i64,
+    pub profile_runs_count: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ScheduledCronItem {
+    pub id: String,
+    pub name: String,
+    pub kind: CronKind,
+    pub schedule: String,
+    pub timezone: String,
+    pub next_run_at: String,
+    pub last_status: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CronsHealthSummary {
+    pub total: usize,
+    pub enabled: usize,
+    pub running: usize,
+    pub next_scheduled: Vec<ScheduledCronItem>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ObservabilityHealthSummary {
+    pub log_format: LogFormat,
+    pub otlp_enabled: bool,
+    pub otlp_protocol: OtlpProtocol,
+    pub otlp_service_name: String,
+    pub otlp_capture_content: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HealthDetailsResponse {
+    pub status: String,
+    pub version: String,
+    pub uptime_secs: u64,
+    pub profile: String,
+    pub active_runs: ActiveRunsHealth,
+    pub mcp: McpHealthSummary,
+    pub storage: StorageHealthSummary,
+    pub crons: CronsHealthSummary,
+    pub observability: ObservabilityHealthSummary,
+}
+
+fn sqlite_bundle_bytes(db_path: &FsPath) -> u64 {
+    let mut total = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    for suffix in ["-wal", "-shm"] {
+        let mut os = db_path.as_os_str().to_os_string();
+        os.push(suffix);
+        total += std::fs::metadata(FsPath::new(&os))
+            .map(|m| m.len())
+            .unwrap_or(0);
+    }
+    total
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/health/details",
+    responses((status = 200, body = HealthDetailsResponse))
+)]
+async fn health_details(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<HealthDetailsResponse>, ApiError> {
+    let slug = auth.active_profile.slug;
+    let layout = state.home.profile(&slug)?;
+    let store = state.profile_store(&slug).await?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+
+    let active_session_ids = state.run_manager.active_session_ids(&slug).await;
+    let total_active_runs = state.run_manager.active_runs_count().await;
+
+    let mcp_statuses = state
+        .mcp_manager
+        .status_for_profile(&slug, &profile_cfg.mcp_servers)
+        .await;
+    let mcp_enabled = mcp_statuses.iter().filter(|s| s.enabled).count();
+    let mcp_connected = mcp_statuses.iter().filter(|s| s.connected).count();
+    let mcp_failed = mcp_statuses
+        .iter()
+        .filter(|s| s.enabled && !s.connected && s.error.is_some())
+        .count();
+    let mcp_items: Vec<McpServerHealthItem> = mcp_statuses
+        .into_iter()
+        .map(|s| McpServerHealthItem {
+            name: s.name,
+            enabled: s.enabled,
+            connected: s.connected,
+            tools_count: s.tools.len(),
+            error: s.error,
+        })
+        .collect();
+
+    let (sessions_count, messages_count, runs_count) = store.counts_summary()?;
+    let global_db_bytes = sqlite_bundle_bytes(&state.home.global_db_path());
+    let profile_db_bytes = sqlite_bundle_bytes(&layout.state_db_path());
+
+    let crons = store.list_crons()?;
+    let crons_total = crons.len();
+    let crons_enabled = crons.iter().filter(|c| c.enabled).count();
+    let crons_running = state.cron_engine.active_crons_count(&slug).await;
+    let mut next_scheduled: Vec<ScheduledCronItem> = crons
+        .into_iter()
+        .filter_map(|c| {
+            let next_run_at = c.enabled.then_some(c.next_run_at).flatten()?;
+            Some(ScheduledCronItem {
+                id: c.id,
+                name: c.name,
+                kind: c.kind,
+                schedule: c.schedule,
+                timezone: c.timezone,
+                next_run_at,
+                last_status: c.last_status,
+            })
+        })
+        .collect();
+    next_scheduled.sort_by(|a, b| a.next_run_at.cmp(&b.next_run_at));
+    next_scheduled.truncate(10);
+
+    let (log_format, otlp) = {
+        let cfg = state.config.read().await;
+        (cfg.server.log_format, cfg.observability.otlp.clone())
+    };
+
+    Ok(Json(HealthDetailsResponse {
+        status: "ok".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        uptime_secs: state.started_at.elapsed().as_secs(),
+        profile: slug,
+        active_runs: ActiveRunsHealth {
+            profile_count: active_session_ids.len(),
+            total_count: total_active_runs,
+            active_session_ids,
+        },
+        mcp: McpHealthSummary {
+            total: mcp_items.len(),
+            enabled: mcp_enabled,
+            connected: mcp_connected,
+            failed: mcp_failed,
+            servers: mcp_items,
+        },
+        storage: StorageHealthSummary {
+            global_db_bytes,
+            profile_db_bytes,
+            profile_sessions_count: sessions_count,
+            profile_messages_count: messages_count,
+            profile_runs_count: runs_count,
+        },
+        crons: CronsHealthSummary {
+            total: crons_total,
+            enabled: crons_enabled,
+            running: crons_running,
+            next_scheduled,
+        },
+        observability: ObservabilityHealthSummary {
+            log_format,
+            otlp_enabled: otlp.enabled,
+            otlp_protocol: otlp.protocol,
+            otlp_service_name: otlp.resolved_service_name(),
+            otlp_capture_content: otlp.capture_content,
+        },
     }))
 }

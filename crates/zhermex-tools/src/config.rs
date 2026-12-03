@@ -20,12 +20,26 @@ pub fn redact_global_config(cfg: &GlobalConfig) -> GlobalConfig {
             notifier.url = format!("{}***", &notifier.url[..16]);
         }
         for (k, v) in notifier.headers.iter_mut() {
-            if k.to_ascii_lowercase().contains("auth") || k.to_ascii_lowercase().contains("token") {
+            if is_sensitive_header(k) {
                 *v = redact_secret_value(v);
             }
         }
     }
+    for (k, v) in cloned.observability.otlp.headers.iter_mut() {
+        if is_sensitive_header(k) {
+            *v = redact_secret_value(v);
+        }
+    }
     cloned
+}
+
+fn is_sensitive_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("auth")
+        || lower.contains("token")
+        || lower.contains("key")
+        || lower.contains("secret")
+        || lower.contains("cookie")
 }
 
 fn redact_secret_value(val: &str) -> String {

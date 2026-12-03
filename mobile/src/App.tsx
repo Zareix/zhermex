@@ -26,6 +26,7 @@ import { McpScreen } from './screens/McpScreen'
 import { MemoryScreen } from './screens/MemoryScreen'
 import { ModelPickerSheet } from './screens/ModelPickerSheet'
 import { NotificationsScreen } from './screens/NotificationsScreen'
+import { ObservabilityScreen } from './screens/ObservabilityScreen'
 import { ProfilesScreen } from './screens/ProfilesScreen'
 import { SessionActionsSheet } from './screens/SessionActionsSheet'
 import { SessionsScreen } from './screens/SessionsScreen'
@@ -131,6 +132,11 @@ function SettingsTabNavigator() {
         name="Mcp"
         component={McpScreen}
         options={{ title: 'MCP Servers' }}
+      />
+      <SettingsStack.Screen
+        name="Observability"
+        component={ObservabilityScreen}
+        options={{ title: 'Usage & Health' }}
       />
       <SettingsStack.Screen
         name="Notifications"
