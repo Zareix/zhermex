@@ -32,6 +32,12 @@ services:
       # ZHERMEX_LOG_FORMAT: json
       # Optional: runtimes/CLIs installed automatically via mise on startup
       # ZHERMEX_TOOLS: "bun@latest node@22 jq"
+      # Optional: Debian system packages (e.g. chromium for the bladebro MCP).
+      # Requires starting as root (user: "0:0"): the entrypoint installs packages
+      # then drops privileges to UID 1000 before starting zhermex.
+      # ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation"
+      # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
+    # user: "0:0"  # required only for ZHERMEX_APT_PACKAGES(_FILE)
     volumes:
       - zhermex_data:/data
       # Optional: declarative mise.toml for container tools
@@ -101,6 +107,79 @@ Because `mise` is bundled non-root inside the image (with caches in `/home/zherm
 
   </Tab>
 </Tabs>
+
+### Installing Debian system packages (`ZHERMEX_APT_PACKAGES`)
+
+Some MCP servers require system binaries — for instance, **`bladebro` requires Chrome/Chromium**. Because installing Debian packages needs `root` while the Zhermex image intentionally runs as `zhermex` (`1000:1000`), the entrypoint provides an **opt-in privileged startup phase**:
+
+1. Start the container as root (`user: "0:0"`).
+2. Declare packages via <EnvVar name="ZHERMEX_APT_PACKAGES" /> (space- or comma-separated) and/or <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> (one package per line, `#` for comments).
+3. The entrypoint installs them with `apt-get install -y --no-install-recommends`, then **immediately drops privileges** to `zhermex` (`1000:1000`) via `setpriv` before starting the server — Zhermex itself never runs as root.
+
+<Tabs items={['ZHERMEX_APT_PACKAGES env', 'ZHERMEX_APT_PACKAGES_FILE', 'Build-time (dockerfile_inline)']}>
+  <Tab value="ZHERMEX_APT_PACKAGES env">
+    ```yaml title="compose.yaml"
+    services:
+      zhermex:
+        image: ghcr.io/zareix/zhermex:latest
+        user: '0:0' # only for the startup install phase (dropped afterwards)
+        environment:
+          # bladebro MCP: system browser + virtual display for headful mode
+          ZHERMEX_APT_PACKAGES: 'chromium xvfb fonts-liberation fonts-noto-color-emoji'
+          CHROME_PATH: /usr/bin/chromium
+    ```
+
+  </Tab>
+  <Tab value="ZHERMEX_APT_PACKAGES_FILE">
+    Mount a read-only package list and point <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> to it:
+
+    ```yaml title="compose.yaml"
+    services:
+      zhermex:
+        image: ghcr.io/zareix/zhermex:latest
+        user: '0:0'
+        environment:
+          ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
+          CHROME_PATH: /usr/bin/chromium
+        volumes:
+          - zhermex_data:/data
+          - ./apt-packages.txt:/data/apt-packages.txt:ro
+    ```
+
+    ```text title="apt-packages.txt"
+    # bladebro MCP
+    chromium
+    xvfb
+    fonts-liberation
+    fonts-noto-color-emoji
+    ```
+
+  </Tab>
+  <Tab value="Build-time (dockerfile_inline)">
+    To bake packages into a custom image instead of installing at startup (Docker Compose v2.17+):
+
+    ```yaml title="compose.yaml"
+    services:
+      zhermex:
+        build:
+          dockerfile_inline: |
+            FROM ghcr.io/zareix/zhermex:latest
+            USER root
+            RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+                && rm -rf /var/lib/apt/lists/*
+            USER 1000:1000
+    ```
+
+  </Tab>
+</Tabs>
+
+<Callout type="info" title="Caching & non-root behavior">
+  Packages are only installed on container startup. A SHA-256 marker stored in the container layer
+  (`/var/lib/zhermex/apt-packages.sha256`, outside `/data`) skips reinstallation on plain restarts,
+  while recreating the container (e.g. after an image upgrade) reinstalls them automatically. If the
+  container is not started with `user: "0:0"`, both variables are ignored with a warning in the
+  logs. For tools that do not need Debian system packages, prefer `mise` above (100% non-root).
+</Callout>
 
 ## Standalone binary
 

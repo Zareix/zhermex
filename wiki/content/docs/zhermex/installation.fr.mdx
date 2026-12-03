@@ -32,6 +32,12 @@ services:
       # ZHERMEX_LOG_FORMAT: json
       # Optionnel : outils installés automatiquement via mise au démarrage
       # ZHERMEX_TOOLS: "bun@latest node@22 jq"
+      # Optionnel : paquets Debian système (ex : chromium pour le MCP bladebro).
+      # Nécessite de démarrer en root (user: "0:0") : l'entrypoint installe
+      # les paquets puis abandonne les privilèges vers l'UID 1000.
+      # ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation"
+      # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
+    # user: "0:0"  # requis uniquement pour ZHERMEX_APT_PACKAGES(_FILE)
     volumes:
       - zhermex_data:/data
       # Optionnel : mise.toml déclaratif pour vos runtimes/CLI
@@ -101,6 +107,80 @@ Grâce à `mise` intégré en non-root (caches dans `/home/zhermex/.local`, hors
 
   </Tab>
 </Tabs>
+
+### Installer des paquets système Debian (`ZHERMEX_APT_PACKAGES`)
+
+Certains serveurs MCP nécessitent des binaires système — par exemple, **`bladebro` réclame Chrome/Chromium**. Un paquet Debian ne pouvant pas être installé sans `root` alors que l'image tourne volontairement sous `zhermex` (`1000:1000`), l'entrypoint propose une **phase privilégiée opt-in au démarrage** :
+
+1. Démarrez le conteneur en root (`user: "0:0"`).
+2. Déclarez les paquets via <EnvVar name="ZHERMEX_APT_PACKAGES" /> (séparés par espaces ou virgules) et/ou <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> (un paquet par ligne, `#` pour les commentaires).
+3. L'entrypoint les installe avec `apt-get install -y --no-install-recommends`, puis **abandonne immédiatement les privilèges** vers `zhermex` (`1000:1000`) via `setpriv` avant de lancer le serveur — le processus Zhermex ne tourne jamais en root.
+
+<Tabs items={['Variable ZHERMEX_APT_PACKAGES', 'Fichier ZHERMEX_APT_PACKAGES_FILE', 'Build-time (dockerfile_inline)']}>
+  <Tab value="Variable ZHERMEX_APT_PACKAGES">
+    ```yaml title="compose.yaml"
+    services:
+      zhermex:
+        image: ghcr.io/zareix/zhermex:latest
+        user: '0:0' # uniquement pour la phase d'installation (drop ensuite)
+        environment:
+          # MCP bladebro : navigateur système + display virtuel pour le mode headful
+          ZHERMEX_APT_PACKAGES: 'chromium xvfb fonts-liberation fonts-noto-color-emoji'
+          CHROME_PATH: /usr/bin/chromium
+    ```
+
+  </Tab>
+  <Tab value="Fichier ZHERMEX_APT_PACKAGES_FILE">
+    Montez une liste de paquets en lecture seule et indiquez son chemin via <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> :
+
+    ```yaml title="compose.yaml"
+    services:
+      zhermex:
+        image: ghcr.io/zareix/zhermex:latest
+        user: '0:0'
+        environment:
+          ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
+          CHROME_PATH: /usr/bin/chromium
+        volumes:
+          - zhermex_data:/data
+          - ./apt-packages.txt:/data/apt-packages.txt:ro
+    ```
+
+    ```text title="apt-packages.txt"
+    # MCP bladebro
+    chromium
+    xvfb
+    fonts-liberation
+    fonts-noto-color-emoji
+    ```
+
+  </Tab>
+  <Tab value="Build-time (dockerfile_inline)">
+    Pour figer les paquets dans une image dédiée plutôt qu'au démarrage (Docker Compose v2.17+) :
+
+    ```yaml title="compose.yaml"
+    services:
+      zhermex:
+        build:
+          dockerfile_inline: |
+            FROM ghcr.io/zareix/zhermex:latest
+            USER root
+            RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+                && rm -rf /var/lib/apt/lists/*
+            USER 1000:1000
+    ```
+
+  </Tab>
+</Tabs>
+
+<Callout type="info" title="Comportement & exécution non-root">
+  L'installation n'est jouée qu'au démarrage du conteneur. Un marqueur SHA-256 stocké dans la couche
+  du conteneur (`/var/lib/zhermex/apt-packages.sha256`, hors `/data`) évite de la rejouer sur un
+  simple `restart`, tandis qu'une recréation (mise à jour d'image) la rejoue automatiquement. Si le
+  conteneur n'est pas lancé avec `user: "0:0"`, les deux variables sont ignorées avec un
+  avertissement dans les logs. Pour des outils sans paquet système Debian, préférez `mise` ci-dessus
+  (100 % non-root).
+</Callout>
 
 ## Binaire autonome
 

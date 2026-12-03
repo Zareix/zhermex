@@ -68,6 +68,14 @@ export const envVars: Record<string, EnvVarInfo> = {
     description: 'Custom path to a mounted `mise.toml` file inside the Docker container',
     dockerDefault: '/data/mise.toml',
   },
+  ZHERMEX_APT_PACKAGES: {
+    description:
+      'Space- or comma-separated list of Debian packages installed via `apt-get` on container startup (requires `user: "0:0"`; privileges are dropped to `zhermex` before starting the server)',
+  },
+  ZHERMEX_APT_PACKAGES_FILE: {
+    description:
+      'Path to a mounted text file listing Debian packages (one per line, `#` comments) installed on container startup (requires `user: "0:0"`; privileges are dropped afterwards)',
+  },
   OPENROUTER_API_KEY: {
     description:
       'Example provider API key referenced via `${OPENROUTER_API_KEY}` in `config.yaml` (never written in plaintext to YAML)',

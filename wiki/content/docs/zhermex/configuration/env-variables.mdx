@@ -19,10 +19,12 @@ Zhermex keeps secrets out of YAML files by resolving `${VAR_NAME}` placeholders 
 
 ## Docker container tooling variables
 
-| Variable                              | Description                                                                                 | Default           |
-| :------------------------------------ | :------------------------------------------------------------------------------------------ | :---------------- |
-| <EnvVar name="ZHERMEX_TOOLS" />       | Space- or comma-separated `mise` specs installed on startup (e.g. `bun@latest node@22 jq`). | —                 |
-| <EnvVar name="ZHERMEX_MISE_CONFIG" /> | Path to a declarative `mise.toml` mounted inside the container.                             | `/data/mise.toml` |
+| Variable                                    | Description                                                                                                                               | Default           |
+| :------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------- | :---------------- |
+| <EnvVar name="ZHERMEX_TOOLS" />             | Space- or comma-separated `mise` specs installed on startup (e.g. `bun@latest node@22 jq`).                                               | —                 |
+| <EnvVar name="ZHERMEX_MISE_CONFIG" />       | Path to a declarative `mise.toml` mounted inside the container.                                                                           | `/data/mise.toml` |
+| <EnvVar name="ZHERMEX_APT_PACKAGES" />      | Space- or comma-separated Debian packages installed via `apt-get` on startup (requires `user: "0:0"`; privileges drop to UID 1000 after). | —                 |
+| <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> | Path to a text file listing Debian packages (one per line, `#` for comments) installed on startup (requires `user: "0:0"`).               | —                 |
 
 ## Secret interpolation (`${VAR_NAME}`)
 

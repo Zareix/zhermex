@@ -17,12 +17,14 @@ Zhermex garde les secrets hors des fichiers YAML en résolvant les variables `${
 | <EnvVar name="ZHERMEX_ADMIN_USER" />     | Nom d'utilisateur du premier admin (appliqué uniquement si `global.db` est vide). | —                                             |
 | <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> | Mot de passe initial associé à `ZHERMEX_ADMIN_USER`.                              | —                                             |
 
-## Variables conteneur Docker (`mise`)
+## Variables conteneur Docker
 
-| Variable                              | Description                                                                                                   | Défaut            |
-| :------------------------------------ | :------------------------------------------------------------------------------------------------------------ | :---------------- |
-| <EnvVar name="ZHERMEX_TOOLS" />       | Liste d'outils `mise` installés au démarrage (séparés par espaces ou virgules, ex : `bun@latest node@22 jq`). | —                 |
-| <EnvVar name="ZHERMEX_MISE_CONFIG" /> | Chemin vers un fichier `mise.toml` monté dans le conteneur.                                                   | `/data/mise.toml` |
+| Variable                                    | Description                                                                                                                                               | Défaut            |
+| :------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------- |
+| <EnvVar name="ZHERMEX_TOOLS" />             | Liste d'outils `mise` installés au démarrage (séparés par espaces ou virgules, ex : `bun@latest node@22 jq`).                                             | —                 |
+| <EnvVar name="ZHERMEX_MISE_CONFIG" />       | Chemin vers un fichier `mise.toml` monté dans le conteneur.                                                                                               | `/data/mise.toml` |
+| <EnvVar name="ZHERMEX_APT_PACKAGES" />      | Liste de paquets Debian installés via `apt-get` au démarrage (espaces ou virgules ; requiert `user: "0:0"`, puis abandon des privilèges vers l'UID 1000). | —                 |
+| <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> | Chemin vers un fichier listant les paquets Debian (un par ligne, `#` pour les commentaires) installés au démarrage (requiert `user: "0:0"`).              | —                 |
 
 ## Interpolation des secrets (`${VAR_NAME}`)
 
