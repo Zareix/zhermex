@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -1413,9 +1413,11 @@ mod tests {
                 .enqueue_message(&session.id, &text_parts(&format!("m{i}")))
                 .unwrap();
         }
-        assert!(store
-            .enqueue_message(&session.id, &text_parts("overflow"))
-            .is_err());
+        assert!(
+            store
+                .enqueue_message(&session.id, &text_parts("overflow"))
+                .is_err()
+        );
 
         assert!(store.enqueue_message(&session.id, &[]).is_err());
     }

@@ -164,9 +164,7 @@ impl RunManager {
             .await
             .get(&key)
             .cloned()
-            .ok_or_else(|| {
-                ZhermexError::Conflict("no active run for this session".to_string())
-            })?;
+            .ok_or_else(|| ZhermexError::Conflict("no active run for this session".to_string()))?;
 
         let message_id = Uuid::now_v7().to_string();
         let sender = self
@@ -555,9 +553,11 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                 }
 
                 manager.active_runs.write().await.remove(&run_id);
-                let mut sessions_map = manager.active_sessions.write().await;
-                if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
-                    sessions_map.remove(&key);
+                {
+                    let mut sessions_map = manager.active_sessions.write().await;
+                    if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
+                        sessions_map.remove(&key);
+                    }
                 }
                 manager
                     .steer_channels
@@ -573,17 +573,15 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                 if matches!(terminal_status, Some("completed") | Some("cancelled"))
                     && !is_cron_session(session_record.as_ref())
                     && store.get_session(&session_id).ok().flatten().is_some()
-                {
-                    if let Err(err) =
+                    && let Err(err) =
                         drain_session_queue(&manager, &state, &store, &profile_slug, &session_id)
                             .await
-                    {
-                        tracing::warn!(
-                            error = %err,
-                            session_id = %session_id,
-                            "queue drain failed; message re-queued"
-                        );
-                    }
+                {
+                    tracing::warn!(
+                        error = %err,
+                        session_id = %session_id,
+                        "queue drain failed; message re-queued"
+                    );
                 }
             }
             .instrument(run_span),
@@ -662,10 +660,7 @@ async fn execute_run(
         // cancelled at the same moment.
         let mut steered = false;
         while let Ok(req) = steer_rx.try_recv() {
-            persist_steer(
-                manager, store, profile_slug, session_id, run_id, &req,
-            )
-            .await?;
+            persist_steer(manager, store, profile_slug, session_id, run_id, &req).await?;
             steered = true;
         }
 
@@ -2351,7 +2346,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod steer_tests {
     use super::*;
@@ -2370,7 +2364,12 @@ mod steer_tests {
     impl HangThenDoneProvider {
         fn new() -> (Self, Arc<AtomicUsize>) {
             let calls = Arc::new(AtomicUsize::new(0));
-            (Self { calls: calls.clone() }, calls)
+            (
+                Self {
+                    calls: calls.clone(),
+                },
+                calls,
+            )
         }
     }
 
@@ -2453,7 +2452,11 @@ mod steer_tests {
             eprintln!("DEBUG run {run_id} missing");
         }
         for m in env.store.list_messages(&env.session_id).unwrap() {
-            eprintln!("DEBUG msg user={:?} text={:?}", m.role == MessageRole::User, user_text(&m));
+            eprintln!(
+                "DEBUG msg user={:?} text={:?}",
+                m.role == MessageRole::User,
+                user_text(&m)
+            );
         }
         let events: Vec<_> = env
             .store
@@ -2533,10 +2536,12 @@ mod steer_tests {
             .unwrap();
         assert_eq!(steer_run_id, run.id);
 
-        wait_until(
-            std::time::Duration::from_secs(10),
-            || async { !env.state.run_manager.is_session_running("default", &env.session_id).await },
-        )
+        wait_until(std::time::Duration::from_secs(10), || async {
+            !env.state
+                .run_manager
+                .is_session_running("default", &env.session_id)
+                .await
+        })
         .await
         .unwrap();
 
@@ -2549,13 +2554,17 @@ mod steer_tests {
         assert_eq!(steer_msg.role, MessageRole::User);
         assert_eq!(user_text(steer_msg), "change of plan");
         // Partial assistant output committed before the steer.
-        assert!(messages
-            .iter()
-            .any(|m| m.role == MessageRole::Assistant && user_text(m) == "partial "));
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == MessageRole::Assistant && user_text(m) == "partial ")
+        );
         // The run resumed and produced the post-steer response.
-        assert!(messages
-            .iter()
-            .any(|m| m.role == MessageRole::Assistant && user_text(m) == "resumed"));
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == MessageRole::Assistant && user_text(m) == "resumed")
+        );
         assert!(env.calls.load(Ordering::SeqCst) >= 2);
     }
 
@@ -2584,43 +2593,54 @@ mod steer_tests {
 
         let queued = env
             .store
-            .enqueue_message(&env.session_id, &vec![ContentPart::Text {
-                text: "next instruction".to_string(),
-            }])
+            .enqueue_message(
+                &env.session_id,
+                &[ContentPart::Text {
+                    text: "next instruction".to_string(),
+                }],
+            )
             .unwrap();
         assert_eq!(queued.position, 0);
 
         // Cancelling reaches a terminal state, which drains the queue.
-        assert!(env.state.run_manager.cancel_session("default", &env.session_id).await);
+        assert!(
+            env.state
+                .run_manager
+                .cancel_session("default", &env.session_id)
+                .await
+        );
 
-        wait_until(
-            std::time::Duration::from_secs(10),
-            || async {
-                !env.state
-                    .run_manager
-                    .is_session_running("default", &env.session_id)
-                    .await
-                    && env.calls.load(Ordering::SeqCst) >= 2
-            },
-        )
+        wait_until(std::time::Duration::from_secs(10), || async {
+            !env.state
+                .run_manager
+                .is_session_running("default", &env.session_id)
+                .await
+                && env.calls.load(Ordering::SeqCst) >= 2
+        })
         .await
         .unwrap();
 
-        wait_until(
-            std::time::Duration::from_secs(10),
-            || async { env.store.list_queued_messages(&env.session_id).unwrap().is_empty() },
-        )
+        wait_until(std::time::Duration::from_secs(10), || async {
+            env.store
+                .list_queued_messages(&env.session_id)
+                .unwrap()
+                .is_empty()
+        })
         .await
         .unwrap();
 
-        assert!(env
-            .store
-            .list_messages(&env.session_id)
-            .unwrap()
-            .iter()
-            .any(|m| m.role == MessageRole::User && user_text(m) == "next instruction"));
+        assert!(
+            env.store
+                .list_messages(&env.session_id)
+                .unwrap()
+                .iter()
+                .any(|m| m.role == MessageRole::User && user_text(m) == "next instruction")
+        );
         // The drained run completed on its own.
-        let active = env.store.get_active_run_for_session(&env.session_id).unwrap();
+        let active = env
+            .store
+            .get_active_run_for_session(&env.session_id)
+            .unwrap();
         assert!(active.is_none());
         let _ = run;
     }

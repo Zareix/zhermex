@@ -934,9 +934,7 @@ async fn send_message(
     // Durable queue path (#17): while a run is active, `queue: true` persists
     // the message instead of returning 409. The queue is drained automatically
     // when the run reaches a terminal state.
-    if req.queue.unwrap_or(false)
-        && state.run_manager.is_session_running(&slug, &id).await
-    {
+    if req.queue.unwrap_or(false) && state.run_manager.is_session_running(&slug, &id).await {
         let store = state.profile_store(&slug).await?;
         if store.get_session(&id)?.is_none() {
             return Err(ApiError(ZhermexError::NotFound(format!(
@@ -961,7 +959,11 @@ async fn send_message(
         return Ok((
             StatusCode::ACCEPTED,
             Json(SendMessageResponse {
-                run_id: state.run_manager.active_run_id(&slug, &id).await.unwrap_or_default(),
+                run_id: state
+                    .run_manager
+                    .active_run_id(&slug, &id)
+                    .await
+                    .unwrap_or_default(),
                 message_id: queued.id,
                 queued: Some(true),
                 position: Some(queued.position),
@@ -1159,11 +1161,7 @@ async fn drain_session_queue(
     Path(id): Path<String>,
 ) -> Result<Json<QueueDrainResponse>, ApiError> {
     let slug = auth.active_profile.slug;
-    if state
-        .run_manager
-        .is_session_running(&slug, &id)
-        .await
-    {
+    if state.run_manager.is_session_running(&slug, &id).await {
         return Err(ApiError(ZhermexError::Conflict(
             "a run is already in progress for this session".to_string(),
         )));
