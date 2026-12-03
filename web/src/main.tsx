@@ -1,4 +1,4 @@
-import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister"
+import { createAsyncStoragePersister } from "@tanstack/query-async-storage-persister"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client"
 import { RouterProvider } from "@tanstack/react-router"
@@ -21,7 +21,7 @@ const queryClient = new QueryClient({
 })
 
 // Persisted query cache: powers the desktop offline mode (read-only cached data).
-const persister = createSyncStoragePersister({
+const persister = createAsyncStoragePersister({
   storage: window.localStorage,
   key: "zhermex:query-cache",
 })

@@ -12,8 +12,12 @@ function useIsOnline(): boolean {
 }
 
 function isNetworkError(err: unknown): boolean {
-  // 599 is the desktop proxy's "server unreachable" pseudo status
-  if (err instanceof ApiClientError) return err.status === 599
+  if (err instanceof ApiClientError) {
+    // 599 is the desktop proxy's "server unreachable" pseudo status;
+    // 502-504 are gateway errors from a proxy in front of a down server;
+    // 404 means the upstream route is gone (server fully down behind a proxy).
+    return err.status === 599 || err.status === 404 || (err.status >= 502 && err.status <= 504)
+  }
   return true
 }
 

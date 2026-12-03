@@ -347,6 +347,9 @@ function AppShell() {
     queryKey: ["auth-status"],
     queryFn: api.authStatus,
     retry: false,
+    // OfflineBanner passively observes this key: keep it fresh to detect a
+    // server that goes down while the window stays open.
+    refetchInterval: 15_000,
   })
 
   const healthQuery = useQuery({
