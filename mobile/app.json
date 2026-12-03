@@ -1,5 +1,9 @@
 {
   "name": "Zhermex",
+  "ios": {
+    "project": "ios/Zhermex.xcodeproj",
+    "scheme": "Zhermex"
+  },
   "modules": [
     "Modules/*",
     "node_modules/nitro-ui-glass"

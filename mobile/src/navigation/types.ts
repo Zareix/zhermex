@@ -13,6 +13,7 @@ export type ChatStackParamList = {
     title: string
     fromChat?: boolean
   }
+  SendChoice: undefined
   ModelPicker: {
     sessionId?: string
     currentModel?: string | null

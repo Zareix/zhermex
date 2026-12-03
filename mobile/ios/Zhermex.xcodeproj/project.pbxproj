@@ -14,28 +14,28 @@
 
 /* Begin PBXFileReference section */
 		AABBCCDD0000000000000001 /* ../.nitro/NitroUI.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ../.nitro/NitroUI.xcconfig; sourceTree = "<group>"; };
-		B85AA9E8305B1D50002C8DF6 /* NitroUI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NitroUI.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B85AA9E8305B1D50002C8DF6 /* Zhermex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Zhermex.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B8A55E023070000000000001 /* NitroUIImages.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = NitroUIImages.xcassets; sourceTree = DERIVED_FILE_DIR; };
 		B8A55E023070000000000002 /* NitroUIFramework.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = NitroUIFramework.c; sourceTree = DERIVED_FILE_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		B85AA9FA305B1D52002C8DF6 /* Exceptions for "NitroUI" folder in "NitroUI" target */ = {
+		B85AA9FA305B1D52002C8DF6 /* Exceptions for "Zhermex" folder in "Zhermex" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
-			target = B85AA9E7305B1D50002C8DF6 /* NitroUI */;
+			target = B85AA9E7305B1D50002C8DF6 /* Zhermex */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		B85AA9EA305B1D50002C8DF6 /* NitroUI */ = {
+		B85AA9EA305B1D50002C8DF6 /* Zhermex */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				B85AA9FA305B1D52002C8DF6 /* Exceptions for "NitroUI" folder in "NitroUI" target */,
+				B85AA9FA305B1D52002C8DF6 /* Exceptions for "Zhermex" folder in "Zhermex" target */,
 			);
-			path = NitroUI;
+			path = Zhermex;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -63,7 +63,7 @@
 			children = (
 				B8A55E023070000000000002 /* NitroUIFramework.c */,
 				B8A55E023070000000000001 /* NitroUIImages.xcassets */,
-				B85AA9EA305B1D50002C8DF6 /* NitroUI */,
+				B85AA9EA305B1D50002C8DF6 /* Zhermex */,
 				B85AA9E9305B1D50002C8DF6 /* Products */,
 				56E86E6830C0B70A002E4EA3 /* Recovered References */,
 			);
@@ -72,7 +72,7 @@
 		B85AA9E9305B1D50002C8DF6 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				B85AA9E8305B1D50002C8DF6 /* NitroUI.app */,
+				B85AA9E8305B1D50002C8DF6 /* Zhermex.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,9 +80,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		B85AA9E7305B1D50002C8DF6 /* NitroUI */ = {
+		B85AA9E7305B1D50002C8DF6 /* Zhermex */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = B85AA9FB305B1D52002C8DF6 /* Build configuration list for PBXNativeTarget "NitroUI" */;
+			buildConfigurationList = B85AA9FB305B1D52002C8DF6 /* Build configuration list for PBXNativeTarget "Zhermex" */;
 			buildPhases = (
 				B8F1E2D3307A1B2C00C4D5E6 /* Bundle JavaScript */,
 				B85AA9E4305B1D50002C8DF6 /* Sources */,
@@ -92,14 +92,14 @@
 			buildRules = (
 			);
 			fileSystemSynchronizedGroups = (
-				B85AA9EA305B1D50002C8DF6 /* NitroUI */,
+				B85AA9EA305B1D50002C8DF6 /* Zhermex */,
 			);
-			name = NitroUI;
+			name = Zhermex;
 			packageProductDependencies = (
 				B85AAA01305B23CA002C8DF6 /* NitroUIApp */,
 			);
-			productName = NitroUI;
-			productReference = B85AA9E8305B1D50002C8DF6 /* NitroUI.app */;
+			productName = Zhermex;
+			productReference = B85AA9E8305B1D50002C8DF6 /* Zhermex.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -117,7 +117,7 @@
 					};
 				};
 			};
-			buildConfigurationList = B85AA9E3305B1D50002C8DF6 /* Build configuration list for PBXProject "NitroUI" */;
+			buildConfigurationList = B85AA9E3305B1D50002C8DF6 /* Build configuration list for PBXProject "Zhermex" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -134,7 +134,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				B85AA9E7305B1D50002C8DF6 /* NitroUI */,
+				B85AA9E7305B1D50002C8DF6 /* Zhermex */,
 			);
 		};
 /* End PBXProject section */
@@ -175,7 +175,7 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		B85AA9FC305B1D52002C8DF6 /* Debug configuration for PBXNativeTarget "NitroUI" */ = {
+		B85AA9FC305B1D52002C8DF6 /* Debug configuration for PBXNativeTarget "Zhermex" */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = AABBCCDD0000000000000001 /* ../.nitro/NitroUI.xcconfig */;
 			buildSettings = {
@@ -184,7 +184,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = KC74NH6SS8;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = NitroUI/Info.plist;
+				INFOPLIST_FILE = Zhermex/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Zhermex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -209,7 +209,7 @@
 			};
 			name = Debug;
 		};
-		B85AA9FD305B1D52002C8DF6 /* Release configuration for PBXNativeTarget "NitroUI" */ = {
+		B85AA9FD305B1D52002C8DF6 /* Release configuration for PBXNativeTarget "Zhermex" */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = AABBCCDD0000000000000001 /* ../.nitro/NitroUI.xcconfig */;
 			buildSettings = {
@@ -218,7 +218,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = KC74NH6SS8;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_FILE = NitroUI/Info.plist;
+				INFOPLIST_FILE = Zhermex/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Zhermex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -243,7 +243,7 @@
 			};
 			name = Release;
 		};
-		B85AA9FE305B1D52002C8DF6 /* Debug configuration for PBXProject "NitroUI" */ = {
+		B85AA9FE305B1D52002C8DF6 /* Debug configuration for PBXProject "Zhermex" */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = AABBCCDD0000000000000001 /* ../.nitro/NitroUI.xcconfig */;
 			buildSettings = {
@@ -307,7 +307,7 @@
 			};
 			name = Debug;
 		};
-		B85AA9FF305B1D52002C8DF6 /* Release configuration for PBXProject "NitroUI" */ = {
+		B85AA9FF305B1D52002C8DF6 /* Release configuration for PBXProject "Zhermex" */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = AABBCCDD0000000000000001 /* ../.nitro/NitroUI.xcconfig */;
 			buildSettings = {
@@ -367,19 +367,19 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		B85AA9E3305B1D50002C8DF6 /* Build configuration list for PBXProject "NitroUI" */ = {
+		B85AA9E3305B1D50002C8DF6 /* Build configuration list for PBXProject "Zhermex" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				B85AA9FE305B1D52002C8DF6 /* Debug configuration for PBXProject "NitroUI" */,
-				B85AA9FF305B1D52002C8DF6 /* Release configuration for PBXProject "NitroUI" */,
+				B85AA9FE305B1D52002C8DF6 /* Debug configuration for PBXProject "Zhermex" */,
+				B85AA9FF305B1D52002C8DF6 /* Release configuration for PBXProject "Zhermex" */,
 			);
 			defaultConfigurationName = Release;
 		};
-		B85AA9FB305B1D52002C8DF6 /* Build configuration list for PBXNativeTarget "NitroUI" */ = {
+		B85AA9FB305B1D52002C8DF6 /* Build configuration list for PBXNativeTarget "Zhermex" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				B85AA9FC305B1D52002C8DF6 /* Debug configuration for PBXNativeTarget "NitroUI" */,
-				B85AA9FD305B1D52002C8DF6 /* Release configuration for PBXNativeTarget "NitroUI" */,
+				B85AA9FC305B1D52002C8DF6 /* Debug configuration for PBXNativeTarget "Zhermex" */,
+				B85AA9FD305B1D52002C8DF6 /* Release configuration for PBXNativeTarget "Zhermex" */,
 			);
 			defaultConfigurationName = Release;
 		};

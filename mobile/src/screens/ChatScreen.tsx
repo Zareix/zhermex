@@ -7,6 +7,7 @@ import {
   Image,
   Keyboard,
   List,
+  LongPressGestureRecognizer,
   TapGestureRecognizer,
   Text,
   TextInput,
@@ -23,12 +24,14 @@ import type {
   ContentPart,
   LiveToolCall,
   MessageRecord,
+  QueuedMessageRecord,
   RunRecord,
   SessionRecord,
 } from "../api/types";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import { CollapsibleBlock } from "../components/CollapsibleBlock";
+import { GlassButton } from "../components/GlassButton";
 import { MarkdownView } from "../components/MarkdownView";
 import { chatBridge } from "../lib/chatBridge";
 import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
@@ -76,8 +79,18 @@ type ChatRowTypes = {
   anchor: { epoch: number };
 };
 
-function createChatSource() {
-  return createListDataSource<ChatRowTypes>({
+/** Plain text preview of a queued message's first text part. */
+function queuedPreview(q: QueuedMessageRecord): string {
+  return (
+    q.parts
+      .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
+      .map((p) => p.text)
+      .join(" ")
+      .trim() || "(attachment)"
+  );
+}
+
+function createChatSource() {  return createListDataSource<ChatRowTypes>({
     isContentEqualByType: {
       summary: (a, b) => a.data.summary === b.data.summary && a.data.open === b.data.open,
       user: (a, b) => a.data.id === b.data.id && a.data.text === b.data.text,
@@ -131,6 +144,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
   );
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [queue, setQueue] = useState<QueuedMessageRecord[]>([]);
   const [initialAfterSeq, setInitialAfterSeq] = useState(0);
   const [initialActiveRunId, setInitialActiveRunId] = useState<string | null>(null);
   const [initialRunStartedAt, setInitialRunStartedAt] = useState<string | null>(null);
@@ -146,6 +160,11 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
   const inputRef = useRef<NativeTextInput | null>(null);
   const handledNonceRef = useRef<string | undefined>(undefined);
+  const handleSendRef = useRef<(() => void) | null>(null);
+  const handleQueueRef = useRef<(() => void) | null>(null);
+  // Render-fresh "is a run active" flag, read from sendText without being in
+  // its dependency list.
+  const runningRef = useRef(false);
   const expandedRef = useRef(expandedBlocks);
   expandedRef.current = expandedBlocks;
   const keyboardOpenRef = useRef(keyboardInset > 0);
@@ -178,6 +197,16 @@ export function ChatScreen({ route }: ChatScreenProps) {
       });
   }, []);
 
+  const fetchQueue = useCallback(() => {
+    if (!sessionId) return;
+    void zhermexApi
+      .getSessionQueue(sessionId)
+      .then(setQueue)
+      .catch(() => {
+        // Non-fatal
+      });
+  }, [sessionId]);
+
   useEffect(() => {
     loadDefaultModel();
   }, [loadDefaultModel]);
@@ -189,9 +218,20 @@ export function ChatScreen({ route }: ChatScreenProps) {
     });
   }, []);
 
+  useEffect(() => {
+    return chatBridge.subscribeSendChoice((choice) => {
+      if (choice === "steer") {
+        void handleSendRef.current?.();
+      } else {
+        void handleQueueRef.current?.();
+      }
+    });
+  }, []);
+
   const loadSessionDetail = useCallback(
     async (id: string, bumpAnchor = false) => {
       try {
+        fetchQueue();
         const detail = await zhermexApi.getSession(id);
         setSession(detail.session);
         setPendingModelOverride(detail.session.model_override);
@@ -214,7 +254,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         setLoading(false);
       }
     },
-    [navigation],
+    [fetchQueue, navigation],
   );
 
   useEffect(() => {
@@ -237,6 +277,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
   const refreshMessages = useCallback(() => {
     if (!sessionId) return;
+    fetchQueue();
     void zhermexApi
       .getSession(sessionId)
       .then((detail) => {
@@ -251,7 +292,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
       .catch(() => {
         // Keep current messages on transient refresh failure
       });
-  }, [navigation, sessionId]);
+  }, [fetchQueue, navigation, sessionId]);
 
   const stream = useSessionStream({
     sessionId,
@@ -260,6 +301,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
     initialActiveRunId,
     initialRunStartedAt,
     onMessageCommitted: refreshMessages,
+    onQueueChanged: fetchQueue,
     onSessionUpdated: (ev) => {
       if (ev.target_session_id === sessionId) {
         if (ev.title) {
@@ -550,6 +592,12 @@ export function ChatScreen({ route }: ChatScreenProps) {
         setMessages((prev) => [...prev, optimisticMessage]);
         setAnchorEpoch((e) => e + 1);
 
+        if (runningRef.current && targetSessionId) {
+          // Steer the active run instead of failing with 409 (issue #16).
+          await zhermexApi.steerSession(targetSessionId, text);
+          return;
+        }
+
         const sent = await zhermexApi.sendMessage(targetSessionId, text);
         setInitialActiveRunId(sent.run_id);
       } catch (err) {
@@ -566,6 +614,54 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const handleSend = useCallback(async () => {
     await sendText(draft);
   }, [draft, sendText]);
+
+  // Queue the draft for after the current run (issue #17).
+  const handleQueue = useCallback(async () => {
+    const text = draft.trim();
+    if (text.length === 0 || !sessionId) return;
+    setDraft("");
+    inputRef.current?.setText("");
+    await Keyboard.dismiss();
+    try {
+      await zhermexApi.sendMessage(sessionId, text, { queue: true });
+      fetchQueue();
+    } catch (err) {
+      setError(formatNetworkError(err));
+      setDraft(text);
+      inputRef.current?.setText(text);
+    }
+  }, [draft, fetchQueue, sessionId]);
+
+  const removeQueued = useCallback(
+    async (messageId: string) => {
+      if (!sessionId) return;
+      try {
+        await zhermexApi.deleteQueuedMessage(sessionId, messageId);
+        fetchQueue();
+      } catch (err) {
+        setError(formatNetworkError(err));
+      }
+    },
+    [fetchQueue, sessionId],
+  );
+
+  const sendQueued = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      await zhermexApi.drainSessionQueue(sessionId);
+      fetchQueue();
+    } catch (err) {
+      setError(formatNetworkError(err));
+    }
+  }, [fetchQueue, sessionId]);
+
+  handleSendRef.current = () => {
+    void handleSend();
+  };
+  handleQueueRef.current = () => {
+    void handleQueue();
+  };
+  runningRef.current = Boolean(stream.isRunning && stream.activeRunId);
 
   useEffect(() => {
     const nonce = route.params?.nonce;
@@ -649,17 +745,50 @@ export function ChatScreen({ route }: ChatScreenProps) {
     return [tap];
   }, [activeModel, navigation, sessionId]);
 
+  const queueChipGestures = useMemo(() => {
+    const map = new Map<string, TapGestureRecognizer[]>();
+    for (const q of queue) {
+      const tap = new TapGestureRecognizer();
+      tap.onTap = () => {
+        void removeQueued(q.id);
+      };
+      map.set(q.id, [tap]);
+    }
+    return map;
+  }, [queue, removeQueued]);
+
   const actionButtonTap = useMemo(() => {
     const tap = new TapGestureRecognizer();
     tap.onTap = () => {
       if (isRunningRun) {
-        void handleCancel();
+        if (draft.trim().length > 0) {
+          // Tap while running steers the active run (issue #16).
+          void handleSend();
+        } else {
+          void handleCancel();
+        }
       } else if (canSend) {
         void handleSend();
       }
     };
     return [tap];
-  }, [canSend, handleCancel, handleSend, isRunningRun]);
+  }, [canSend, draft, handleCancel, handleSend, isRunningRun]);
+
+  const actionButtonLongPress = useMemo(() => {
+    const press = new LongPressGestureRecognizer();
+    press.minimumPressDuration = 0.5;
+    press.onLongPress = () => {
+      if (isRunningRun && draft.trim().length > 0) {
+        navigation.push("SendChoice");
+      }
+    };
+    return [press];
+  }, [draft, isRunningRun, navigation]);
+
+  const actionButtonGestures = useMemo(
+    () => [...actionButtonTap, ...actionButtonLongPress],
+    [actionButtonLongPress, actionButtonTap],
+  );
 
   const renderers = useMemo<ListRenderers<ChatRowTypes>>(
     () => ({
@@ -889,6 +1018,61 @@ export function ChatScreen({ route }: ChatScreenProps) {
             paddingHorizontal: 12,
           }}
         >
+          {queue.length > 0 && (
+            <View
+              layout={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 6,
+                alignItems: "center",
+                marginBottom: 8,
+              }}
+            >
+              {queue.map((q) => (
+                <View
+                  key={q.id}
+                  layout={{ paddingHorizontal: 10, paddingVertical: 6 }}
+                  style={{
+                    background: colors.surfaceMuted,
+                    cornerRadius: 14,
+                  }}
+                >
+                  <View
+                    layout={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <Text
+                      fontSize={12}
+                      color={colors.text}
+                      numberOfLines={1}
+                      layout={{ maxWidth: 160, flexShrink: 1 }}
+                    >
+                      {queuedPreview(q)}
+                    </Text>
+                    <View
+                      layout={{ paddingHorizontal: 3 }}
+                      gestureRecognizers={queueChipGestures.get(q.id) ?? []}
+                    >
+                      <Text fontSize={13} color={colors.textMuted}>
+                        ×
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              ))}
+              {!stream.isRunning && (
+                <GlassButton
+                  label={`Send queued (${queue.length})`}
+                  compact
+                  onPress={() => void sendQueued()}
+                />
+              )}
+            </View>
+          )}
+
           <TextInput
             ref={inputRef}
             multiline
@@ -962,7 +1146,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 alignItems: "center",
                 justifyContent: "center",
               }}
-              gestureRecognizers={actionButtonTap}
+              gestureRecognizers={actionButtonGestures}
             >
               <Image
                 image={isRunningRun ? stopIcon : arrowUpIcon}

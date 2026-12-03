@@ -53,7 +53,7 @@ import {
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
-import { ApiClientError, type MessageRecord, api } from "@/lib/api"
+import { ApiClientError, type MessageRecord, type QueuedMessageRecord, api } from "@/lib/api"
 import { formatElapsedSince, formatTurnDuration } from "@/lib/duration"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
 
@@ -270,6 +270,17 @@ function LiveTurnTimer({ startedAt }: { startedAt: string | null }) {
   )
 }
 
+/** Plain text preview of a queued message's first text part. */
+function queuedText(q: QueuedMessageRecord): string {
+  return (
+    q.parts
+      .filter((p) => p.type === "text")
+      .map((p) => p.text)
+      .join(" ")
+      .trim() || "(attachment)"
+  )
+}
+
 function MessageRow({
   message,
   toolResultMap,
@@ -362,9 +373,11 @@ interface PromptComposerProps {
   value: string
   onChange: (value: string) => void
   onSubmit: () => void
+  onQueue?: () => void
   onStop?: () => void
   isRunning?: boolean
   isSubmitting?: boolean
+  isSteering?: boolean
   error?: string | null
   placeholder?: string
   provider?: string
@@ -377,9 +390,11 @@ function PromptComposer({
   value,
   onChange,
   onSubmit,
+  onQueue,
   onStop,
   isRunning = false,
   isSubmitting = false,
+  isSteering = false,
   error,
   placeholder = "Message Zhermex...",
   provider = "",
@@ -390,9 +405,21 @@ function PromptComposer({
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault()
-      onSubmit()
+      if (e.metaKey || e.ctrlKey) {
+        if (onQueue) {
+          onQueue()
+        } else {
+          onSubmit()
+        }
+      } else {
+        onSubmit()
+      }
     }
   }
+
+  const queueHint = onQueue
+    ? "Enter to send · Cmd/Ctrl+Enter to queue"
+    : "Enter to send · Shift+Enter for newline"
 
   return (
     <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-6 md:pb-5">
@@ -414,8 +441,9 @@ function PromptComposer({
               value={value}
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={onKeyDown}
-              disabled={isRunning}
-              placeholder={isRunning ? "Agent is running..." : placeholder}
+              placeholder={
+                isSteering ? "Steering..." : isRunning ? "Steer the agent..." : placeholder
+              }
               className="max-h-40 min-h-12 px-3 pt-2.5 pb-1"
             />
             <InputGroupAddon align="block-end" className="justify-between gap-2 pt-1 pb-2">
@@ -430,33 +458,37 @@ function PromptComposer({
                   />
                 )}
                 <InputGroupText className="hidden text-[11px] sm:inline">
-                  Enter to send · Shift+Enter for newline
+                  {queueHint}
                 </InputGroupText>
               </div>
-              {isRunning && onStop ? (
-                <InputGroupButton
-                  type="button"
-                  variant="destructive"
-                  size="icon-sm"
-                  className="ml-auto rounded-full"
-                  title="Stop generation"
-                  aria-label="Stop generation"
-                  onClick={onStop}
-                >
-                  <StopIcon className="size-4" weight="fill" />
-                </InputGroupButton>
-              ) : (
-                <InputGroupButton
-                  type="submit"
-                  variant="default"
-                  size="icon-sm"
-                  className="ml-auto rounded-full"
-                  disabled={!value.trim() || isSubmitting}
-                  aria-label="Send message"
-                >
-                  <ArrowUpIcon className="size-4" weight="bold" />
-                </InputGroupButton>
-              )}
+              <div className="ml-auto flex items-center gap-1.5">
+                {isRunning && onStop && (
+                  <InputGroupButton
+                    type="button"
+                    variant="destructive"
+                    size="icon-sm"
+                    className="rounded-full"
+                    title="Stop generation"
+                    aria-label="Stop generation"
+                    onClick={onStop}
+                  >
+                    <StopIcon className="size-4" weight="fill" />
+                  </InputGroupButton>
+                )}
+                {(!isRunning || value.trim()) && (
+                  <InputGroupButton
+                    type="submit"
+                    variant="default"
+                    size="icon-sm"
+                    className="rounded-full"
+                    disabled={!value.trim() || isSubmitting}
+                    title={isRunning ? "Steer now" : "Send message"}
+                    aria-label={isRunning ? "Steer now" : "Send message"}
+                  >
+                    <ArrowUpIcon className="size-4" weight="bold" />
+                  </InputGroupButton>
+                )}
+              </div>
             </InputGroupAddon>
           </InputGroup>
         </form>
@@ -546,10 +578,16 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const { scrollToEnd } = useMessageScroller()
   const [draft, setDraft] = useState("")
   const [sendError, setSendError] = useState<string | null>(null)
+  const [steering, setSteering] = useState(false)
 
   const detailQuery = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
+  })
+
+  const queueQuery = useQuery({
+    queryKey: ["session-queue", sessionId],
+    queryFn: () => api.getSessionQueue(sessionId),
   })
 
   const configQuery = useQuery({
@@ -589,6 +627,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     initialRunStartedAt: detailQuery.data?.active_run?.started_at ?? null,
     onMessageCommitted: () => {
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      setSteering(false)
     },
     onSessionUpdated: (ev) => {
       queryClient.invalidateQueries({ queryKey: ["sessions"] })
@@ -620,6 +659,11 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     onRunSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
       queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
+      setSteering(false)
+    },
+    onQueueChanged: () => {
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
     },
   })
 
@@ -637,11 +681,58 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     },
   })
 
+  const steerMutation = useMutation({
+    mutationFn: (content: string) => api.steerSession(sessionId, content),
+    onSuccess: () => {
+      setDraft("")
+      setSendError(null)
+      setSteering(true)
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      requestAnimationFrame(() => scrollToEnd({ behavior: "smooth" }))
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to steer the run")
+    },
+  })
+
+  const queueMutation = useMutation({
+    mutationFn: (content: string) => api.sendMessage(sessionId, content, { queue: true }),
+    onSuccess: () => {
+      setDraft("")
+      setSendError(null)
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to queue message")
+    },
+  })
+
+  const removeQueuedMutation = useMutation({
+    mutationFn: (messageId: string) => api.deleteQueuedMessage(sessionId, messageId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] }),
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to remove message")
+    },
+  })
+
+  const drainQueueMutation = useMutation({
+    mutationFn: () => api.drainSessionQueue(sessionId),
+    onSuccess: () => {
+      setSendError(null)
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to send queued messages")
+    },
+  })
+
   const cancelMutation = useMutation({
     mutationFn: (runId: string) => api.cancelRun(runId),
   })
 
   const messages = detailQuery.data?.messages ?? []
+  const queuedMessages = queueQuery.data ?? []
 
   const toolResultMap = useMemo(() => {
     const map = new Map<string, { content: string; is_error: boolean }>()
@@ -750,8 +841,22 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
 
   const submit = () => {
     const trimmed = draft.trim()
-    if (!trimmed || sendMutation.isPending || isRunning) return
-    sendMutation.mutate(trimmed)
+    if (!trimmed || sendMutation.isPending) return
+    if (isRunning) {
+      steerMutation.mutate(trimmed)
+    } else {
+      sendMutation.mutate(trimmed)
+    }
+  }
+
+  const queueIt = () => {
+    const trimmed = draft.trim()
+    if (!trimmed) return
+    if (isRunning) {
+      queueMutation.mutate(trimmed)
+    } else {
+      submit()
+    }
   }
 
   return (
@@ -827,14 +932,80 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         />
       </MessageScroller>
 
+      {/* Durable queue (issue #17) */}
+      {queuedMessages.length > 0 && (
+        <div className="shrink-0 px-4 pt-2 md:px-6">
+          <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-1.5">
+            {queuedMessages.map((q, idx) => (
+              <div
+                key={q.id}
+                className="flex items-center gap-1 rounded-full bg-muted py-1 pr-1 pl-2.5 text-xs"
+              >
+                <span className="max-w-48 truncate">{queuedText(q)}</span>
+                <button
+                  type="button"
+                  className="rounded-full px-1 hover:bg-background/60 disabled:opacity-30"
+                  aria-label="Move up"
+                  disabled={idx === 0}
+                  onClick={() =>
+                    api.reorderQueuedMessage(sessionId, q.id, idx - 1).then(() =>
+                      queryClient.invalidateQueries({
+                        queryKey: ["session-queue", sessionId],
+                      }),
+                    )
+                  }
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="rounded-full px-1 hover:bg-background/60 disabled:opacity-30"
+                  aria-label="Move down"
+                  disabled={idx === queuedMessages.length - 1}
+                  onClick={() =>
+                    api.reorderQueuedMessage(sessionId, q.id, idx + 1).then(() =>
+                      queryClient.invalidateQueries({
+                        queryKey: ["session-queue", sessionId],
+                      }),
+                    )
+                  }
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  className="rounded-full px-1 hover:bg-background/60"
+                  aria-label="Remove queued message"
+                  onClick={() => removeQueuedMutation.mutate(q.id)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {!isRunning && (
+              <button
+                type="button"
+                className="rounded-full bg-primary/15 px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary/25"
+                onClick={() => drainQueueMutation.mutate()}
+                disabled={drainQueueMutation.isPending}
+              >
+                Send queued ({queuedMessages.length})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Error + Composer */}
       <PromptComposer
         value={draft}
         onChange={setDraft}
         onSubmit={submit}
+        onQueue={queueIt}
         onStop={effectiveRunId ? () => cancelMutation.mutate(effectiveRunId) : undefined}
         isRunning={isRunning}
         isSubmitting={sendMutation.isPending}
+        isSteering={steering}
         error={displayError}
         provider={defaultProvider}
         selectedModel={session.model_override ?? defaultModel}

@@ -27,6 +27,8 @@ interface UseSessionStreamOptions {
   onSessionUpdated?: (ev: Extract<SessionEvent, { type: 'session_updated' }>) => void
   onSessionDeleted?: (ev: Extract<SessionEvent, { type: 'session_deleted' }>) => void
   onRunSettled: () => void
+  /** Fired on steer/queue events so clients can refetch the durable queue. */
+  onQueueChanged?: () => void
 }
 
 export function useSessionStream({
@@ -39,6 +41,7 @@ export function useSessionStream({
   onSessionUpdated,
   onSessionDeleted,
   onRunSettled,
+  onQueueChanged,
 }: UseSessionStreamOptions): LiveStreamState {
   const [state, setState] = useState<LiveStreamState>(() => ({
     ...INITIAL_STATE,
@@ -57,6 +60,8 @@ export function useSessionStream({
   onSessionUpdatedRef.current = onSessionUpdated
   const onSessionDeletedRef = useRef(onSessionDeleted)
   onSessionDeletedRef.current = onSessionDeleted
+  const onQueueChangedRef = useRef(onQueueChanged)
+  onQueueChangedRef.current = onQueueChanged
 
   useEffect(() => {
     if (!enabled || !sessionId) {
@@ -182,6 +187,14 @@ export function useSessionStream({
           break
         case 'context_compacted':
           onMessageCommittedRef.current?.()
+          break
+        case 'run_steered':
+          // The steering user message is committed right after; nothing to do.
+          break
+        case 'message_queued':
+        case 'message_dequeued':
+        case 'queue_drained':
+          onQueueChangedRef.current?.()
           break
         case 'session_updated':
           onSessionUpdatedRef.current?.(ev)

@@ -425,6 +425,26 @@ export interface SessionDetailResponse {
 export interface SendMessageResponse {
   run_id: string
   message_id: string
+  queued?: boolean
+  position?: number
+}
+
+export interface SteerResponse {
+  run_id: string
+  message_id: string
+}
+
+export interface QueuedMessageRecord {
+  id: string
+  session_id: string
+  position: number
+  parts: ContentPart[]
+  created_at: string
+}
+
+export interface QueueDrainResponse {
+  drained: boolean
+  run_id?: string | null
 }
 
 export type SessionEvent = {
@@ -452,6 +472,10 @@ export type SessionEvent = {
   | { type: 'run_completed'; usage: TokenUsage | null; duration_ms?: number }
   | { type: 'run_failed'; error: string }
   | { type: 'run_cancelled' }
+  | { type: 'run_steered'; message_id: string }
+  | { type: 'message_queued'; message_id: string; position: number }
+  | { type: 'message_dequeued'; message_id: string; position: number }
+  | { type: 'queue_drained'; message_id: string; position: number }
 )
 
 export interface LiveToolCall {

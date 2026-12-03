@@ -124,6 +124,26 @@ export interface SessionDetailResponse {
 export interface SendMessageResponse {
   run_id: string
   message_id: string
+  queued?: boolean
+  position?: number
+}
+
+export interface SteerResponse {
+  run_id: string
+  message_id: string
+}
+
+export interface QueuedMessageRecord {
+  id: string
+  session_id: string
+  position: number
+  parts: ContentPart[]
+  created_at: string
+}
+
+export interface QueueDrainResponse {
+  drained: boolean
+  run_id?: string | null
 }
 
 export type MemoryTarget = "memory" | "user" | "soul"
@@ -522,6 +542,10 @@ export type SessionEvent = {
   | { type: "run_completed"; usage: TokenUsage | null; duration_ms?: number }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }
+  | { type: "run_steered"; message_id: string }
+  | { type: "message_queued"; message_id: string; position: number }
+  | { type: "message_dequeued"; message_id: string; position: number }
+  | { type: "queue_drained"; message_id: string; position: number }
 )
 
 export interface CompactSessionResponse {
@@ -652,11 +676,27 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteSession: (id: string) => request<void>(`/sessions/${id}`, { method: "DELETE" }),
-  sendMessage: (sessionId: string, content: string) =>
+  sendMessage: (sessionId: string, content: string, opts?: { queue?: boolean }) =>
     request<SendMessageResponse>(`/sessions/${sessionId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content, queue: opts?.queue }),
+    }),
+  steerSession: (sessionId: string, content: string) =>
+    request<SteerResponse>(`/sessions/${sessionId}/steer`, {
       method: "POST",
       body: JSON.stringify({ content }),
     }),
+  getSessionQueue: (sessionId: string) =>
+    request<QueuedMessageRecord[]>(`/sessions/${sessionId}/queue`),
+  deleteQueuedMessage: (sessionId: string, messageId: string) =>
+    request<void>(`/sessions/${sessionId}/queue/${messageId}`, { method: "DELETE" }),
+  reorderQueuedMessage: (sessionId: string, messageId: string, position: number) =>
+    request<QueuedMessageRecord[]>(`/sessions/${sessionId}/queue/${messageId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ position }),
+    }),
+  drainSessionQueue: (sessionId: string) =>
+    request<QueueDrainResponse>(`/sessions/${sessionId}/queue`, { method: "POST" }),
   cancelRun: (runId: string) =>
     request<{ cancelled: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
   getMemory: (target: MemoryTarget) => request<MemoryResponse>(`/memory/${target}`),

@@ -18,7 +18,10 @@ import type {
   MemoryTarget,
   ProfileRecord,
   ProviderModelsResponse,
+  QueuedMessageRecord,
+  QueueDrainResponse,
   SendMessageResponse,
+  SteerResponse,
   SessionDetailResponse,
   SessionListItem,
   SessionRecord,
@@ -210,10 +213,38 @@ export const zhermexApi = {
       method: 'POST',
     }),
 
-  sendMessage: (sessionId: string, content: string) =>
+  sendMessage: (sessionId: string, content: string, opts?: { queue?: boolean }) =>
     request<SendMessageResponse>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
+      body: { content, queue: opts?.queue },
+    }),
+
+  steerSession: (sessionId: string, content: string) =>
+    request<SteerResponse>(`/sessions/${encodeURIComponent(sessionId)}/steer`, {
+      method: 'POST',
       body: { content },
+    }),
+
+  getSessionQueue: (sessionId: string) =>
+    request<QueuedMessageRecord[]>(`/sessions/${encodeURIComponent(sessionId)}/queue`),
+
+  deleteQueuedMessage: (sessionId: string, messageId: string) =>
+    request<void>(`/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(messageId)}`, {
+      method: 'DELETE',
+    }),
+
+  reorderQueuedMessage: (sessionId: string, messageId: string, position: number) =>
+    request<QueuedMessageRecord[]>(
+      `/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        body: { position },
+      },
+    ),
+
+  drainSessionQueue: (sessionId: string) =>
+    request<QueueDrainResponse>(`/sessions/${encodeURIComponent(sessionId)}/queue`, {
+      method: 'POST',
     }),
 
   cancelRun: (runId: string) =>

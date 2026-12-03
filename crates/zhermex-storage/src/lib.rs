@@ -13,4 +13,6 @@ pub use crons::{
     UpdateCronInput, compute_next_run,
 };
 pub use global::{AuthTokenRecord, GlobalStore, ProfileRecord, UserRecord, UserRole};
-pub use state::{MessageRecord, ProfileStore, RunRecord, SessionRecord, SessionSearchHit};
+pub use state::{
+    MessageRecord, ProfileStore, QueuedMessageRecord, RunRecord, SessionRecord, SessionSearchHit,
+};

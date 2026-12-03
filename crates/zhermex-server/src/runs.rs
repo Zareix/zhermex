@@ -8,6 +8,7 @@ use futures::StreamExt;
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
+use uuid::Uuid;
 use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
@@ -40,11 +41,23 @@ const AUTO_TITLE_MAX_CHARS: usize = 60;
 
 type SessionKey = (String, String); // (profile_slug, session_id)
 
+/// A steer request accepted by the API: the message id is pre-generated so the
+/// endpoint can return it, persistence happens at the next run boundary.
+#[derive(Debug)]
+struct SteerRequest {
+    message_id: String,
+    parts: Vec<ContentPart>,
+}
+
 #[derive(Clone, Default)]
 pub struct RunManager {
     channels: Arc<RwLock<HashMap<SessionKey, broadcast::Sender<SessionEvent>>>>,
     active_runs: Arc<RwLock<HashMap<String, CancellationToken>>>,
     active_sessions: Arc<RwLock<HashMap<SessionKey, String>>>,
+    // std RwLock: touched from sync contexts where the receiver local must not
+    // be held across an await.
+    steer_channels:
+        Arc<std::sync::RwLock<HashMap<SessionKey, mpsc::UnboundedSender<SteerRequest>>>>,
 }
 
 impl RunManager {
@@ -123,6 +136,72 @@ impl RunManager {
             return self.cancel_run(&id).await;
         }
         false
+    }
+
+    /// Id of the active run of a session, if any (used to attach queue events).
+    pub async fn active_run_id(&self, profile_slug: &str, session_id: &str) -> Option<String> {
+        self.active_sessions
+            .read()
+            .await
+            .get(&(profile_slug.to_string(), session_id.to_string()))
+            .cloned()
+    }
+
+    /// Injects a user message into the active run (steering). The message is
+    /// persisted by the run loop at the next boundary. If the run just ended,
+    /// falls back to a normal send so the message is never lost.
+    pub async fn steer_session(
+        &self,
+        state: AppState,
+        profile_slug: &str,
+        session_id: &str,
+        parts: Vec<ContentPart>,
+    ) -> Result<(String, String)> {
+        let key = (profile_slug.to_string(), session_id.to_string());
+        let run_id = self
+            .active_sessions
+            .read()
+            .await
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| {
+                ZhermexError::Conflict("no active run for this session".to_string())
+            })?;
+
+        let message_id = Uuid::now_v7().to_string();
+        let sender = self
+            .steer_channels
+            .read()
+            .expect("steer channels mutex poisoned")
+            .get(&key)
+            .cloned();
+        if let Some(tx) = sender {
+            let req = SteerRequest {
+                message_id: message_id.clone(),
+                parts,
+            };
+            match tx.send(req) {
+                Ok(()) => return Ok((run_id, message_id)),
+                // Channel closed: the run just ended, recover the message and
+                // fall through to a fresh run so it is never lost.
+                Err(back) => {
+                    return self
+                        .start_user_message_run_traced(
+                            state,
+                            profile_slug.to_string(),
+                            session_id.to_string(),
+                            back.0.parts,
+                            RunTraceContext::default(),
+                        )
+                        .await
+                        .map(|(run, msg)| (run.id, msg.id));
+                }
+            }
+        }
+
+        Err(ZhermexError::Conflict(
+            "no active run for this session".to_string(),
+        ))
     }
 
     pub async fn start_user_message_run(
@@ -264,7 +343,6 @@ impl RunManager {
             );
         }
 
-        let manager = self.clone();
         let run_id = run.id.clone();
         let run_model = model_name.clone();
         let run_span = tracing::info_span!(
@@ -287,9 +365,78 @@ impl RunManager {
             duration_ms = tracing::field::Empty,
             error = tracing::field::Empty,
         );
-        let run_span_for_task = run_span.clone();
-        tokio::spawn(
-            async move {
+
+        // Per-run steering channel; consumed by the run loop at turn boundaries.
+        let (steer_tx, steer_rx) = mpsc::unbounded_channel::<SteerRequest>();
+        self.steer_channels
+            .write()
+            .expect("steer channels mutex poisoned")
+            .insert(key.clone(), steer_tx);
+
+        spawn_run_task(SpawnRunTaskArgs {
+            manager: self.clone(),
+            state,
+            store,
+            profile_slug,
+            session_id,
+            session_title,
+            run_id: run.id.clone(),
+            run_model: model_name,
+            run_source,
+            profile_cfg,
+            cancel,
+            steer_rx,
+            key,
+            run_span,
+        });
+
+        Ok((run, user_msg))
+    }
+}
+
+/// Arguments for [`spawn_run_task`]; grouped so the call site stays readable.
+#[allow(clippy::type_complexity)]
+struct SpawnRunTaskArgs {
+    manager: RunManager,
+    state: AppState,
+    store: ProfileStore,
+    profile_slug: String,
+    session_id: String,
+    session_title: String,
+    run_id: String,
+    run_model: String,
+    run_source: &'static str,
+    profile_cfg: ProfileConfig,
+    cancel: CancellationToken,
+    steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
+    key: SessionKey,
+    run_span: tracing::Span,
+}
+
+/// Spawns the detached run task. Kept out of `start_user_message_run_traced`'s
+/// async body so the spawned block (which drains the queue and may start the
+/// next run) does not become part of that function's future type — the
+/// recursion makes the future impossible to prove `Send`.
+fn spawn_run_task(args: SpawnRunTaskArgs) {
+    let SpawnRunTaskArgs {
+        manager,
+        state,
+        store,
+        profile_slug,
+        session_id,
+        session_title,
+        run_id,
+        run_model,
+        run_source,
+        profile_cfg,
+        cancel,
+        steer_rx,
+        key,
+        run_span,
+    } = args;
+    let run_span_for_task = run_span.clone();
+    tokio::spawn(
+        async move {
                 let started_at = Instant::now();
                 let outcome = execute_run(
                     &manager,
@@ -302,13 +449,14 @@ impl RunManager {
                     run_source,
                     &profile_cfg,
                     cancel,
+                    steer_rx,
                 )
                 .await;
 
                 let duration_ms = started_at.elapsed().as_millis() as u64;
                 let failed_err = outcome.as_ref().err().map(ToString::to_string);
                 match outcome {
-                    Ok(summary) => {
+                    Ok(ref summary) => {
                         run_span_for_task.record("status", summary.status);
                         run_span_for_task.record("turns", summary.turns_count);
                         run_span_for_task.record("duration_ms", duration_ms);
@@ -338,7 +486,7 @@ impl RunManager {
                             "run.finished"
                         );
                     }
-                    Err(err) => {
+                    Err(ref err) => {
                         run_span_for_task.record("status", "failed");
                         run_span_for_task.record("duration_ms", duration_ms);
                         run_span_for_task.record("error", tracing::field::display(&err));
@@ -411,12 +559,35 @@ impl RunManager {
                 if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
                     sessions_map.remove(&key);
                 }
+                manager
+                    .steer_channels
+                    .write()
+                    .expect("steer channels mutex poisoned")
+                    .remove(&key);
+
+                // Drain the durable queue after a clean terminal state. Failed
+                // runs keep the queue paused for the user to retry (issue #17);
+                // after an unclean shutdown no run task exists, so nothing
+                // starts silently either.
+                let terminal_status = outcome.as_ref().ok().map(|s| s.status);
+                if matches!(terminal_status, Some("completed") | Some("cancelled"))
+                    && !is_cron_session(session_record.as_ref())
+                    && store.get_session(&session_id).ok().flatten().is_some()
+                {
+                    if let Err(err) =
+                        drain_session_queue(&manager, &state, &store, &profile_slug, &session_id)
+                            .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            session_id = %session_id,
+                            "queue drain failed; message re-queued"
+                        );
+                    }
+                }
             }
             .instrument(run_span),
         );
-
-        Ok((run, user_msg))
-    }
 }
 
 #[derive(Default)]
@@ -445,6 +616,7 @@ async fn execute_run(
     run_source: &str,
     initial_profile_cfg: &ProfileConfig,
     cancel: CancellationToken,
+    mut steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
 ) -> Result<RunExecutionSummary> {
     // Turn = one user message through the final assistant response, so the
     // clock covers every LLM call and tool iteration of this run.
@@ -482,6 +654,19 @@ async fn execute_run(
         if cancel.is_cancelled() {
             cancelled = true;
             break;
+        }
+
+        // Steers that arrived while a tool was executing are injected here: the
+        // tool (v1) is allowed to finish, then the messages join the history
+        // before the next LLM call. Pending steers are dropped if the run is
+        // cancelled at the same moment.
+        let mut steered = false;
+        while let Ok(req) = steer_rx.try_recv() {
+            persist_steer(
+                manager, store, profile_slug, session_id, run_id, &req,
+            )
+            .await?;
+            steered = true;
         }
 
         // Reload profile config each turn so agent config_patch / memory / skill changes take effect immediately
@@ -669,6 +854,16 @@ async fn execute_run(
                     cancelled = true;
                     return Ok(());
                 }
+                maybe_steer = steer_rx.recv() => {
+                    if let Some(req) = maybe_steer {
+                        persist_steer(
+                            manager, store, profile_slug, session_id, run_id, &req,
+                        )
+                        .await?;
+                        steered = true;
+                    }
+                    return Ok(());
+                }
                 res = provider.stream_chat(request) => res?,
             };
 
@@ -679,6 +874,16 @@ async fn execute_run(
                 tokio::select! {
                     _ = cancel.cancelled() => {
                         cancelled = true;
+                        break;
+                    }
+                    maybe_steer = steer_rx.recv() => {
+                        if let Some(req) = maybe_steer {
+                            persist_steer(
+                                manager, store, profile_slug, session_id, run_id, &req,
+                            )
+                            .await?;
+                            steered = true;
+                        }
                         break;
                     }
                     _ = flush_tick.tick() => {
@@ -855,7 +1060,7 @@ async fn execute_run(
         }
 
         let mut resolved_tool_calls = Vec::new();
-        if !cancelled {
+        if !cancelled && !steered {
             for (idx, tc) in pending_tool_calls {
                 let call_id = if tc.id.is_empty() {
                     format!("call_{iteration}_{idx}")
@@ -897,6 +1102,11 @@ async fn execute_run(
                 },
             )
             .await?;
+        }
+
+        if steered {
+            // Continue the same run with the steering message already in history.
+            continue;
         }
 
         if cancelled || resolved_tool_calls.is_empty() {
@@ -1308,6 +1518,131 @@ async fn maybe_notify_long_run(
     }
 }
 
+/// Persists a steering user message and emits the convergence events. Called
+/// from the run loop when a steer request reaches a turn boundary.
+async fn persist_steer(
+    manager: &RunManager,
+    store: &ProfileStore,
+    profile_slug: &str,
+    session_id: &str,
+    run_id: &str,
+    req: &SteerRequest,
+) -> Result<()> {
+    let msg = store.insert_message_with_id(
+        &req.message_id,
+        session_id,
+        Some(run_id),
+        MessageRole::User,
+        &req.parts,
+        None,
+    )?;
+    emit_event(
+        manager,
+        store,
+        profile_slug,
+        session_id,
+        run_id,
+        RunEventKind::RunSteered {
+            message_id: msg.id.clone(),
+        },
+    )
+    .await?;
+    emit_event(
+        manager,
+        store,
+        profile_slug,
+        session_id,
+        run_id,
+        RunEventKind::MessageCommitted {
+            message_id: msg.id,
+            role: MessageRole::User,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Dequeues the first queued message of the session and starts a new run with
+/// it. `Ok(false)` means nothing to drain or a run is already active. On start
+/// failure the message is put back at the front of the queue.
+async fn drain_session_queue(
+    manager: &RunManager,
+    state: &AppState,
+    store: &ProfileStore,
+    profile_slug: &str,
+    session_id: &str,
+) -> Result<bool> {
+    if manager.is_session_running(profile_slug, session_id).await {
+        return Ok(false);
+    }
+    let Some(queued) = store.dequeue_first_queued(session_id)? else {
+        return Ok(false);
+    };
+    // Box::pin breaks the future-type recursion: this function is awaited from
+    // the completion task spawned by start_user_message_run_traced itself.
+    let started = Box::pin(manager.start_user_message_run_traced(
+        state.clone(),
+        profile_slug.to_string(),
+        session_id.to_string(),
+        queued.parts.clone(),
+        RunTraceContext::default(),
+    ))
+    .await;
+    match started {
+        Ok((run, _)) => {
+            let _ = emit_event(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                &run.id,
+                RunEventKind::MessageDequeued {
+                    message_id: queued.id.clone(),
+                    position: queued.position,
+                },
+            )
+            .await;
+            if store.list_queued_messages(session_id)?.is_empty() {
+                let _ = emit_event(
+                    manager,
+                    store,
+                    profile_slug,
+                    session_id,
+                    &run.id,
+                    RunEventKind::QueueDrained {
+                        message_id: queued.id,
+                        position: queued.position,
+                    },
+                )
+                .await;
+            }
+            Ok(true)
+        }
+        Err(err) => {
+            // The session row (and its queue) may be gone after a delete.
+            if store.get_session(session_id)?.is_some() {
+                store.enqueue_message_front(session_id, &queued.parts)?;
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Explicit "Send queued" action exposed by the API.
+pub async fn drain_session_queue_now(
+    state: &AppState,
+    profile_slug: &str,
+    session_id: &str,
+) -> Result<bool> {
+    let store = state.profile_store(profile_slug).await?;
+    if store.get_session(session_id)?.is_none() {
+        return Err(ZhermexError::NotFound(format!(
+            "session '{session_id}' not found"
+        )));
+    }
+    drain_session_queue(&state.run_manager, state, &store, profile_slug, session_id).await
+}
+
 async fn flush_deltas(
     manager: &RunManager,
     store: &ProfileStore,
@@ -1344,7 +1679,7 @@ async fn flush_deltas(
     Ok(())
 }
 
-async fn emit_event(
+pub(crate) async fn emit_event(
     manager: &RunManager,
     store: &ProfileStore,
     profile_slug: &str,
@@ -2013,5 +2348,280 @@ mod tests {
         assert!(is_cron_session(Some(&session("cron", None))));
         assert!(!is_cron_session(Some(&session("web", None))));
         assert!(!is_cron_session(None));
+    }
+}
+
+
+#[cfg(test)]
+mod steer_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::TempDir;
+    use zhermex_core::traits::LlmEventStream;
+
+    /// Provider whose first call streams one delta then hangs forever (the run
+    /// loop must break out of it on steer/cancel), and whose later calls
+    /// complete immediately.
+    #[derive(Default)]
+    struct HangThenDoneProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl HangThenDoneProvider {
+        fn new() -> (Self, Arc<AtomicUsize>) {
+            let calls = Arc::new(AtomicUsize::new(0));
+            (Self { calls: calls.clone() }, calls)
+        }
+    }
+
+    #[async_trait]
+    impl LlmProvider for HangThenDoneProvider {
+        async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+            // The auto-title task sends a bare request without tools.
+            if req.tools.is_empty() {
+                return Ok(Box::pin(async_stream::stream! {
+                    yield Ok(LlmEvent::TextDelta { delta: "Title".to_string() });
+                    yield Ok(LlmEvent::Done { finish_reason: Some("stop".to_string()) });
+                }));
+            }
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            let stream: LlmEventStream = if n == 0 {
+                Box::pin(async_stream::stream! {
+                    yield Ok(LlmEvent::TextDelta { delta: "partial ".to_string() });
+                    // Hang until the run loop drops the stream.
+                    std::future::pending::<()>().await;
+                })
+            } else {
+                Box::pin(async_stream::stream! {
+                    yield Ok(LlmEvent::TextDelta { delta: "resumed".to_string() });
+                    yield Ok(LlmEvent::Done { finish_reason: Some("stop".to_string()) });
+                })
+            };
+            Ok(stream)
+        }
+    }
+
+    struct TestEnv {
+        _dir: TempDir,
+        state: AppState,
+        store: ProfileStore,
+        session_id: String,
+        calls: Arc<AtomicUsize>,
+    }
+
+    async fn setup() -> TestEnv {
+        let dir = tempfile::tempdir().unwrap();
+        let (provider, calls) = HangThenDoneProvider::new();
+        let state = AppState::init(zhermex_core::profile::HomeLayout::from_root(dir.path()))
+            .unwrap()
+            .with_provider_override(Arc::new(provider));
+        let store = state.profile_store("default").await.unwrap();
+        let session = store.create_session("New chat", "chat").unwrap();
+        TestEnv {
+            _dir: dir,
+            state,
+            store,
+            session_id: session.id,
+            calls,
+        }
+    }
+
+    async fn wait_until<Fut>(
+        timeout: std::time::Duration,
+        mut cond: impl FnMut() -> Fut,
+    ) -> std::result::Result<(), ()>
+    where
+        Fut: std::future::Future<Output = bool>,
+    {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while !cond().await {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }
+
+    fn dump_run(env: &TestEnv, run_id: &str) {
+        if let Some(r) = env.store.get_run(run_id).unwrap() {
+            eprintln!(
+                "DEBUG run status={} error={:?} turns={}",
+                r.status, r.error, r.turns_count
+            );
+        } else {
+            eprintln!("DEBUG run {run_id} missing");
+        }
+        for m in env.store.list_messages(&env.session_id).unwrap() {
+            eprintln!("DEBUG msg user={:?} text={:?}", m.role == MessageRole::User, user_text(&m));
+        }
+        let events: Vec<_> = env
+            .store
+            .list_events_after(&env.session_id, 0)
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.event_type())
+            .collect();
+        eprintln!("DEBUG events: {events:?}");
+    }
+
+    fn user_text(msg: &MessageRecord) -> String {
+        msg.parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    #[tokio::test]
+    async fn steer_with_no_active_run_conflicts() {
+        let env = setup().await;
+        let err = env
+            .state
+            .run_manager
+            .steer_session(
+                env.state.clone(),
+                "default",
+                &env.session_id,
+                vec![ContentPart::Text {
+                    text: "steer".to_string(),
+                }],
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ZhermexError::Conflict(_)));
+    }
+
+    #[tokio::test]
+    async fn steer_interrupts_stream_commits_partial_and_resumes() {
+        let env = setup().await;
+        let (run, _msg) = env
+            .state
+            .run_manager
+            .start_user_message_run(
+                env.state.clone(),
+                "default".to_string(),
+                env.session_id.clone(),
+                vec![ContentPart::Text {
+                    text: "hello".to_string(),
+                }],
+            )
+            .await
+            .unwrap();
+
+        wait_until(std::time::Duration::from_secs(10), || async {
+            env.calls.load(Ordering::SeqCst) == 1
+        })
+        .await
+        .unwrap_or_else(|_| dump_run(&env, &run.id));
+
+        let (steer_run_id, steer_msg_id) = env
+            .state
+            .run_manager
+            .steer_session(
+                env.state.clone(),
+                "default",
+                &env.session_id,
+                vec![ContentPart::Text {
+                    text: "change of plan".to_string(),
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(steer_run_id, run.id);
+
+        wait_until(
+            std::time::Duration::from_secs(10),
+            || async { !env.state.run_manager.is_session_running("default", &env.session_id).await },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            env.store.get_run(&run.id).unwrap().unwrap().status,
+            "completed"
+        );
+        let messages = env.store.list_messages(&env.session_id).unwrap();
+        let steer_msg = messages.iter().find(|m| m.id == steer_msg_id).unwrap();
+        assert_eq!(steer_msg.role, MessageRole::User);
+        assert_eq!(user_text(steer_msg), "change of plan");
+        // Partial assistant output committed before the steer.
+        assert!(messages
+            .iter()
+            .any(|m| m.role == MessageRole::Assistant && user_text(m) == "partial "));
+        // The run resumed and produced the post-steer response.
+        assert!(messages
+            .iter()
+            .any(|m| m.role == MessageRole::Assistant && user_text(m) == "resumed"));
+        assert!(env.calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn queued_message_drains_after_cancelled_run() {
+        let env = setup().await;
+        let (run, _msg) = env
+            .state
+            .run_manager
+            .start_user_message_run(
+                env.state.clone(),
+                "default".to_string(),
+                env.session_id.clone(),
+                vec![ContentPart::Text {
+                    text: "long task".to_string(),
+                }],
+            )
+            .await
+            .unwrap();
+
+        wait_until(std::time::Duration::from_secs(10), || async {
+            env.calls.load(Ordering::SeqCst) == 1
+        })
+        .await
+        .unwrap_or_else(|_| dump_run(&env, &run.id));
+
+        let queued = env
+            .store
+            .enqueue_message(&env.session_id, &vec![ContentPart::Text {
+                text: "next instruction".to_string(),
+            }])
+            .unwrap();
+        assert_eq!(queued.position, 0);
+
+        // Cancelling reaches a terminal state, which drains the queue.
+        assert!(env.state.run_manager.cancel_session("default", &env.session_id).await);
+
+        wait_until(
+            std::time::Duration::from_secs(10),
+            || async {
+                !env.state
+                    .run_manager
+                    .is_session_running("default", &env.session_id)
+                    .await
+                    && env.calls.load(Ordering::SeqCst) >= 2
+            },
+        )
+        .await
+        .unwrap();
+
+        wait_until(
+            std::time::Duration::from_secs(10),
+            || async { env.store.list_queued_messages(&env.session_id).unwrap().is_empty() },
+        )
+        .await
+        .unwrap();
+
+        assert!(env
+            .store
+            .list_messages(&env.session_id)
+            .unwrap()
+            .iter()
+            .any(|m| m.role == MessageRole::User && user_text(m) == "next instruction"));
+        // The drained run completed on its own.
+        let active = env.store.get_active_run_for_session(&env.session_id).unwrap();
+        assert!(active.is_none());
+        let _ = run;
     }
 }

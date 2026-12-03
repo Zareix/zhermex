@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -63,6 +63,15 @@ pub struct RunRecord {
     /// for new runs; derived from `finished_at - started_at` for older runs.
     #[serde(default)]
     pub duration_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QueuedMessageRecord {
+    pub id: String,
+    pub session_id: String,
+    pub position: i64,
+    pub parts: Vec<ContentPart>,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -235,6 +244,17 @@ impl ProfileStore {
                 ON tool_executions(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_tool_executions_name
                 ON tool_executions(tool_name);
+
+            CREATE TABLE IF NOT EXISTS queued_messages (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                parts_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_queued_messages_session
+                ON queued_messages(session_id, position ASC);
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;
@@ -521,6 +541,267 @@ impl ProfileStore {
             usage: usage.cloned(),
             created_at: now,
         })
+    }
+
+    /// Inserts a message with a caller-provided id (used for steering, where the
+    /// API handler must return the id before the run persists the message).
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_message_with_id(
+        &self,
+        id: &str,
+        session_id: &str,
+        run_id: Option<&str>,
+        role: MessageRole,
+        parts: &[ContentPart],
+        usage: Option<&TokenUsage>,
+    ) -> Result<MessageRecord> {
+        let now = Utc::now().to_rfc3339();
+        let content_json =
+            serde_json::to_string(parts).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let plain_text = extract_plain_text(parts);
+        let usage_json = usage
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let role_str = role_to_str(&role);
+
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "INSERT INTO messages (id, session_id, run_id, role, content_json, plain_text, token_usage_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, session_id, run_id, role_str, content_json, plain_text, usage_json, now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(MessageRecord {
+            id: id.to_string(),
+            session_id: session_id.to_string(),
+            run_id: run_id.map(str::to_string),
+            role,
+            parts: parts.to_vec(),
+            usage: usage.cloned(),
+            created_at: now,
+        })
+    }
+
+    // ---- Durable message queue (issue #17) ----
+
+    const MAX_QUEUED_MESSAGES: i64 = 20;
+    /// Cap the serialized size of a queued message so a huge attachment cannot
+    /// bloat the queue table.
+    const MAX_QUEUED_PARTS_JSON_BYTES: usize = 64 * 1024;
+
+    fn map_queued_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedMessageRecord> {
+        let parts_json: String = row.get(3)?;
+        Ok(QueuedMessageRecord {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            position: row.get(2)?,
+            parts: serde_json::from_str(&parts_json).unwrap_or_default(),
+            created_at: row.get(4)?,
+        })
+    }
+
+    /// Appends a message to the end of the session queue.
+    pub fn enqueue_message(
+        &self,
+        session_id: &str,
+        parts: &[ContentPart],
+    ) -> Result<QueuedMessageRecord> {
+        let parts_json =
+            serde_json::to_string(parts).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if parts_json.len() > Self::MAX_QUEUED_PARTS_JSON_BYTES {
+            return Err(ZhermexError::Validation(
+                "queued message is too large (64 KiB of serialized content max)".to_string(),
+            ));
+        }
+        if parts.is_empty() {
+            return Err(ZhermexError::Validation(
+                "message content must not be empty".to_string(),
+            ));
+        }
+
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let position: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM queued_messages WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM queued_messages WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if count >= Self::MAX_QUEUED_MESSAGES {
+            return Err(ZhermexError::Validation(format!(
+                "message queue is full (max {} pending messages)",
+                Self::MAX_QUEUED_MESSAGES
+            )));
+        }
+        conn.execute(
+            "INSERT INTO queued_messages (id, session_id, position, parts_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, session_id, position, parts_json, now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(QueuedMessageRecord {
+            id,
+            session_id: session_id.to_string(),
+            position,
+            parts: parts.to_vec(),
+            created_at: now,
+        })
+    }
+
+    /// Puts a message back at the front of the queue (used when a drain fails).
+    pub fn enqueue_message_front(
+        &self,
+        session_id: &str,
+        parts: &[ContentPart],
+    ) -> Result<QueuedMessageRecord> {
+        let parts_json =
+            serde_json::to_string(parts).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let position: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MIN(position), 0) - 1 FROM queued_messages WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO queued_messages (id, session_id, position, parts_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, session_id, position, parts_json, now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(QueuedMessageRecord {
+            id,
+            session_id: session_id.to_string(),
+            position,
+            parts: parts.to_vec(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_queued_messages(&self, session_id: &str) -> Result<Vec<QueuedMessageRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, position, parts_json, created_at
+                 FROM queued_messages
+                 WHERE session_id = ?1
+                 ORDER BY position ASC, rowid ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session_id], Self::map_queued_row)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Atomically removes and returns the first queued message of a session.
+    pub fn dequeue_first_queued(&self, session_id: &str) -> Result<Option<QueuedMessageRecord>> {
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let record = tx
+            .query_row(
+                "SELECT id, session_id, position, parts_json, created_at
+                 FROM queued_messages
+                 WHERE session_id = ?1
+                 ORDER BY position ASC, rowid ASC
+                 LIMIT 1",
+                params![session_id],
+                Self::map_queued_row,
+            )
+            .optional()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if let Some(ref rec) = record {
+            tx.execute("DELETE FROM queued_messages WHERE id = ?1", params![rec.id])
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(record)
+    }
+
+    pub fn delete_queued_message(&self, session_id: &str, message_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let affected = conn
+            .execute(
+                "DELETE FROM queued_messages WHERE id = ?1 AND session_id = ?2",
+                params![message_id, session_id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    /// Moves a queued message to `target_index` (0-based) in the ordered queue.
+    pub fn reorder_queued_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        target_index: i64,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM queued_messages WHERE session_id = ?1
+                     ORDER BY position ASC, rowid ASC",
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![session_id], |row| row.get::<_, String>(0))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+            }
+            out
+        };
+        let Some(pos) = ids.iter().position(|id| id == message_id) else {
+            return Ok(false);
+        };
+        let clamped = target_index.clamp(0, ids.len() as i64 - 1) as usize;
+        let mut reordered = ids.clone();
+        let item = reordered.remove(pos);
+        reordered.insert(clamped, item);
+        for (idx, id) in reordered.iter().enumerate() {
+            tx.execute(
+                "UPDATE queued_messages SET position = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(true)
     }
 
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
@@ -1055,5 +1336,109 @@ mod tests {
         let runs = store.list_runs_for_session("s1").unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].duration_ms, Some(12_500));
+    }
+
+    fn text_parts(text: &str) -> Vec<ContentPart> {
+        vec![ContentPart::Text {
+            text: text.to_string(),
+        }]
+    }
+
+    #[test]
+    fn queued_messages_enqueue_order_and_dequeue() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Q", "chat").unwrap();
+
+        let a = store
+            .enqueue_message(&session.id, &text_parts("first"))
+            .unwrap();
+        let b = store
+            .enqueue_message(&session.id, &text_parts("second"))
+            .unwrap();
+        assert_eq!(a.position, 0);
+        assert_eq!(b.position, 1);
+
+        let listed = store.list_queued_messages(&session.id).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, a.id);
+        assert_eq!(listed[1].id, b.id);
+
+        let drained = store.dequeue_first_queued(&session.id).unwrap().unwrap();
+        assert_eq!(drained.id, a.id);
+        assert!(store.dequeue_first_queued(&session.id).unwrap().is_some());
+        assert!(store.dequeue_first_queued(&session.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn queued_messages_reorder_and_delete() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Q", "chat").unwrap();
+
+        let a = store
+            .enqueue_message(&session.id, &text_parts("a"))
+            .unwrap();
+        let b = store
+            .enqueue_message(&session.id, &text_parts("b"))
+            .unwrap();
+        let c = store
+            .enqueue_message(&session.id, &text_parts("c"))
+            .unwrap();
+
+        assert!(store.reorder_queued_message(&session.id, &c.id, 0).unwrap());
+        let listed = store.list_queued_messages(&session.id).unwrap();
+        assert_eq!(
+            listed.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            vec![c.id.as_str(), a.id.as_str(), b.id.as_str()]
+        );
+
+        assert!(store.delete_queued_message(&session.id, &a.id).unwrap());
+        assert!(!store.delete_queued_message(&session.id, &a.id).unwrap());
+        let listed = store.list_queued_messages(&session.id).unwrap();
+        assert_eq!(
+            listed.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            vec![c.id.as_str(), b.id.as_str()]
+        );
+    }
+
+    #[test]
+    fn queued_messages_cap_and_empty_parts() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Q", "chat").unwrap();
+
+        for i in 0..20 {
+            store
+                .enqueue_message(&session.id, &text_parts(&format!("m{i}")))
+                .unwrap();
+        }
+        assert!(store
+            .enqueue_message(&session.id, &text_parts("overflow"))
+            .is_err());
+
+        assert!(store.enqueue_message(&session.id, &[]).is_err());
+    }
+
+    #[test]
+    fn insert_message_with_id_roundtrip() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("M", "chat").unwrap();
+
+        store
+            .insert_message_with_id(
+                "fixed-id",
+                &session.id,
+                None,
+                MessageRole::User,
+                &text_parts("steered"),
+                None,
+            )
+            .unwrap();
+        let msgs = store.list_messages(&session.id).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, "fixed-id");
+        assert_eq!(msgs[0].role, MessageRole::User);
     }
 }

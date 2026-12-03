@@ -29,8 +29,8 @@ use zhermex_providers::OpenAiCompatProvider;
 use zhermex_storage::{
     AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
     CronRunRecord, DailyUsagePoint, McpServerUsageStat, MessageRecord, ModelUsageStat,
-    ProfileRecord, RunRecord, SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat,
-    UpdateCronInput, UsageTotals, UserRecord, UserRole,
+    ProfileRecord, QueuedMessageRecord, RunRecord, SessionRecord, SourceBucket, SourceSplitStats,
+    ToolUsageStat, UpdateCronInput, UsageTotals, UserRecord, UserRole,
 };
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
@@ -46,7 +46,7 @@ use crate::auth::{
     clear_session_cookie,
 };
 use crate::error::{ApiError, ErrorBody};
-use crate::runs::{RunTraceContext, compact_session_now};
+use crate::runs::{RunTraceContext, compact_session_now, drain_session_queue_now, emit_event};
 use crate::state::AppState;
 
 #[derive(OpenApi)]
@@ -76,6 +76,11 @@ use crate::state::AppState;
         update_session,
         delete_session,
         send_message,
+        steer_session,
+        get_session_queue,
+        update_session_queue,
+        delete_session_queue,
+        drain_session_queue,
         compact_session,
         stream_session,
         cancel_run,
@@ -138,6 +143,11 @@ use crate::state::AppState;
         SessionSearchResult,
         SendMessageRequest,
         SendMessageResponse,
+        SteerRequest,
+        SteerResponse,
+        QueueReorderRequest,
+        QueueDrainResponse,
+        QueuedMessageRecord,
         CompactSessionResponse,
         CancelRunResponse,
         MemoryResponse,
@@ -205,6 +215,15 @@ pub fn api_router() -> Router<AppState> {
                 .delete(delete_session),
         )
         .route("/sessions/{id}/messages", post(send_message))
+        .route("/sessions/{id}/steer", post(steer_session))
+        .route(
+            "/sessions/{id}/queue",
+            get(get_session_queue).post(drain_session_queue),
+        )
+        .route(
+            "/sessions/{id}/queue/{message_id}",
+            axum::routing::patch(update_session_queue).delete(delete_session_queue),
+        )
         .route("/sessions/{id}/compact", post(compact_session))
         .route("/sessions/{id}/stream", get(stream_session))
         .route("/runs/{id}/cancel", post(cancel_run))
@@ -859,12 +878,20 @@ pub struct SendMessageRequest {
     pub content: Option<String>,
     #[serde(default)]
     pub parts: Option<Vec<ContentPart>>,
+    /// Queue the message instead of failing with 409 when a run is active.
+    #[serde(default)]
+    pub queue: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SendMessageResponse {
     pub run_id: String,
     pub message_id: String,
+    /// Present when the message was queued for after the current run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
 }
 
 #[utoipa::path(
@@ -902,11 +929,51 @@ async fn send_message(
         )));
     };
 
+    let slug = auth.active_profile.slug.clone();
+
+    // Durable queue path (#17): while a run is active, `queue: true` persists
+    // the message instead of returning 409. The queue is drained automatically
+    // when the run reaches a terminal state.
+    if req.queue.unwrap_or(false)
+        && state.run_manager.is_session_running(&slug, &id).await
+    {
+        let store = state.profile_store(&slug).await?;
+        if store.get_session(&id)?.is_none() {
+            return Err(ApiError(ZhermexError::NotFound(format!(
+                "session '{id}' not found"
+            ))));
+        }
+        let queued = store.enqueue_message(&id, &parts)?;
+        if let Some(run_id) = state.run_manager.active_run_id(&slug, &id).await {
+            let _ = emit_event(
+                &state.run_manager,
+                &store,
+                &slug,
+                &id,
+                &run_id,
+                zhermex_core::events::RunEventKind::MessageQueued {
+                    message_id: queued.id.clone(),
+                    position: queued.position,
+                },
+            )
+            .await;
+        }
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(SendMessageResponse {
+                run_id: state.run_manager.active_run_id(&slug, &id).await.unwrap_or_default(),
+                message_id: queued.id,
+                queued: Some(true),
+                position: Some(queued.position),
+            }),
+        ));
+    }
+
     let (run, msg) = state
         .run_manager
         .start_user_message_run_traced(
             state.clone(),
-            auth.active_profile.slug,
+            slug,
             id,
             parts,
             RunTraceContext {
@@ -921,8 +988,189 @@ async fn send_message(
         Json(SendMessageResponse {
             run_id: run.id,
             message_id: msg.id,
+            queued: None,
+            position: None,
         }),
     ))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SteerRequest {
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub parts: Option<Vec<ContentPart>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SteerResponse {
+    pub run_id: String,
+    pub message_id: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/sessions/{id}/steer",
+    params(("id" = String, Path, description = "Session ID")),
+    request_body = SteerRequest,
+    responses(
+        (status = 202, body = SteerResponse),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)
+    )
+)]
+async fn steer_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+    Json(req): Json<SteerRequest>,
+) -> Result<(StatusCode, Json<SteerResponse>), ApiError> {
+    let parts = if let Some(parts) = req.parts {
+        parts
+    } else if let Some(text) = req.content {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError(ZhermexError::Validation(
+                "message content must not be empty".to_string(),
+            )));
+        }
+        vec![ContentPart::Text {
+            text: trimmed.to_string(),
+        }]
+    } else {
+        return Err(ApiError(ZhermexError::Validation(
+            "either 'content' or 'parts' is required".to_string(),
+        )));
+    };
+
+    let slug = auth.active_profile.slug.clone();
+    let store = state.profile_store(&slug).await?;
+    if store.get_session(&id)?.is_none() {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "session '{id}' not found"
+        ))));
+    }
+
+    let (run_id, message_id) = state
+        .run_manager
+        .steer_session(state.clone(), &slug, &id, parts)
+        .await?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SteerResponse { run_id, message_id }),
+    ))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct QueueReorderRequest {
+    /// New 0-based index in the ordered queue.
+    pub position: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QueueDrainResponse {
+    pub drained: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/sessions/{id}/queue",
+    params(("id" = String, Path, description = "Session ID")),
+    responses((status = 200, body = Vec<QueuedMessageRecord>), (status = 404, body = ErrorBody))
+)]
+async fn get_session_queue(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<QueuedMessageRecord>>, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    if store.get_session(&id)?.is_none() {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "session '{id}' not found"
+        ))));
+    }
+    Ok(Json(store.list_queued_messages(&id)?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/sessions/{id}/queue/{message_id}",
+    params(
+        ("id" = String, Path, description = "Session ID"),
+        ("message_id" = String, Path, description = "Queued message ID")
+    ),
+    request_body = QueueReorderRequest,
+    responses((status = 200, body = Vec<QueuedMessageRecord>), (status = 404, body = ErrorBody))
+)]
+async fn update_session_queue(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, message_id)): Path<(String, String)>,
+    Json(req): Json<QueueReorderRequest>,
+) -> Result<Json<Vec<QueuedMessageRecord>>, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    if !store.reorder_queued_message(&id, &message_id, req.position)? {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "queued message '{message_id}' not found"
+        ))));
+    }
+    Ok(Json(store.list_queued_messages(&id)?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/sessions/{id}/queue/{message_id}",
+    params(
+        ("id" = String, Path, description = "Session ID"),
+        ("message_id" = String, Path, description = "Queued message ID")
+    ),
+    responses((status = 204), (status = 404, body = ErrorBody))
+)]
+async fn delete_session_queue(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((id, message_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    if !store.delete_queued_message(&id, &message_id)? {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "queued message '{message_id}' not found"
+        ))));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/sessions/{id}/queue",
+    params(("id" = String, Path, description = "Session ID")),
+    responses(
+        (status = 200, body = QueueDrainResponse),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)
+    )
+)]
+async fn drain_session_queue(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<Json<QueueDrainResponse>, ApiError> {
+    let slug = auth.active_profile.slug;
+    if state
+        .run_manager
+        .is_session_running(&slug, &id)
+        .await
+    {
+        return Err(ApiError(ZhermexError::Conflict(
+            "a run is already in progress for this session".to_string(),
+        )));
+    }
+    let drained = drain_session_queue_now(&state, &slug, &id).await?;
+    let run_id = state.run_manager.active_run_id(&slug, &id).await;
+    Ok(Json(QueueDrainResponse { drained, run_id }))
 }
 
 #[derive(Debug, Deserialize)]

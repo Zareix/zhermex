@@ -75,6 +75,25 @@ pub enum RunEventKind {
         error: String,
     },
     RunCancelled,
+    /// A user message was injected into the active run (steering).
+    RunSteered {
+        message_id: String,
+    },
+    /// A user message was added to the durable per-session queue while a run was active.
+    MessageQueued {
+        message_id: String,
+        position: i64,
+    },
+    /// A queued message was dequeued to start the next run.
+    MessageDequeued {
+        message_id: String,
+        position: i64,
+    },
+    /// The last queued message of the session was dequeued.
+    QueueDrained {
+        message_id: String,
+        position: i64,
+    },
 }
 
 impl RunEventKind {
@@ -93,6 +112,10 @@ impl RunEventKind {
             Self::RunCompleted { .. } => "run_completed",
             Self::RunFailed { .. } => "run_failed",
             Self::RunCancelled => "run_cancelled",
+            Self::RunSteered { .. } => "run_steered",
+            Self::MessageQueued { .. } => "message_queued",
+            Self::MessageDequeued { .. } => "message_dequeued",
+            Self::QueueDrained { .. } => "queue_drained",
         }
     }
 
@@ -143,5 +166,30 @@ mod tests {
         // And `None` is omitted on the wire.
         let json = serde_json::to_value(&back).unwrap();
         assert!(json.get("duration_ms").is_none());
+    }
+
+    #[test]
+    fn steer_and_queue_events_roundtrip() {
+        for kind in [
+            RunEventKind::RunSteered {
+                message_id: "m1".into(),
+            },
+            RunEventKind::MessageQueued {
+                message_id: "m2".into(),
+                position: 3,
+            },
+            RunEventKind::MessageDequeued {
+                message_id: "m2".into(),
+                position: 3,
+            },
+            RunEventKind::QueueDrained {
+                message_id: "m2".into(),
+                position: 3,
+            },
+        ] {
+            let json = serde_json::to_value(&kind).unwrap();
+            let back: RunEventKind = serde_json::from_value(json).unwrap();
+            assert_eq!(back.event_type(), kind.event_type());
+        }
     }
 }

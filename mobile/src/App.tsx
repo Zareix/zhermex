@@ -29,6 +29,7 @@ import { NotificationsScreen } from './screens/NotificationsScreen'
 import { ObservabilityScreen } from './screens/ObservabilityScreen'
 import { ProfilesScreen } from './screens/ProfilesScreen'
 import { SessionActionsSheet } from './screens/SessionActionsSheet'
+import { SendChoiceSheet } from './screens/SendChoiceSheet'
 import { SessionsScreen } from './screens/SessionsScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { SkillEditorScreen } from './screens/SkillEditorScreen'
@@ -61,6 +62,16 @@ function ChatTabNavigator() {
           presentation: 'modal',
           headerShown: false,
           sheetAllowedDetents: [0.55, 0.85],
+          sheetGrabberVisible: true,
+        }}
+      />
+      <ChatStack.Screen
+        name="SendChoice"
+        component={SendChoiceSheet}
+        options={{
+          presentation: 'modal',
+          headerShown: false,
+          sheetAllowedDetents: [0.35, 0.6],
           sheetGrabberVisible: true,
         }}
       />

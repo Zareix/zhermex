@@ -71,7 +71,12 @@ export const zhermex = createClient<paths>({
 | | `POST /sessions` | Crée une session (`title?`, `model_override?`). |
 | | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `messages`, `runs`, `active_run`, `last_seq`), renommage / changement de modèle, suppression. `runs` liste tous les tours de la session (du plus ancien au plus récent) avec `duration_ms` (durée du tour persistée, ou dérivée de `finished_at - started_at` pour les anciens runs). |
 | | `GET /sessions/search?q=...&limit=20` | Recherche full-text SQLite FTS5 sur l'historique du profil. |
-| | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). |
+| | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). Avec `queue: true` (défaut `false`) : si un run est actif, le message est placé dans la file d'attente durable (`202 { queued: true, message_id, position }`) au lieu d'échouer en `409` ; il sera envoyé automatiquement à la fin du run (voir "File d'attente" plus bas). |
+| | `POST /sessions/{id}/steer` | **Steering (#16)** : injecte un message utilisateur dans le run actif (`{ content }`), interrompt la génération courante, préserve la sortie partielle et poursuit le même run avec la nouvelle instruction (`202 { run_id, message_id }`). `409` si aucun run actif. |
+| | `GET /sessions/{id}/queue` | File d'attente durable de la session (#17), messages ordonnés par `position`. |
+| | `PATCH /sessions/{id}/queue/{message_id}` | Réordonne un message en file (`{ position }`, index 0-based). |
+| | `DELETE /sessions/{id}/queue/{message_id}` | Retire un message de la file. |
+| | `POST /sessions/{id}/queue` | Action « Envoyer la file » : démarre immédiatement un run avec le premier message en file (utilisé après un crash ou un run échoué, quand le drain est en pause). `409` si un run est actif. |
 | | `POST /sessions/{id}/compact` | Déclenche manuellement la compaction des anciens messages en résumé structuré (`summary` + `summary_through_message_id`). |
 | | `GET /sessions/{id}/stream?after_seq=0` | Flux SSE temps réel avec replay garanti depuis SQLite + live broadcast + heartbeat 15s. |
 | | `POST /runs/{id}/cancel` | Annule coopérativement le run en cours (`CancellationToken`). |
@@ -102,6 +107,19 @@ export const zhermex = createClient<paths>({
    - `run_completed` (`usage`, `duration_ms?` — durée murale du tour en ms, mesurée par le serveur et persistée sur `runs.duration_ms`)
    - `run_failed` (`error`)
    - `run_cancelled`
+   - `run_steered` (`message_id` — un message utilisateur a été injecté dans le run actif)
+   - `message_queued` / `message_dequeued` / `queue_drained` (`message_id`, `position` — événements de la file d'attente durable)
+
+### File d'attente durable (#17)
+
+- Table SQLite `queued_messages` (`id`, `session_id`, `position`, `parts_json`, `created_at`) par profil ; maximum 20 messages, 64 KiB par message.
+- Drain automatique : à l'état terminal `completed` ou `cancelled` d'un run, le premier message en file est retiré atomiquement et un nouveau run démarre dans la même session. Après `run_failed` (ou après un crash du serveur), le drain est **en pause** : la file est conservée et l'utilisateur peut réessayer via un envoi manuel ou `POST /sessions/{id}/queue`.
+- Les sessions cron ne sont jamais drainées.
+
+### Steering (#16)
+
+- Un canal par run reçoit les demandes de steer ; la boucle d'exécution les applique aux frontières de tour : si le modèle streame, la génération courante est interrompue, le texte partiel non vide est commité tel quel, le message utilisateur est persisté, puis le run poursuit avec un nouvel appel LLM. Si un outil s'exécute, il termine (v1) et le steer est injecté avant l'appel LLM suivant.
+- Plusieurs steers sont appliqués dans l'ordre, chacun comme son propre message utilisateur. `Cmd/Ctrl+Enter` (web) et le menu long-press (mobile) mettent en file au lieu de steérer.
 
 ---
 
