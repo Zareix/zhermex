@@ -1,0 +1,14 @@
+{
+  "name": "zhermex-workspace",
+  "private": true,
+  "workspaces": ["web", "mobile/Modules/*", "mobile", "desktop", "wiki"],
+  "overrides": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0"
+  },
+  "trustedDependencies": [
+    "electron",
+    "electron-winstaller",
+    "esbuild"
+  ]
+}

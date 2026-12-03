@@ -40,11 +40,10 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Build embedded web UI
-        working-directory: web
+      - name: Install workspace dependencies + build web UI
         run: |
           bun install --frozen-lockfile
-          bun run build
+          (cd web && bun run build)
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -96,18 +95,15 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Build embedded web UI
-        working-directory: web
+      - name: Install workspace dependencies + build web UI
         run: |
           bun install --frozen-lockfile
-          bun run build
+          (cd web && bun run build)
 
       - name: Package installer
         working-directory: desktop
         shell: bash
-        run: |
-          bun install --frozen-lockfile
-          bunx electron-builder --platform ${{ matrix.platform }} --publish never
+        run: bunx electron-builder --platform ${{ matrix.platform }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 

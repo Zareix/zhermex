@@ -1,0 +1,4 @@
+[install]
+# Hoisted node_modules layout: NitroUI pins react 19.3.0 while web uses ^19.3.1,
+# and isolated installs duplicate @types/react trees that break TS resolution.
+linker = "hoisted"

@@ -3,6 +3,7 @@
 Cargo.lock.bak
 
 # Web / Bun
+node_modules
 web/node_modules
 web/dist
 web/.vite

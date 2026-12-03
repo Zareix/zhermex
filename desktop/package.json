@@ -12,7 +12,7 @@
   },
   "trustedDependencies": ["electron"],
   "devDependencies": {
-    "electron": "^38.2.0",
+    "electron": "38.8.6",
     "electron-builder": "^26.0.12"
   },
   "build": {
