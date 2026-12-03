@@ -1,0 +1,405 @@
+import { BrainIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useNavigate } from "@tanstack/react-router"
+import { useMemo, useState } from "react"
+
+import { MessageRow } from "@/components/chat/MessageRow"
+import { PromptComposer } from "@/components/chat/PromptComposer"
+import { QueuedMessages } from "@/components/chat/QueuedMessages"
+import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
+import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
+import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
+import { MarkdownMessage } from "@/components/MarkdownMessage"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Empty, EmptyDescription } from "@/components/ui/empty"
+import { Message, MessageContent } from "@/components/ui/message"
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+  useMessageScroller,
+} from "@/components/ui/message-scroller"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
+import { ApiClientError, api } from "@/lib/api"
+import { type LiveToolCall, useSessionStream } from "@/lib/stream"
+
+function SessionChatInner({ sessionId }: { sessionId: string }) {
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const { scrollToEnd } = useMessageScroller()
+  const [draft, setDraft] = useState("")
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [steering, setSteering] = useState(false)
+
+  const detailQuery = useQuery({
+    queryKey: ["session", sessionId],
+    queryFn: () => api.getSession(sessionId),
+  })
+
+  const queueQuery = useQuery({
+    queryKey: ["session-queue", sessionId],
+    queryFn: () => api.getSessionQueue(sessionId),
+  })
+
+  const configQuery = useQuery({
+    queryKey: ["config"],
+    queryFn: api.getConfig,
+    staleTime: 60_000,
+  })
+
+  const defaultProvider = configQuery.data?.profile.model.provider ?? ""
+  const defaultModel = configQuery.data?.profile.model.name ?? ""
+
+  const updateModelMutation = useMutation({
+    mutationFn: (nextModel: string) =>
+      api.updateSession(sessionId, {
+        model_override: nextModel === defaultModel ? "" : nextModel,
+      }),
+    onSuccess: (updatedSession) => {
+      queryClient.setQueryData(
+        ["session", sessionId],
+        (prev: Awaited<ReturnType<typeof api.getSession>> | undefined) =>
+          prev ? { ...prev, session: updatedSession } : prev,
+      )
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to switch model")
+    },
+  })
+
+  const initialActiveRunId = detailQuery.data?.active_run?.id ?? null
+  const initialAfterSeq = initialActiveRunId ? 0 : (detailQuery.data?.latest_seq ?? 0)
+
+  const stream = useSessionStream({
+    sessionId,
+    enabled: Boolean(detailQuery.data),
+    initialAfterSeq,
+    initialActiveRunId,
+    initialRunStartedAt: detailQuery.data?.active_run?.started_at ?? null,
+    onMessageCommitted: () => {
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      setSteering(false)
+    },
+    onSessionUpdated: (ev) => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      if (ev.target_session_id === sessionId) {
+        queryClient.setQueryData(
+          ["session", sessionId],
+          (prev: Awaited<ReturnType<typeof api.getSession>> | undefined) => {
+            if (!prev) return prev
+            return {
+              ...prev,
+              session: {
+                ...prev.session,
+                ...(ev.title !== undefined ? { title: ev.title } : {}),
+                ...(ev.archived !== undefined ? { archived: ev.archived } : {}),
+                ...(ev.model_override !== undefined ? { model_override: ev.model_override } : {}),
+              },
+            }
+          },
+        )
+      }
+    },
+    onSessionDeleted: (ev) => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      if (ev.target_session_id === sessionId) {
+        queryClient.removeQueries({ queryKey: ["session", sessionId] })
+        navigate({ to: "/" })
+      }
+    },
+    onRunSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
+      setSteering(false)
+    },
+    onQueueChanged: () => {
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
+    },
+  })
+
+  const sendMutation = useMutation({
+    mutationFn: (content: string) => api.sendMessage(sessionId, content),
+    onSuccess: () => {
+      setDraft("")
+      setSendError(null)
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      requestAnimationFrame(() => scrollToEnd({ behavior: "smooth" }))
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to send message")
+    },
+  })
+
+  const steerMutation = useMutation({
+    mutationFn: (content: string) => api.steerSession(sessionId, content),
+    onSuccess: () => {
+      setDraft("")
+      setSendError(null)
+      setSteering(true)
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      requestAnimationFrame(() => scrollToEnd({ behavior: "smooth" }))
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to steer the run")
+    },
+  })
+
+  const queueMutation = useMutation({
+    mutationFn: (content: string) => api.sendMessage(sessionId, content, { queue: true }),
+    onSuccess: () => {
+      setDraft("")
+      setSendError(null)
+      queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to queue message")
+    },
+  })
+
+  const cancelMutation = useMutation({
+    mutationFn: (runId: string) => api.cancelRun(runId),
+  })
+
+  const messages = detailQuery.data?.messages ?? []
+  const queuedMessages = queueQuery.data ?? []
+
+  const toolResultMap = useMemo(() => {
+    const map = new Map<string, { content: string; is_error: boolean }>()
+    for (const msg of messages) {
+      for (const part of msg.parts) {
+        if (part.type === "tool_result") {
+          map.set(part.tool_call_id, {
+            content: part.content,
+            is_error: part.is_error,
+          })
+        }
+      }
+    }
+    return map
+  }, [messages])
+
+  const committedToolCallIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const msg of messages) {
+      for (const part of msg.parts) {
+        if (part.type === "tool_call") ids.add(part.id)
+      }
+    }
+    return ids
+  }, [messages])
+
+  // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
+  const liveUncommittedTools: LiveToolCall[] = stream.toolCalls.filter(
+    (tc) => !committedToolCallIds.has(tc.id),
+  )
+
+  const runs = detailQuery.data?.runs
+  const activeRunIdForBadges = stream.activeRunId ?? detailQuery.data?.active_run?.id ?? null
+  const { lastCompletion } = stream
+
+  // Final per-turn duration, keyed by the last assistant message of each finished run.
+  const turnDurationByMessageId = useMemo(() => {
+    const durations = new Map<string, TurnDuration>()
+    for (const run of runs ?? []) {
+      if (run.id === activeRunIdForBadges) continue
+      if (run.status !== "completed" && run.status !== "cancelled" && run.status !== "failed")
+        continue
+      const durationMs =
+        typeof run.duration_ms === "number"
+          ? run.duration_ms
+          : lastCompletion?.runId === run.id
+            ? lastCompletion.durationMs
+            : null
+      if (durationMs === null) continue
+      durations.set(run.id, { status: run.status, durationMs })
+    }
+    // Event duration is authoritative and available before the detail refetch lands.
+    if (lastCompletion && !durations.has(lastCompletion.runId)) {
+      durations.set(lastCompletion.runId, {
+        status: "completed",
+        durationMs: lastCompletion.durationMs,
+      })
+    }
+
+    const lastAssistantByRun = new Map<string, string>()
+    for (const msg of messages) {
+      if (msg.role === "assistant" && msg.run_id) lastAssistantByRun.set(msg.run_id, msg.id)
+    }
+
+    const byMessage = new Map<string, TurnDuration>()
+    for (const [runId, duration] of durations) {
+      const messageId = lastAssistantByRun.get(runId)
+      if (messageId) byMessage.set(messageId, duration)
+    }
+    return byMessage
+  }, [runs, messages, activeRunIdForBadges, lastCompletion])
+
+  const lastUserMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        return messages[i].id
+      }
+    }
+    return null
+  }, [messages])
+
+  if (detailQuery.isLoading) {
+    return (
+      <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
+        <Skeleton className="ml-auto h-10 w-56 rounded-2xl" />
+        <Skeleton className="h-24 w-full rounded-xl" />
+      </div>
+    )
+  }
+
+  if (detailQuery.isError || !detailQuery.data) {
+    return (
+      <div className="mx-auto w-full max-w-2xl p-4 py-8 md:p-6">
+        <Alert variant="destructive">
+          <WarningCircleIcon className="size-4" />
+          <AlertDescription>Session not found or failed to load.</AlertDescription>
+        </Alert>
+      </div>
+    )
+  }
+
+  const { session } = detailQuery.data
+  const effectiveRunId = stream.activeRunId ?? detailQuery.data.active_run?.id ?? null
+  const isRunning = stream.isRunning || Boolean(detailQuery.data.active_run)
+  const displayError = sendError ?? stream.error
+
+  const submit = () => {
+    const trimmed = draft.trim()
+    if (!trimmed || sendMutation.isPending) return
+    if (isRunning) {
+      steerMutation.mutate(trimmed)
+    } else {
+      sendMutation.mutate(trimmed)
+    }
+  }
+
+  const queueIt = () => {
+    const trimmed = draft.trim()
+    if (!trimmed) return
+    if (isRunning) {
+      queueMutation.mutate(trimmed)
+    } else {
+      submit()
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Messages via official shadcn AI Elements MessageScroller */}
+      <MessageScroller className="min-h-0 flex-1">
+        <MessageScrollerViewport aria-label="Chat messages" className="px-4 md:px-6">
+          <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4 pb-8">
+            {messages.length === 0 && !isRunning ? (
+              <Empty className="border-0 py-12">
+                <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
+              </Empty>
+            ) : (
+              messages.map((msg) => (
+                <MessageRow
+                  key={msg.id}
+                  message={msg}
+                  toolResultMap={toolResultMap}
+                  isStickyUser={msg.id === lastUserMessageId}
+                  turnDuration={turnDurationByMessageId.get(msg.id)}
+                />
+              ))
+            )}
+
+            {isRunning && (
+              <MessageScrollerItem
+                messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
+              >
+                <Message align="start">
+                  <MessageContent>
+                    {stream.thinking && <ReasoningTrace text={stream.thinking} streaming />}
+                    {liveUncommittedTools.map((tc) => (
+                      <ToolCallTrace
+                        key={tc.id}
+                        name={tc.name}
+                        args={tc.arguments}
+                        output={tc.output}
+                        status={tc.status}
+                      />
+                    ))}
+                    {!stream.thinking && !stream.text && liveUncommittedTools.length === 0 && (
+                      <Trace>
+                        <TraceLine status="running">
+                          <TraceIcon>
+                            <BrainIcon weight="duotone" />
+                          </TraceIcon>
+                          <TraceTitle>Thinking</TraceTitle>
+                        </TraceLine>
+                      </Trace>
+                    )}
+                    {stream.text && (
+                      <Bubble variant="ghost">
+                        <BubbleContent className="w-full">
+                          <MarkdownMessage content={stream.text} isStreaming={isRunning} />
+                        </BubbleContent>
+                      </Bubble>
+                    )}
+                    <LiveTurnTimer
+                      startedAt={
+                        stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null
+                      }
+                    />
+                  </MessageContent>
+                </Message>
+              </MessageScrollerItem>
+            )}
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <MessageScrollerButton
+          direction="end"
+          behavior="smooth"
+          className="rounded-full shadow-md"
+        />
+      </MessageScroller>
+
+      <QueuedMessages
+        sessionId={sessionId}
+        queuedMessages={queuedMessages}
+        isRunning={isRunning}
+        onError={(msg) => setSendError(msg)}
+        onDrained={() => setSendError(null)}
+      />
+
+      {/* Error + Composer */}
+      <PromptComposer
+        value={draft}
+        onChange={setDraft}
+        onSubmit={submit}
+        onQueue={queueIt}
+        onStop={effectiveRunId ? () => cancelMutation.mutate(effectiveRunId) : undefined}
+        isRunning={isRunning}
+        isSubmitting={sendMutation.isPending}
+        isSteering={steering}
+        error={displayError}
+        provider={defaultProvider}
+        selectedModel={session.model_override ?? defaultModel}
+        defaultModel={defaultModel}
+        onSelectModel={(next) => updateModelMutation.mutate(next)}
+      />
+    </div>
+  )
+}
+
+export function SessionChatView({ sessionId }: { sessionId: string }) {
+  return (
+    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+      <SessionChatInner sessionId={sessionId} />
+    </MessageScrollerProvider>
+  )
+}

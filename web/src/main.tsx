@@ -9,7 +9,7 @@ import { OfflineBanner } from "@/components/OfflineBanner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 import "./index.css"
-import { router } from "./router"
+import { router } from "@/routes/router"
 
 const queryClient = new QueryClient({
   defaultOptions: {

@@ -1,0 +1,751 @@
+import {
+  BellIcon,
+  FloppyDiskIcon,
+  PaperPlaneTiltIcon,
+  PlusIcon,
+  TrashIcon,
+} from "@phosphor-icons/react"
+import { useForm } from "@tanstack/react-form"
+
+import { type EnvRow } from "@/components/settings/ProfileSettingsForm"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Field, FieldContent, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { FieldHint } from "@/components/ui/field-hint"
+import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { Separator } from "@/components/ui/separator"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
+import {
+  type ConfigResponse,
+  type GlobalConfig,
+  type LogFormat,
+  type NotifierConfig,
+  type OtlpProtocol,
+  type ProviderConfig,
+} from "@/lib/api"
+
+interface ProviderRow {
+  name: string
+  base_url: string
+  api_key: string
+  default_headers: Record<string, string>
+}
+
+interface NotifierRow {
+  name: string
+  method: string
+  url: string
+  body_template: string
+  headers: Record<string, string>
+}
+
+const LOG_FORMAT_ITEMS: Record<LogFormat, string> = {
+  compact: "Compact (text)",
+  json: "JSON (structured)",
+}
+
+const OTLP_PROTOCOL_ITEMS: Record<OtlpProtocol, string> = {
+  http_protobuf: "HTTP / Protobuf",
+  grpc: "gRPC",
+}
+
+const BARK_TEMPLATE = `{
+  "title": {{title | json}},
+  "body": {{body | json}},
+  "group": {{group | json}},
+  "sound": "minuet"
+}`
+
+interface GlobalFormValues {
+  bind: string
+  cookieSecure: boolean
+  sessionTtlDays: number
+  logFormat: LogFormat
+  providers: ProviderRow[]
+  notifiers: NotifierRow[]
+  otlpEnabled: boolean
+  otlpEndpoint: string
+  otlpProtocol: OtlpProtocol
+  otlpServiceName: string
+  otlpCaptureContent: boolean
+  otlpHeaders: EnvRow[]
+}
+
+function globalToFormValues(g: GlobalConfig): GlobalFormValues {
+  const { otlp } = g.observability
+  return {
+    bind: g.server.bind,
+    cookieSecure: g.server.cookie_secure,
+    sessionTtlDays: g.server.session_ttl_days,
+    logFormat: g.server.log_format,
+    providers: Object.entries(g.providers).map(([name, cfg]) => ({
+      name,
+      base_url: cfg.base_url,
+      api_key: cfg.api_key,
+      default_headers: cfg.default_headers,
+    })),
+    notifiers: Object.entries(g.notifiers).map(([name, cfg]) => ({
+      name,
+      method: cfg.method || "POST",
+      url: cfg.url,
+      body_template: cfg.body_template ?? "",
+      headers: cfg.headers,
+    })),
+    otlpEnabled: otlp.enabled,
+    otlpEndpoint: otlp.endpoint,
+    otlpProtocol: otlp.protocol,
+    otlpServiceName: otlp.service_name,
+    otlpCaptureContent: otlp.capture_content,
+    otlpHeaders: Object.entries(otlp.headers).map(([key, value]) => ({ key, value })),
+  }
+}
+
+function formValuesToGlobal(v: GlobalFormValues, base: GlobalConfig): GlobalConfig {
+  const providers: Record<string, ProviderConfig> = {}
+  for (const p of v.providers) {
+    const key = p.name.trim()
+    if (!key) continue
+    providers[key] = {
+      kind: "openai_compat",
+      base_url: p.base_url.trim(),
+      api_key: p.api_key,
+      default_headers: p.default_headers,
+    }
+  }
+
+  const notifiers: Record<string, NotifierConfig> = {}
+  for (const n of v.notifiers) {
+    const key = n.name.trim()
+    if (!key) continue
+    notifiers[key] = {
+      kind: "webhook",
+      method: n.method || "POST",
+      url: n.url.trim(),
+      headers: n.headers,
+      body_template: n.body_template.trim() === "" ? null : n.body_template,
+    }
+  }
+
+  const otlpHeaders: Record<string, string> = {}
+  for (const row of v.otlpHeaders) {
+    const key = row.key.trim()
+    if (key) otlpHeaders[key] = row.value
+  }
+
+  return {
+    server: {
+      bind: v.bind.trim() || "127.0.0.1:8787",
+      cookie_secure: v.cookieSecure,
+      session_ttl_days: Number(v.sessionTtlDays) || 30,
+      log_format: v.logFormat,
+    },
+    providers,
+    notifiers,
+    observability: {
+      otlp: {
+        enabled: v.otlpEnabled,
+        endpoint: v.otlpEndpoint.trim(),
+        protocol: v.otlpProtocol,
+        service_name: v.otlpServiceName.trim() || "zhermex",
+        headers: otlpHeaders,
+        capture_content: v.otlpCaptureContent,
+      },
+      model_pricing: base.observability.model_pricing,
+    },
+  }
+}
+
+export function GlobalSettingsForm({
+  data,
+  onSave,
+  onTestNotify,
+  isSaving,
+  isTestingNotify,
+}: {
+  data: ConfigResponse
+  onSave: (global: GlobalConfig) => Promise<void>
+  onTestNotify: (notifier: string) => void
+  isSaving: boolean
+  isTestingNotify: boolean
+}) {
+  const form = useForm({
+    defaultValues: globalToFormValues(data.global),
+    onSubmit: async ({ value }) => {
+      await onSave(formValuesToGlobal(value, data.global))
+    },
+  })
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
+      }}
+      className="space-y-4"
+    >
+      {/* Providers */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">LLM Providers</CardTitle>
+            <CardDescription>
+              OpenAI-compatible endpoints shared across profiles. Reference API keys via{" "}
+              <code>{"${ENV_VAR}"}</code>.
+            </CardDescription>
+          </div>
+          <form.Field name="providers" mode="array">
+            {(field) => (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() =>
+                  field.pushValue({
+                    name: "",
+                    base_url: "https://api.openai.com/v1",
+                    api_key: "${OPENAI_API_KEY}",
+                    default_headers: {},
+                  })
+                }
+              >
+                <PlusIcon className="size-3.5" />
+                <span>Add provider</span>
+              </Button>
+            )}
+          </form.Field>
+        </CardHeader>
+        <CardContent>
+          <form.Field name="providers" mode="array">
+            {(field) => (
+              <div className="space-y-4">
+                {field.state.value.map((prov, idx) => (
+                  <div
+                    key={idx}
+                    className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        openai_compat
+                      </Badge>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Remove provider"
+                        onClick={() => field.removeValue(idx)}
+                      >
+                        <TrashIcon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                      </Button>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <form.Field name={`providers[${idx}].name`}>
+                        {(sub) => (
+                          <Field>
+                            <FieldLabel>Name</FieldLabel>
+                            <Input
+                              value={sub.state.value}
+                              onChange={(e) => sub.handleChange(e.target.value)}
+                              placeholder="opencode_go"
+                              className="font-mono"
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                      <form.Field name={`providers[${idx}].base_url`}>
+                        {(sub) => (
+                          <Field className="sm:col-span-2">
+                            <FieldLabel>Base URL</FieldLabel>
+                            <Input
+                              value={sub.state.value}
+                              onChange={(e) => sub.handleChange(e.target.value)}
+                              placeholder="https://opencode.ai/zen/go/v1"
+                              className="font-mono"
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                    </div>
+                    <form.Field name={`providers[${idx}].api_key`}>
+                      {(sub) => (
+                        <Field>
+                          <FieldLabel>API Key / Env reference</FieldLabel>
+                          <Input
+                            value={sub.state.value}
+                            onChange={(e) => sub.handleChange(e.target.value)}
+                            placeholder="${OPENCODE_GO_API_KEY}"
+                            className="font-mono"
+                          />
+                        </Field>
+                      )}
+                    </form.Field>
+                    {prov.name === "" && (
+                      <p className="text-[11px] text-muted-foreground">
+                        Give this provider a short slug name (e.g. <code>openrouter</code>).
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </form.Field>
+        </CardContent>
+      </Card>
+
+      {/* Notifiers / Bark */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">Notifiers (Bark & Webhooks)</CardTitle>
+            <CardDescription>
+              Configure push webhooks for long-running tasks, crons, and the <code>notify</code>{" "}
+              tool.
+            </CardDescription>
+          </div>
+          <form.Field name="notifiers" mode="array">
+            {(field) => (
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    field.pushValue({
+                      name: "bark",
+                      method: "POST",
+                      url: "${BARK_WEBHOOK_URL}",
+                      headers: { "Content-Type": "application/json" },
+                      body_template: BARK_TEMPLATE,
+                    })
+                  }
+                >
+                  <BellIcon className="size-3.5" />
+                  <span>Add Bark preset</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() =>
+                    field.pushValue({
+                      name: "",
+                      method: "POST",
+                      url: "",
+                      headers: { "Content-Type": "application/json" },
+                      body_template: "",
+                    })
+                  }
+                >
+                  <PlusIcon className="size-3.5" />
+                  <span>Add webhook</span>
+                </Button>
+              </div>
+            )}
+          </form.Field>
+        </CardHeader>
+        <CardContent>
+          <form.Field name="notifiers" mode="array">
+            {(field) =>
+              field.state.value.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No notifiers yet. Click <strong>Add Bark preset</strong> to wire up Bark in one
+                  click.
+                </p>
+              ) : (
+                <div className="space-y-4">
+                  {field.state.value.map((notif, idx) => (
+                    <div
+                      key={idx}
+                      className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          webhook
+                        </Badge>
+                        <div className="flex items-center gap-1">
+                          {notif.name && data.notifiers.includes(notif.name) && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              disabled={isTestingNotify}
+                              onClick={() => onTestNotify(notif.name)}
+                            >
+                              <PaperPlaneTiltIcon className="size-3.5" />
+                              <span>Test</span>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="Remove notifier"
+                            onClick={() => field.removeValue(idx)}
+                          >
+                            <TrashIcon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-4">
+                        <form.Field name={`notifiers[${idx}].name`}>
+                          {(sub) => (
+                            <Field>
+                              <FieldLabel>Name</FieldLabel>
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="bark"
+                                className="font-mono"
+                              />
+                            </Field>
+                          )}
+                        </form.Field>
+                        <form.Field name={`notifiers[${idx}].method`}>
+                          {(sub) => (
+                            <Field>
+                              <FieldLabel>Method</FieldLabel>
+                              <Select
+                                value={sub.state.value}
+                                onValueChange={(val) => val && sub.handleChange(val)}
+                              >
+                                <SelectTrigger className="w-full">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="POST">POST</SelectItem>
+                                  <SelectItem value="PUT">PUT</SelectItem>
+                                  <SelectItem value="GET">GET</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </Field>
+                          )}
+                        </form.Field>
+                        <form.Field name={`notifiers[${idx}].url`}>
+                          {(sub) => (
+                            <Field className="sm:col-span-2">
+                              <FieldLabel>URL</FieldLabel>
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="${BARK_WEBHOOK_URL}"
+                                className="font-mono"
+                              />
+                            </Field>
+                          )}
+                        </form.Field>
+                      </div>
+
+                      <form.Field name={`notifiers[${idx}].body_template`}>
+                        {(sub) => (
+                          <Field>
+                            <FieldLabel>JSON body template (optional)</FieldLabel>
+                            <Textarea
+                              value={sub.state.value}
+                              onChange={(e) => sub.handleChange(e.target.value)}
+                              rows={4}
+                              placeholder={BARK_TEMPLATE}
+                              className="min-h-20 font-mono text-base md:text-xs"
+                            />
+                          </Field>
+                        )}
+                      </form.Field>
+                    </div>
+                  ))}
+                </div>
+              )
+            }
+          </form.Field>
+        </CardContent>
+      </Card>
+
+      {/* Server */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Server & Auth</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <form.Field name="bind">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="srv-bind">Bind address</FieldLabel>
+                    <Input
+                      id="srv-bind"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="sessionTtlDays">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="srv-ttl">Session TTL (days)</FieldLabel>
+                    <Input
+                      id="srv-ttl"
+                      type="number"
+                      min="1"
+                      max="365"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="logFormat">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="srv-log-format"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Log format</span>
+                      <FieldHint>
+                        Takes effect on server restart. Can also be overridden via{" "}
+                        <code>--log-format</code> or <code>ZHERMEX_LOG_FORMAT</code>.
+                      </FieldHint>
+                    </FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      items={LOG_FORMAT_ITEMS}
+                      onValueChange={(val) => {
+                        if (val === "compact" || val === "json") {
+                          field.handleChange(val)
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="srv-log-format" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="compact">Compact (text)</SelectItem>
+                        <SelectItem value="json">JSON (structured)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+            <form.Field name="cookieSecure">
+              {(field) => (
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldContent>
+                    <FieldLabel
+                      htmlFor="cookie-secure"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Secure session cookies</span>
+                      <FieldHint>Enable when Zhermex is served behind HTTPS.</FieldHint>
+                    </FieldLabel>
+                  </FieldContent>
+                  <Switch
+                    id="cookie-secure"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* OpenTelemetry (OTLP) */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">OpenTelemetry (OTLP GenAI Traces)</CardTitle>
+          <CardDescription>
+            Opt-in OTLP exporter compatible with Langfuse, Arize Phoenix, Grafana Tempo, and Jaeger.
+            Changes to OTLP exporter settings take effect on server restart.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <form.Field name="otlpEnabled">
+              {(field) => (
+                <Field orientation="horizontal" className="justify-between">
+                  <FieldContent>
+                    <FieldLabel htmlFor="otlp-enabled" className="inline-flex items-center gap-1.5">
+                      <span>Enable OTLP trace export</span>
+                      <FieldHint>Zero overhead when disabled.</FieldHint>
+                    </FieldLabel>
+                  </FieldContent>
+                  <Switch
+                    id="otlp-enabled"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <form.Field name="otlpEndpoint">
+                {(field) => (
+                  <Field className="sm:col-span-2">
+                    <FieldLabel htmlFor="otlp-endpoint">Endpoint</FieldLabel>
+                    <Input
+                      id="otlp-endpoint"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="${OTEL_EXPORTER_OTLP_ENDPOINT}"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="otlpProtocol">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="otlp-protocol">Protocol</FieldLabel>
+                    <Select
+                      value={field.state.value}
+                      items={OTLP_PROTOCOL_ITEMS}
+                      onValueChange={(val) => {
+                        if (val === "http_protobuf" || val === "grpc") {
+                          field.handleChange(val)
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="otlp-protocol" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="http_protobuf">HTTP / Protobuf</SelectItem>
+                        <SelectItem value="grpc">gRPC</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="otlpServiceName">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="otlp-service-name">Service name</FieldLabel>
+                    <Input
+                      id="otlp-service-name"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="zhermex"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="otlpCaptureContent">
+                {(field) => (
+                  <Field orientation="horizontal" className="items-center justify-between pt-4">
+                    <FieldContent>
+                      <FieldLabel
+                        htmlFor="otlp-capture-content"
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        <span>Capture prompt & tool content</span>
+                        <FieldHint>
+                          Privacy-first default is off (exports metadata, timings, and tokens only).
+                        </FieldHint>
+                      </FieldLabel>
+                    </FieldContent>
+                    <Switch
+                      id="otlp-capture-content"
+                      checked={field.state.value}
+                      onCheckedChange={(checked) => field.handleChange(checked)}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <Separator />
+
+            <form.Field name="otlpHeaders" mode="array">
+              {(field) => (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div className="inline-flex items-center gap-1.5">
+                      <p className="text-sm font-medium">OTLP headers</p>
+                      <FieldHint>
+                        Supports <code>{"${ENV_VAR}"}</code> placeholders (e.g.{" "}
+                        <code>Authorization</code>).
+                      </FieldHint>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => field.pushValue({ key: "", value: "" })}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      <span>Add header</span>
+                    </Button>
+                  </div>
+                  {field.state.value.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No custom OTLP headers.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {field.state.value.map((_, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <form.Field name={`otlpHeaders[${idx}].key`}>
+                            {(sub) => (
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="Authorization"
+                                className="font-mono"
+                              />
+                            )}
+                          </form.Field>
+                          <form.Field name={`otlpHeaders[${idx}].value`}>
+                            {(sub) => (
+                              <Input
+                                value={sub.state.value}
+                                onChange={(e) => sub.handleChange(e.target.value)}
+                                placeholder="Bearer ${OTEL_EXPORTER_OTLP_AUTH}"
+                                className="font-mono"
+                              />
+                            )}
+                          </form.Field>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Remove header"
+                            onClick={() => field.removeValue(idx)}
+                          >
+                            <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      <div className="flex justify-end">
+        <Button type="submit" disabled={isSaving}>
+          <FloppyDiskIcon className="size-4" />
+          <span>{isSaving ? "Saving..." : "Save & reload global config"}</span>
+        </Button>
+      </div>
+    </form>
+  )
+}
