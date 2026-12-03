@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { SelectableText } from 'app-selectabletext'
-import { isLiquidGlassSupported, LiquidGlassView } from 'nitro-ui-glass'
-import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SelectableText } from "app-selectabletext";
+import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
+import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import {
   createListDataSource,
   Image,
@@ -15,16 +15,23 @@ import {
   View,
   type ListItem,
   type ListRenderers,
-} from 'nitro-ui-renderer'
-import type { TextInput as NativeTextInput } from 'nitro-ui-renderer/hybrids'
-import { formatNetworkError, zhermexApi } from '../api/client'
-import { useSessionStream } from '../api/stream'
-import type { ContentPart, LiveToolCall, MessageRecord, SessionRecord } from '../api/types'
-import arrowUpIcon from '../assets/icons/arrow-up.svg'
-import stopIcon from '../assets/icons/stop.svg'
-import { CollapsibleBlock } from '../components/CollapsibleBlock'
-import { MarkdownView } from '../components/MarkdownView'
-import { chatBridge } from '../lib/chatBridge'
+} from "nitro-ui-renderer";
+import type { TextInput as NativeTextInput } from "nitro-ui-renderer/hybrids";
+import { formatNetworkError, zhermexApi } from "../api/client";
+import { useSessionStream } from "../api/stream";
+import type {
+  ContentPart,
+  LiveToolCall,
+  MessageRecord,
+  RunRecord,
+  SessionRecord,
+} from "../api/types";
+import arrowUpIcon from "../assets/icons/arrow-up.svg";
+import stopIcon from "../assets/icons/stop.svg";
+import { CollapsibleBlock } from "../components/CollapsibleBlock";
+import { MarkdownView } from "../components/MarkdownView";
+import { chatBridge } from "../lib/chatBridge";
+import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
 import {
   collectCommittedToolCallIds,
   filterUncommittedLiveToolCalls,
@@ -33,39 +40,41 @@ import {
   summarizeToolCall,
   type ResolvedToolCall,
   type ToolResultEntry,
-} from '../lib/tools'
-import type { ChatStackParamList } from '../navigation/types'
-import { settingsStorage } from '../storage'
-import { useTheme } from '../theme'
+} from "../lib/tools";
+import type { ChatStackParamList } from "../navigation/types";
+import { settingsStorage } from "../storage";
+import { useTheme } from "../theme";
 
 interface ChatScreenProps {
   route: {
-    params?: ChatStackParamList['Chat']
-  }
+    params?: ChatStackParamList["Chat"];
+  };
 }
 
 type ChatRowTypes = {
-  summary: { summary: string; open: boolean }
-  user: { id: string; text: string }
+  summary: { summary: string; open: boolean };
+  user: { id: string; text: string };
   assistant: {
-    id: string
-    thinking: string[]
-    toolCalls: ResolvedToolCall[]
-    text: string
-    expandedKey: string
-  }
+    id: string;
+    thinking: string[];
+    toolCalls: ResolvedToolCall[];
+    text: string;
+    expandedKey: string;
+    durationLabel?: string;
+  };
   live: {
-    isRunning: boolean
-    activeModel: string | null
-    thinking: string
-    toolCalls: LiveToolCall[]
-    text: string
-    expandedKey: string
-  }
-  error: { message: string }
-  empty: { title: string; subtitle: string }
-  anchor: { epoch: number }
-}
+    isRunning: boolean;
+    activeModel: string | null;
+    thinking: string;
+    toolCalls: LiveToolCall[];
+    text: string;
+    expandedKey: string;
+    elapsedLabel?: string;
+  };
+  error: { message: string };
+  empty: { title: string; subtitle: string };
+  anchor: { epoch: number };
+};
 
 function createChatSource() {
   return createListDataSource<ChatRowTypes>({
@@ -75,6 +84,7 @@ function createChatSource() {
       assistant: (a, b) =>
         a.data.id === b.data.id &&
         a.data.text === b.data.text &&
+        a.data.durationLabel === b.data.durationLabel &&
         a.data.expandedKey === b.data.expandedKey &&
         a.data.thinking.length === b.data.thinking.length &&
         a.data.thinking.every((t, idx) => t === b.data.thinking[idx]) &&
@@ -88,6 +98,7 @@ function createChatSource() {
       live: (a, b) =>
         a.data.isRunning === b.data.isRunning &&
         a.data.activeModel === b.data.activeModel &&
+        a.data.elapsedLabel === b.data.elapsedLabel &&
         a.data.thinking === b.data.thinking &&
         a.data.text === b.data.text &&
         a.data.expandedKey === b.data.expandedKey &&
@@ -102,150 +113,157 @@ function createChatSource() {
       empty: (a, b) => a.data.title === b.data.title && a.data.subtitle === b.data.subtitle,
       anchor: (a, b) => a.data.epoch === b.data.epoch,
     },
-  })
+  });
 }
 
 export function ChatScreen({ route }: ChatScreenProps) {
-  const insets = useSafeAreaInsets()
-  const keyboardInset = useKeyboardInset()
-  const { colors } = useTheme()
-  const navigation = useNavigation<StackNavigationProp<ChatStackParamList>>()
+  const insets = useSafeAreaInsets();
+  const keyboardInset = useKeyboardInset();
+  const { colors } = useTheme();
+  const navigation = useNavigation<StackNavigationProp<ChatStackParamList>>();
 
-  const [dataSource] = useState(createChatSource)
-  const [sessionId, setSessionId] = useState<string | undefined>(route.params?.sessionId)
-  const [session, setSession] = useState<SessionRecord | null>(null)
-  const [defaultModelLabel, setDefaultModelLabel] = useState<string>('Default model')
+  const [dataSource] = useState(createChatSource);
+  const [sessionId, setSessionId] = useState<string | undefined>(route.params?.sessionId);
+  const [session, setSession] = useState<SessionRecord | null>(null);
+  const [defaultModelLabel, setDefaultModelLabel] = useState<string>("Default model");
   const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(
     () => route.params?.modelOverride ?? null,
-  )
-  const [messages, setMessages] = useState<MessageRecord[]>([])
-  const [initialAfterSeq, setInitialAfterSeq] = useState(0)
-  const [initialActiveRunId, setInitialActiveRunId] = useState<string | null>(null)
-  const [loading, setLoading] = useState(() => Boolean(route.params?.sessionId))
-  const [sending, setSending] = useState(false)
+  );
+  const [messages, setMessages] = useState<MessageRecord[]>([]);
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [initialAfterSeq, setInitialAfterSeq] = useState(0);
+  const [initialActiveRunId, setInitialActiveRunId] = useState<string | null>(null);
+  const [initialRunStartedAt, setInitialRunStartedAt] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [loading, setLoading] = useState(() => Boolean(route.params?.sessionId));
+  const [sending, setSending] = useState(false);
   const [draft, setDraft] = useState(() =>
-    !route.params?.sessionId && !route.params?.autoSend ? (route.params?.initialPrompt ?? '') : '',
-  )
-  const [error, setError] = useState<string | null>(null)
-  const [anchorEpoch, setAnchorEpoch] = useState(1)
-  const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({})
+    !route.params?.sessionId && !route.params?.autoSend ? (route.params?.initialPrompt ?? "") : "",
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [anchorEpoch, setAnchorEpoch] = useState(1);
+  const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
 
-  const inputRef = useRef<NativeTextInput | null>(null)
-  const handledNonceRef = useRef<string | undefined>(undefined)
-  const expandedRef = useRef(expandedBlocks)
-  expandedRef.current = expandedBlocks
-  const keyboardOpenRef = useRef(keyboardInset > 0)
-  keyboardOpenRef.current = keyboardInset > 0
+  const inputRef = useRef<NativeTextInput | null>(null);
+  const handledNonceRef = useRef<string | undefined>(undefined);
+  const expandedRef = useRef(expandedBlocks);
+  expandedRef.current = expandedBlocks;
+  const keyboardOpenRef = useRef(keyboardInset > 0);
+  keyboardOpenRef.current = keyboardInset > 0;
 
   const dismissKeyboardTap = useMemo(() => {
-    const tap = new TapGestureRecognizer()
-    tap.gestureRecognizerShouldBegin = () => keyboardOpenRef.current
+    const tap = new TapGestureRecognizer();
+    tap.gestureRecognizerShouldBegin = () => keyboardOpenRef.current;
     tap.onTap = () => {
-      void Keyboard.dismiss()
-    }
-    return [tap]
-  }, [])
+      void Keyboard.dismiss();
+    };
+    return [tap];
+  }, []);
 
   const toggleBlock = useCallback((blockId: string) => {
     setExpandedBlocks((prev) => ({
       ...prev,
       [blockId]: !prev[blockId],
-    }))
-  }, [])
+    }));
+  }, []);
 
   const loadDefaultModel = useCallback(() => {
     void zhermexApi
       .getConfig()
       .then((cfg) => {
-        setDefaultModelLabel(cfg.profile.model.name)
+        setDefaultModelLabel(cfg.profile.model.name);
       })
       .catch(() => {
         // Non-fatal
-      })
-  }, [])
+      });
+  }, []);
 
   useEffect(() => {
-    loadDefaultModel()
-  }, [loadDefaultModel])
+    loadDefaultModel();
+  }, [loadDefaultModel]);
 
   useEffect(() => {
     return chatBridge.subscribeModelPicked((model) => {
-      setPendingModelOverride(model)
-      setSession((prev) => (prev ? { ...prev, model_override: model } : prev))
-    })
-  }, [])
+      setPendingModelOverride(model);
+      setSession((prev) => (prev ? { ...prev, model_override: model } : prev));
+    });
+  }, []);
 
   const loadSessionDetail = useCallback(
     async (id: string, bumpAnchor = false) => {
       try {
-        const detail = await zhermexApi.getSession(id)
-        setSession(detail.session)
-        setPendingModelOverride(detail.session.model_override)
-        setMessages(detail.messages)
-        settingsStorage.setSessionLastSeq(id, detail.latest_seq)
-        setInitialAfterSeq(detail.latest_seq)
-        setInitialActiveRunId(detail.active_run?.id ?? null)
+        const detail = await zhermexApi.getSession(id);
+        setSession(detail.session);
+        setPendingModelOverride(detail.session.model_override);
+        setMessages(detail.messages);
+        setRuns(detail.runs ?? []);
+        settingsStorage.setSessionLastSeq(id, detail.latest_seq);
+        setInitialAfterSeq(detail.latest_seq);
+        setInitialActiveRunId(detail.active_run?.id ?? null);
+        setInitialRunStartedAt(detail.active_run?.started_at ?? null);
         if (detail.session.title) {
-          navigation.setOptions({ title: detail.session.title })
+          navigation.setOptions({ title: detail.session.title });
         }
         if (bumpAnchor) {
-          setAnchorEpoch((e) => e + 1)
+          setAnchorEpoch((e) => e + 1);
         }
-        setError(null)
+        setError(null);
       } catch (err) {
-        setError(formatNetworkError(err))
+        setError(formatNetworkError(err));
       } finally {
-        setLoading(false)
+        setLoading(false);
       }
     },
     [navigation],
-  )
+  );
 
   useEffect(() => {
     if (sessionId) {
-      void loadSessionDetail(sessionId, true)
+      void loadSessionDetail(sessionId, true);
     } else {
-      setLoading(false)
+      setLoading(false);
     }
-  }, [loadSessionDetail, sessionId])
+  }, [loadSessionDetail, sessionId]);
 
   useEffect(() => {
-    const unsubscribe = navigation.addListener('focus', () => {
-      loadDefaultModel()
+    const unsubscribe = navigation.addListener("focus", () => {
+      loadDefaultModel();
       if (sessionId) {
-        void loadSessionDetail(sessionId, false)
+        void loadSessionDetail(sessionId, false);
       }
-    })
-    return unsubscribe
-  }, [loadDefaultModel, loadSessionDetail, navigation, sessionId])
+    });
+    return unsubscribe;
+  }, [loadDefaultModel, loadSessionDetail, navigation, sessionId]);
 
   const refreshMessages = useCallback(() => {
-    if (!sessionId) return
+    if (!sessionId) return;
     void zhermexApi
       .getSession(sessionId)
       .then((detail) => {
-        setSession(detail.session)
-        setPendingModelOverride(detail.session.model_override)
-        setMessages(detail.messages)
+        setSession(detail.session);
+        setPendingModelOverride(detail.session.model_override);
+        setMessages(detail.messages);
+        setRuns(detail.runs ?? []);
         if (detail.session.title) {
-          navigation.setOptions({ title: detail.session.title })
+          navigation.setOptions({ title: detail.session.title });
         }
       })
       .catch(() => {
         // Keep current messages on transient refresh failure
-      })
-  }, [navigation, sessionId])
+      });
+  }, [navigation, sessionId]);
 
   const stream = useSessionStream({
     sessionId,
     enabled: Boolean(sessionId),
     initialAfterSeq,
     initialActiveRunId,
+    initialRunStartedAt,
     onMessageCommitted: refreshMessages,
     onSessionUpdated: (ev) => {
       if (ev.target_session_id === sessionId) {
         if (ev.title) {
-          navigation.setOptions({ title: ev.title })
+          navigation.setOptions({ title: ev.title });
         }
         setSession((prev) =>
           prev
@@ -256,185 +274,223 @@ export function ChatScreen({ route }: ChatScreenProps) {
                   ev.model_override !== undefined ? ev.model_override : prev.model_override,
               }
             : prev,
-        )
+        );
       }
     },
     onSessionDeleted: (ev) => {
       if (ev.target_session_id === sessionId) {
-        navigation.goBack()
+        navigation.goBack();
       }
     },
     onRunSettled: refreshMessages,
-  })
+  });
 
   const toolResults = useMemo(() => {
-    const map = new Map<string, ToolResultEntry>()
+    const map = new Map<string, ToolResultEntry>();
     for (const msg of messages) {
-      if (msg.role !== 'tool') continue
+      if (msg.role !== "tool") continue;
       for (const part of msg.parts) {
-        if (part.type === 'tool_result') {
+        if (part.type === "tool_result") {
           map.set(part.tool_call_id, {
             content: part.content,
             is_error: part.is_error,
-          })
+          });
         }
       }
     }
-    return map
-  }, [messages])
+    return map;
+  }, [messages]);
 
-  const committedToolCallIds = useMemo(() => collectCommittedToolCallIds(messages), [messages])
+  const committedToolCallIds = useMemo(() => collectCommittedToolCallIds(messages), [messages]);
 
   const liveToolsById = useMemo(() => {
-    const map = new Map<string, LiveToolCall>()
+    const map = new Map<string, LiveToolCall>();
     for (const tc of stream.toolCalls) {
-      map.set(tc.id, tc)
+      map.set(tc.id, tc);
     }
-    return map
-  }, [stream.toolCalls])
+    return map;
+  }, [stream.toolCalls]);
 
   // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
   const liveUncommittedTools = useMemo(
     () => filterUncommittedLiveToolCalls(stream.toolCalls, committedToolCallIds),
     [stream.toolCalls, committedToolCallIds],
-  )
+  );
 
   const showLiveAssistant =
     stream.isRunning ||
     stream.thinking.length > 0 ||
     liveUncommittedTools.length > 0 ||
-    stream.text.length > 0
+    stream.text.length > 0;
+
+  // Live turn timer: one tick per second while a run is active.
+  useEffect(() => {
+    if (!stream.isRunning) return;
+    setNow(Date.now());
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [stream.isRunning]);
+
+  const durationLabels = useMemo(
+    () =>
+      turnDurationLabelsByMessage(
+        runs,
+        messages,
+        stream.isRunning ? (stream.activeRunId ?? initialActiveRunId) : null,
+        stream.lastCompletion,
+      ),
+    [
+      runs,
+      messages,
+      stream.activeRunId,
+      stream.isRunning,
+      initialActiveRunId,
+      stream.lastCompletion,
+    ],
+  );
+
+  const liveElapsedLabel = useMemo(() => {
+    if (!stream.isRunning) return undefined;
+    const startedAt = stream.runStartedAt ?? initialRunStartedAt;
+    if (!startedAt) return undefined;
+    const parsed = Date.parse(startedAt);
+    return formatElapsedSince(Number.isNaN(parsed) ? now : parsed, now);
+  }, [stream.isRunning, stream.runStartedAt, initialRunStartedAt, now]);
 
   useEffect(() => {
-    const rows: ListItem<ChatRowTypes>[] = []
+    const rows: ListItem<ChatRowTypes>[] = [];
 
     if (session?.summary) {
       rows.push({
-        type: 'summary',
-        key: 'session-summary',
+        type: "summary",
+        key: "session-summary",
         data: {
           summary: session.summary,
-          open: Boolean(expandedBlocks['session-summary']),
+          open: Boolean(expandedBlocks["session-summary"]),
         },
-      })
+      });
     }
 
     if (loading) {
       rows.push({
-        type: 'empty',
-        key: 'loading',
+        type: "empty",
+        key: "loading",
         data: {
-          title: 'Loading conversation…',
-          subtitle: 'Syncing messages from Zhermex.',
+          title: "Loading conversation…",
+          subtitle: "Syncing messages from Zhermex.",
         },
-      })
+      });
     } else if (messages.length === 0 && !showLiveAssistant) {
       rows.push({
-        type: 'empty',
-        key: 'empty',
+        type: "empty",
+        key: "empty",
         data: {
-          title: session?.title || 'New conversation',
-          subtitle: 'Ask anything — detached agent runs stream live over SSE.',
+          title: session?.title || "New conversation",
+          subtitle: "Ask anything — detached agent runs stream live over SSE.",
         },
-      })
+      });
     } else {
       for (const msg of messages) {
-        if (msg.role === 'tool' || msg.role === 'system') continue
+        if (msg.role === "tool" || msg.role === "system") continue;
 
-        if (msg.role === 'user') {
+        if (msg.role === "user") {
           const text = msg.parts
-            .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
+            .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
             .map((p) => p.text)
-            .join('\n')
-            .trim()
+            .join("\n")
+            .trim();
           rows.push({
-            type: 'user',
+            type: "user",
             key: `u-${msg.id}`,
-            data: { id: msg.id, text: text || '(attachment)' },
-          })
-          continue
+            data: { id: msg.id, text: text || "(attachment)" },
+          });
+          continue;
         }
 
         const thinking = msg.parts
-          .filter((p): p is Extract<ContentPart, { type: 'thinking' }> => p.type === 'thinking')
-          .map((p) => p.text)
+          .filter((p): p is Extract<ContentPart, { type: "thinking" }> => p.type === "thinking")
+          .map((p) => p.text);
         const toolCalls = msg.parts
-          .filter((p): p is Extract<ContentPart, { type: 'tool_call' }> => p.type === 'tool_call')
-          .map((call) => resolveCommittedToolCall(call, toolResults, liveToolsById))
+          .filter((p): p is Extract<ContentPart, { type: "tool_call" }> => p.type === "tool_call")
+          .map((call) => resolveCommittedToolCall(call, toolResults, liveToolsById));
         const text = msg.parts
-          .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
+          .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
           .map((p) => p.text)
-          .join('\n')
-          .trim()
+          .join("\n")
+          .trim();
 
-        if (thinking.length === 0 && toolCalls.length === 0 && text.length === 0) continue
+        if (thinking.length === 0 && toolCalls.length === 0 && text.length === 0) continue;
 
-        const keysForRow: string[] = []
+        const keysForRow: string[] = [];
         thinking.forEach((_, idx) => {
-          const k = `thinking-${msg.id}-${idx}`
-          if (expandedBlocks[k]) keysForRow.push(k)
-        })
+          const k = `thinking-${msg.id}-${idx}`;
+          if (expandedBlocks[k]) keysForRow.push(k);
+        });
         toolCalls.forEach((c) => {
-          const k = `tool-${c.id}`
-          if (expandedBlocks[k]) keysForRow.push(k)
-        })
+          const k = `tool-${c.id}`;
+          if (expandedBlocks[k]) keysForRow.push(k);
+        });
 
         rows.push({
-          type: 'assistant',
+          type: "assistant",
           key: `a-${msg.id}`,
           data: {
             id: msg.id,
             thinking,
             toolCalls,
             text,
-            expandedKey: keysForRow.join(','),
+            expandedKey: keysForRow.join(","),
+            durationLabel: durationLabels.get(msg.id),
           },
-        })
+        });
       }
     }
 
     if (showLiveAssistant) {
-      const liveKeys: string[] = []
-      if (expandedBlocks['live-thinking']) liveKeys.push('live-thinking')
+      const liveKeys: string[] = [];
+      if (expandedBlocks["live-thinking"]) liveKeys.push("live-thinking");
       for (const tc of liveUncommittedTools) {
-        const k = `tool-${tc.id}`
-        if (expandedBlocks[k]) liveKeys.push(k)
+        const k = `tool-${tc.id}`;
+        if (expandedBlocks[k]) liveKeys.push(k);
       }
       rows.push({
-        type: 'live',
-        key: 'live-assistant',
+        type: "live",
+        key: "live-assistant",
         data: {
           isRunning: stream.isRunning,
           activeModel: stream.activeModel,
           thinking: stream.thinking,
           toolCalls: liveUncommittedTools,
           text: stream.text,
-          expandedKey: liveKeys.join(','),
+          expandedKey: liveKeys.join(","),
+          elapsedLabel: liveElapsedLabel,
         },
-      })
+      });
     }
 
-    const activeError = error ?? stream.error
+    const activeError = error ?? stream.error;
     if (activeError) {
       rows.push({
-        type: 'error',
-        key: 'chat-error',
+        type: "error",
+        key: "chat-error",
         data: { message: activeError },
-      })
+      });
     }
 
     rows.push({
-      type: 'anchor',
+      type: "anchor",
       key: `bottom-${anchorEpoch}`,
       data: { epoch: anchorEpoch },
-    })
+    });
 
-    dataSource.replaceData(rows)
+    dataSource.replaceData(rows);
   }, [
     anchorEpoch,
     dataSource,
+    durationLabels,
     error,
     expandedBlocks,
+    liveElapsedLabel,
     liveToolsById,
     liveUncommittedTools,
     loading,
@@ -448,109 +504,111 @@ export function ChatScreen({ route }: ChatScreenProps) {
     stream.text,
     stream.thinking,
     toolResults,
-  ])
+  ]);
 
   const sendText = useCallback(
     async (
       rawText: string,
       override?: { targetSessionId?: string; modelOverride?: string | null },
     ) => {
-      const text = rawText.trim()
-      if (text.length === 0 || sending) return
+      const text = rawText.trim();
+      if (text.length === 0 || sending) return;
 
-      setSending(true)
-      setError(null)
-      setDraft('')
-      inputRef.current?.setText('')
-      await Keyboard.dismiss()
+      setSending(true);
+      setError(null);
+      setDraft("");
+      inputRef.current?.setText("");
+      await Keyboard.dismiss();
 
       try {
         let targetSessionId =
-          override !== undefined && 'targetSessionId' in override
+          override !== undefined && "targetSessionId" in override
             ? override.targetSessionId
-            : sessionId
+            : sessionId;
         const resolvedModel =
-          override !== undefined && 'modelOverride' in override
+          override !== undefined && "modelOverride" in override
             ? override.modelOverride
-            : pendingModelOverride
+            : pendingModelOverride;
 
         if (!targetSessionId) {
-          const created = await zhermexApi.createSession(undefined, resolvedModel ?? undefined)
-          targetSessionId = created.id
-          setSession(created)
-          setSessionId(created.id)
-          navigation.setOptions({ title: created.title || 'Chat' })
+          const created = await zhermexApi.createSession(undefined, resolvedModel ?? undefined);
+          targetSessionId = created.id;
+          setSession(created);
+          setSessionId(created.id);
+          navigation.setOptions({ title: created.title || "Chat" });
         }
 
         const optimisticMessage: MessageRecord = {
           id: `optimistic-${Date.now()}`,
           session_id: targetSessionId,
           run_id: null,
-          role: 'user',
-          parts: [{ type: 'text', text }],
+          role: "user",
+          parts: [{ type: "text", text }],
           usage: null,
           created_at: new Date().toISOString(),
-        }
-        setMessages((prev) => [...prev, optimisticMessage])
-        setAnchorEpoch((e) => e + 1)
+        };
+        setMessages((prev) => [...prev, optimisticMessage]);
+        setAnchorEpoch((e) => e + 1);
 
-        const sent = await zhermexApi.sendMessage(targetSessionId, text)
-        setInitialActiveRunId(sent.run_id)
+        const sent = await zhermexApi.sendMessage(targetSessionId, text);
+        setInitialActiveRunId(sent.run_id);
       } catch (err) {
-        setError(formatNetworkError(err))
-        setDraft(text)
-        inputRef.current?.setText(text)
+        setError(formatNetworkError(err));
+        setDraft(text);
+        inputRef.current?.setText(text);
       } finally {
-        setSending(false)
+        setSending(false);
       }
     },
     [navigation, pendingModelOverride, sending, sessionId],
-  )
+  );
 
   const handleSend = useCallback(async () => {
-    await sendText(draft)
-  }, [draft, sendText])
+    await sendText(draft);
+  }, [draft, sendText]);
 
   useEffect(() => {
-    const nonce = route.params?.nonce
-    if (!nonce || handledNonceRef.current === nonce) return
-    handledNonceRef.current = nonce
+    const nonce = route.params?.nonce;
+    if (!nonce || handledNonceRef.current === nonce) return;
+    handledNonceRef.current = nonce;
 
-    const nextSessionId = route.params?.sessionId
-    const nextModel = route.params?.modelOverride ?? null
-    const nextPrompt = route.params?.initialPrompt?.trim() ?? ''
-    const shouldAutoSend = Boolean(route.params?.autoSend)
+    const nextSessionId = route.params?.sessionId;
+    const nextModel = route.params?.modelOverride ?? null;
+    const nextPrompt = route.params?.initialPrompt?.trim() ?? "";
+    const shouldAutoSend = Boolean(route.params?.autoSend);
 
     if (nextSessionId && nextSessionId === sessionId) {
-      void loadSessionDetail(nextSessionId, true)
-      return
+      void loadSessionDetail(nextSessionId, true);
+      return;
     }
 
-    setSessionId(nextSessionId)
-    setSession(null)
-    setMessages([])
-    setExpandedBlocks({})
-    setError(null)
-    setInitialAfterSeq(0)
-    setInitialActiveRunId(null)
-    setPendingModelOverride(nextModel)
-    setLoading(Boolean(nextSessionId))
+    setSessionId(nextSessionId);
+    setSession(null);
+    setMessages([]);
+    setRuns([]);
+    setExpandedBlocks({});
+    setError(null);
+    setInitialAfterSeq(0);
+    setInitialActiveRunId(null);
+    setInitialRunStartedAt(null);
+    setPendingModelOverride(nextModel);
+    setLoading(Boolean(nextSessionId));
     navigation.setOptions({
-      title: route.params?.title || (nextSessionId ? 'Chat' : 'New chat'),
-    })
+      title: route.params?.title || (nextSessionId ? "Chat" : "New chat"),
+    });
 
     if (!nextSessionId && nextPrompt.length > 0) {
       if (shouldAutoSend) {
-        setDraft('')
-        inputRef.current?.setText('')
-        void sendText(nextPrompt, { targetSessionId: undefined, modelOverride: nextModel })
+        setDraft("");
+        inputRef.current?.setText("");
+        void sendText(nextPrompt, { targetSessionId: undefined, modelOverride: nextModel });
       } else {
-        setDraft(nextPrompt)
-        inputRef.current?.setText(nextPrompt)
+        setDraft(nextPrompt);
+        inputRef.current?.setText(nextPrompt);
       }
     } else {
-      setDraft('')
-      inputRef.current?.setText('')
+      setDraft("");
+      inputRef.current?.setText("");
     }
   }, [
     loadSessionDetail,
@@ -563,45 +621,45 @@ export function ChatScreen({ route }: ChatScreenProps) {
     route.params?.title,
     sendText,
     sessionId,
-  ])
+  ]);
 
   const handleCancel = useCallback(async () => {
-    const runId = stream.activeRunId
-    if (!runId) return
+    const runId = stream.activeRunId;
+    if (!runId) return;
     try {
-      await zhermexApi.cancelRun(runId)
+      await zhermexApi.cancelRun(runId);
     } catch (err) {
-      setError(formatNetworkError(err))
+      setError(formatNetworkError(err));
     }
-  }, [stream.activeRunId])
+  }, [stream.activeRunId]);
 
-  const activeModel = session?.model_override ?? pendingModelOverride
-  const isRunningRun = Boolean(stream.isRunning && stream.activeRunId)
-  const canSend = !sending && draft.trim().length > 0
+  const activeModel = session?.model_override ?? pendingModelOverride;
+  const isRunningRun = Boolean(stream.isRunning && stream.activeRunId);
+  const canSend = !sending && draft.trim().length > 0;
 
   const modelChipTap = useMemo(() => {
-    const tap = new TapGestureRecognizer()
+    const tap = new TapGestureRecognizer();
     tap.onTap = () => {
-      void Keyboard.dismiss()
-      navigation.push('ModelPicker', {
+      void Keyboard.dismiss();
+      navigation.push("ModelPicker", {
         sessionId,
         currentModel: activeModel,
-      })
-    }
-    return [tap]
-  }, [activeModel, navigation, sessionId])
+      });
+    };
+    return [tap];
+  }, [activeModel, navigation, sessionId]);
 
   const actionButtonTap = useMemo(() => {
-    const tap = new TapGestureRecognizer()
+    const tap = new TapGestureRecognizer();
     tap.onTap = () => {
       if (isRunningRun) {
-        void handleCancel()
+        void handleCancel();
       } else if (canSend) {
-        void handleSend()
+        void handleSend();
       }
-    }
-    return [tap]
-  }, [canSend, handleCancel, handleSend, isRunningRun])
+    };
+    return [tap];
+  }, [canSend, handleCancel, handleSend, isRunningRun]);
 
   const renderers = useMemo<ListRenderers<ChatRowTypes>>(
     () => ({
@@ -613,14 +671,14 @@ export function ChatScreen({ route }: ChatScreenProps) {
             statusColor={colors.accent}
             content={item.data.summary}
             open={item.data.open}
-            onToggle={() => toggleBlock('session-summary')}
+            onToggle={() => toggleBlock("session-summary")}
           />
         </View>
       ),
       user: ({ item }) => (
-        <View layout={{ paddingHorizontal: 16, paddingVertical: 6, alignItems: 'flex-end' }}>
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 6, alignItems: "flex-end" }}>
           <View
-            layout={{ maxWidth: '84%', paddingHorizontal: 15, paddingVertical: 10 }}
+            layout={{ maxWidth: "84%", paddingHorizontal: 15, paddingVertical: 10 }}
             style={{
               background: colors.userBubble,
               cornerRadius: 20,
@@ -633,9 +691,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
         </View>
       ),
       assistant: ({ item }) => (
-        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: 'stretch' }}>
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
           {item.data.thinking.map((text, idx) => {
-            const key = `thinking-${item.data.id}-${idx}`
+            const key = `thinking-${item.data.id}-${idx}`;
             return (
               <CollapsibleBlock
                 key={key}
@@ -645,17 +703,17 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 open={Boolean(expandedRef.current[key])}
                 onToggle={() => toggleBlock(key)}
               />
-            )
+            );
           })}
 
           {item.data.toolCalls.map((call) => {
-            const key = `tool-${call.id}`
+            const key = `tool-${call.id}`;
             const statusColor =
-              call.status === 'error'
+              call.status === "error"
                 ? colors.error
-                : call.status === 'done'
+                : call.status === "done"
                   ? colors.success
-                  : colors.warning
+                  : colors.warning;
             return (
               <CollapsibleBlock
                 key={key}
@@ -667,33 +725,39 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 open={Boolean(expandedRef.current[key])}
                 onToggle={() => toggleBlock(key)}
               />
-            )
+            );
           })}
 
           {item.data.text.length > 0 ? <MarkdownView content={item.data.text} /> : null}
+
+          {item.data.durationLabel ? (
+            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 6 }}>
+              {item.data.durationLabel}
+            </Text>
+          ) : null}
         </View>
       ),
       live: ({ item }) => (
-        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: 'stretch' }}>
+        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
           {item.data.thinking.length > 0 ? (
             <CollapsibleBlock
-              title={item.data.isRunning ? 'Thinking…' : 'Thought'}
+              title={item.data.isRunning ? "Thinking…" : "Thought"}
               subtitle={`${item.data.thinking.length} chars`}
               statusColor={item.data.isRunning ? colors.warning : colors.success}
               content={item.data.thinking}
-              open={Boolean(expandedRef.current['live-thinking'])}
-              onToggle={() => toggleBlock('live-thinking')}
+              open={Boolean(expandedRef.current["live-thinking"])}
+              onToggle={() => toggleBlock("live-thinking")}
             />
           ) : null}
 
           {item.data.toolCalls.map((tool) => {
-            const key = `tool-${tool.id}`
+            const key = `tool-${tool.id}`;
             const statusColor =
-              tool.status === 'error'
+              tool.status === "error"
                 ? colors.error
-                : tool.status === 'done'
+                : tool.status === "done"
                   ? colors.success
-                  : colors.warning
+                  : colors.warning;
             return (
               <CollapsibleBlock
                 key={key}
@@ -705,14 +769,20 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 open={Boolean(expandedRef.current[key])}
                 onToggle={() => toggleBlock(key)}
               />
-            )
+            );
           })}
 
           {item.data.text.length > 0 ? (
             <MarkdownView content={item.data.text} isStreaming={item.data.isRunning} />
           ) : item.data.isRunning ? (
             <Text fontSize={14} color={colors.textMuted}>
-              {item.data.activeModel ? `Running (${item.data.activeModel})…` : 'Thinking…'}
+              {item.data.activeModel ? `Running (${item.data.activeModel})…` : "Thinking…"}
+            </Text>
+          ) : null}
+
+          {item.data.elapsedLabel ? (
+            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 6 }}>
+              {item.data.elapsedLabel}
             </Text>
           ) : null}
         </View>
@@ -734,7 +804,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         </View>
       ),
       empty: ({ item }) => (
-        <View layout={{ paddingVertical: 72, paddingHorizontal: 28, alignItems: 'center' }}>
+        <View layout={{ paddingVertical: 72, paddingHorizontal: 28, alignItems: "center" }}>
           <Text fontSize={19} fontWeight="semibold" color={colors.text} textAlign="center">
             {item.data.title}
           </Text>
@@ -752,19 +822,19 @@ export function ChatScreen({ route }: ChatScreenProps) {
       anchor: () => <View layout={{ height: 12 }} />,
     }),
     [colors, toggleBlock],
-  )
+  );
 
   const anchorItem = useMemo(
     () => ({
-      type: 'anchor' as const,
+      type: "anchor" as const,
       key: `bottom-${anchorEpoch}`,
       alignment: 1,
     }),
     [anchorEpoch],
-  )
+  );
 
-  const composerBottom = insets.bottom + keyboardInset + 8
-  const glassCardFallback = isLiquidGlassSupported ? undefined : colors.surface
+  const composerBottom = insets.bottom + keyboardInset + 8;
+  const glassCardFallback = isLiquidGlassSupported ? undefined : colors.surface;
 
   const statusDotColor = !sessionId
     ? colors.textMuted
@@ -772,7 +842,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
       ? colors.warning
       : stream.connected
         ? colors.success
-        : colors.textMuted
+        : colors.textMuted;
 
   const sendButtonBg = isRunningRun
     ? colors.error
@@ -780,13 +850,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
       ? colors.accent
       : isLiquidGlassSupported
         ? undefined
-        : colors.surfaceMuted
+        : colors.surfaceMuted;
 
-  const sendIconTint = isRunningRun
-    ? 0xffffffff
-    : canSend
-      ? colors.accentText
-      : colors.textMuted
+  const sendIconTint = isRunningRun ? 0xffffffff : canSend ? colors.accentText : colors.textMuted;
 
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
@@ -805,7 +871,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
       <View
         layout={{
-          position: 'absolute',
+          position: "absolute",
           left: 12,
           right: 12,
           bottom: composerBottom,
@@ -839,17 +905,17 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
           <View
             layout={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
               marginTop: 8,
               gap: 10,
             }}
           >
             <View
               layout={{
-                flexDirection: 'row',
-                alignItems: 'center',
+                flexDirection: "row",
+                alignItems: "center",
                 paddingHorizontal: 10,
                 paddingVertical: 7,
                 gap: 6,
@@ -893,8 +959,8 @@ export function ChatScreen({ route }: ChatScreenProps) {
               layout={{
                 width: 36,
                 height: 36,
-                alignItems: 'center',
-                justifyContent: 'center',
+                alignItems: "center",
+                justifyContent: "center",
               }}
               gestureRecognizers={actionButtonTap}
             >
@@ -909,5 +975,5 @@ export function ChatScreen({ route }: ChatScreenProps) {
         </LiquidGlassView>
       </View>
     </View>
-  )
+  );
 }

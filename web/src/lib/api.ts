@@ -108,12 +108,16 @@ export interface RunRecord {
   usage: TokenUsage | null
   ttft_ms?: number | null
   turns_count?: number
+  /** Wall-clock turn duration (server-persisted, or derived for older runs). */
+  duration_ms?: number | null
 }
 
 export interface SessionDetailResponse {
   session: SessionRecord
   messages: MessageRecord[]
   active_run: RunRecord | null
+  /** Every run (turn) of the session, oldest first. Older servers omit it. */
+  runs?: RunRecord[]
   latest_seq: number
 }
 
@@ -515,7 +519,7 @@ export type SessionEvent = {
       model_override?: string | null
     }
   | { type: "session_deleted"; target_session_id: string }
-  | { type: "run_completed"; usage: TokenUsage | null }
+  | { type: "run_completed"; usage: TokenUsage | null; duration_ms?: number }
   | { type: "run_failed"; error: string }
   | { type: "run_cancelled" }
 )

@@ -407,12 +407,18 @@ export interface RunRecord {
   last_seq: number
   model_used: string | null
   usage: TokenUsage | null
+  ttft_ms?: number | null
+  turns_count?: number
+  /** Wall-clock turn duration (server-persisted, or derived for older runs). */
+  duration_ms?: number | null
 }
 
 export interface SessionDetailResponse {
   session: SessionRecord
   messages: MessageRecord[]
   active_run: RunRecord | null
+  /** Every run (turn) of the session, oldest first. Older servers omit it. */
+  runs?: RunRecord[]
   latest_seq: number
 }
 
@@ -443,7 +449,7 @@ export type SessionEvent = {
       model_override?: string | null
     }
   | { type: 'session_deleted'; target_session_id: string }
-  | { type: 'run_completed'; usage: TokenUsage | null }
+  | { type: 'run_completed'; usage: TokenUsage | null; duration_ms?: number }
   | { type: 'run_failed'; error: string }
   | { type: 'run_cancelled' }
 )
@@ -465,4 +471,8 @@ export interface LiveStreamState {
   text: string
   toolCalls: LiveToolCall[]
   error: string | null
+  /** ISO timestamp of the active run's start (drives the live timer). */
+  runStartedAt: string | null
+  /** Authoritative duration from the last `run_completed` seen on this stream. */
+  lastCompletion: { runId: string; durationMs: number } | null
 }

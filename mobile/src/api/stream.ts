@@ -12,6 +12,8 @@ const INITIAL_STATE: LiveStreamState = {
   text: '',
   toolCalls: [],
   error: null,
+  runStartedAt: null,
+  lastCompletion: null,
 }
 
 interface UseSessionStreamOptions {
@@ -19,6 +21,8 @@ interface UseSessionStreamOptions {
   enabled: boolean
   initialAfterSeq: number
   initialActiveRunId: string | null
+  /** `started_at` of the active run from the session detail, until `run_started` is seen. */
+  initialRunStartedAt?: string | null
   onMessageCommitted?: () => void
   onSessionUpdated?: (ev: Extract<SessionEvent, { type: 'session_updated' }>) => void
   onSessionDeleted?: (ev: Extract<SessionEvent, { type: 'session_deleted' }>) => void
@@ -30,6 +34,7 @@ export function useSessionStream({
   enabled,
   initialAfterSeq,
   initialActiveRunId,
+  initialRunStartedAt = null,
   onMessageCommitted,
   onSessionUpdated,
   onSessionDeleted,
@@ -39,7 +44,10 @@ export function useSessionStream({
     ...INITIAL_STATE,
     isRunning: Boolean(initialActiveRunId),
     activeRunId: initialActiveRunId,
+    runStartedAt: initialActiveRunId ? initialRunStartedAt : null,
   }))
+  const initialRunStartedAtRef = useRef(initialRunStartedAt)
+  initialRunStartedAtRef.current = initialRunStartedAt
 
   const onSettledRef = useRef(onRunSettled)
   onSettledRef.current = onRunSettled
@@ -64,11 +72,19 @@ export function useSessionStream({
     let abortController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
-    setState({
+    // The cursor resumes after `run_started` on reconnect, so keep the start time
+    // already known for this run instead of resetting the live timer.
+    setState((prev) => ({
       ...INITIAL_STATE,
       isRunning: Boolean(initialActiveRunId),
       activeRunId: initialActiveRunId,
-    })
+      runStartedAt: !initialActiveRunId
+        ? null
+        : prev.activeRunId === initialActiveRunId && prev.runStartedAt
+          ? prev.runStartedAt
+          : initialRunStartedAtRef.current,
+      lastCompletion: prev.lastCompletion,
+    }))
 
     const handleEvent = (ev: SessionEvent) => {
       if (ev.seq <= cursorSeq) return
@@ -88,7 +104,7 @@ export function useSessionStream({
       switch (ev.type) {
         case 'run_started':
           trackedRunId = ev.run_id
-          setState({
+          setState((prev) => ({
             connected: true,
             isRunning: true,
             activeRunId: ev.run_id,
@@ -97,7 +113,9 @@ export function useSessionStream({
             text: '',
             toolCalls: [],
             error: null,
-          })
+            runStartedAt: ev.timestamp,
+            lastCompletion: prev.lastCompletion,
+          }))
           break
         case 'thinking_delta':
           setState((prev) => ({
@@ -182,6 +200,11 @@ export function useSessionStream({
             text: '',
             toolCalls: [],
             error: null,
+            runStartedAt: null,
+            lastCompletion:
+              ev.type === 'run_completed' && typeof ev.duration_ms === 'number'
+                ? { runId: ev.run_id, durationMs: ev.duration_ms }
+                : prev.lastCompletion,
           }))
           onSettledRef.current()
           break
@@ -195,6 +218,7 @@ export function useSessionStream({
             text: '',
             toolCalls: [],
             error: ev.error,
+            runStartedAt: null,
           }))
           onSettledRef.current()
           break

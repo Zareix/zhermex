@@ -59,6 +59,10 @@ pub struct RunRecord {
     pub ttft_ms: Option<i64>,
     #[serde(default)]
     pub turns_count: i64,
+    /// Wall-clock duration of the turn in milliseconds. Persisted by the server
+    /// for new runs; derived from `finished_at - started_at` for older runs.
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -126,7 +130,8 @@ impl ProfileStore {
                 model_used TEXT,
                 usage_json TEXT,
                 ttft_ms INTEGER,
-                turns_count INTEGER NOT NULL DEFAULT 0
+                turns_count INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER
             );
 
             CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, started_at DESC);
@@ -266,6 +271,11 @@ impl ProfileStore {
             "runs",
             "turns_count",
             "ALTER TABLE runs ADD COLUMN turns_count INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            "runs",
+            "duration_ms",
+            "ALTER TABLE runs ADD COLUMN duration_ms INTEGER",
         )?;
         Ok(())
     }
@@ -575,13 +585,14 @@ impl ProfileStore {
             usage: None,
             ttft_ms: None,
             turns_count: 0,
+            duration_ms: None,
         })
     }
 
     pub fn get_run(&self, run_id: &str) -> Result<Option<RunRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms
              FROM runs WHERE id = ?1",
             params![run_id],
             map_run_row,
@@ -593,7 +604,7 @@ impl ProfileStore {
     pub fn get_active_run_for_session(&self, session_id: &str) -> Result<Option<RunRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count
+            "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms
              FROM runs
              WHERE session_id = ?1 AND status IN ('running', 'queued')
              ORDER BY started_at DESC
@@ -605,6 +616,27 @@ impl ProfileStore {
         .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
+    /// Lists every run of a session, oldest first (used to render per-turn durations).
+    pub fn list_runs_for_session(&self, session_id: &str) -> Result<Vec<RunRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, session_id, status, started_at, finished_at, error, last_seq, model_used, usage_json, ttft_ms, turns_count, duration_ms
+                 FROM runs
+                 WHERE session_id = ?1
+                 ORDER BY started_at ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session_id], map_run_row)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
     pub fn finish_run(
         &self,
         run_id: &str,
@@ -612,9 +644,10 @@ impl ProfileStore {
         error: Option<&str>,
         usage: Option<&TokenUsage>,
     ) -> Result<()> {
-        self.finish_run_with_metrics(run_id, status, error, usage, None, 0)
+        self.finish_run_with_metrics(run_id, status, error, usage, None, 0, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_run_with_metrics(
         &self,
         run_id: &str,
@@ -623,6 +656,7 @@ impl ProfileStore {
         usage: Option<&TokenUsage>,
         ttft_ms: Option<i64>,
         turns_count: i64,
+        duration_ms: Option<i64>,
     ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let usage_json = usage
@@ -633,9 +667,19 @@ impl ProfileStore {
         conn.execute(
             "UPDATE runs
              SET status = ?1, finished_at = ?2, error = ?3, usage_json = ?4,
-                 ttft_ms = COALESCE(?5, ttft_ms), turns_count = ?6
-             WHERE id = ?7",
-            params![status, now, error, usage_json, ttft_ms, turns_count, run_id],
+                 ttft_ms = COALESCE(?5, ttft_ms), turns_count = ?6,
+                 duration_ms = COALESCE(?7, duration_ms)
+             WHERE id = ?8",
+            params![
+                status,
+                now,
+                error,
+                usage_json,
+                ttft_ms,
+                turns_count,
+                duration_ms,
+                run_id
+            ],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         Ok(())
@@ -831,19 +875,33 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
 fn map_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
     let usage_json: Option<String> = row.get(8)?;
     let usage = usage_json.and_then(|s| serde_json::from_str(&s).ok());
+    let started_at: String = row.get(3)?;
+    let finished_at: Option<String> = row.get(4)?;
+    let stored_duration: Option<i64> = row.get(11)?;
+    let duration_ms =
+        stored_duration.or_else(|| derive_duration_ms(&started_at, finished_at.as_deref()));
     Ok(RunRecord {
         id: row.get(0)?,
         session_id: row.get(1)?,
         status: row.get(2)?,
-        started_at: row.get(3)?,
-        finished_at: row.get(4)?,
+        started_at,
+        finished_at,
         error: row.get(5)?,
         last_seq: row.get(6)?,
         model_used: row.get(7)?,
         usage,
         ttft_ms: row.get(9)?,
         turns_count: row.get(10)?,
+        duration_ms,
     })
+}
+
+/// Fallback for runs persisted before `runs.duration_ms` existed.
+fn derive_duration_ms(started_at: &str, finished_at: Option<&str>) -> Option<i64> {
+    let start = chrono::DateTime::parse_from_rfc3339(started_at).ok()?;
+    let end = chrono::DateTime::parse_from_rfc3339(finished_at?).ok()?;
+    let ms = (end - start).num_milliseconds();
+    (ms >= 0).then_some(ms)
 }
 
 fn role_to_str(role: &MessageRole) -> &'static str {
@@ -932,5 +990,70 @@ mod tests {
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].seq, 2);
         assert_eq!(store.latest_session_seq(&session.id).unwrap(), 2);
+    }
+
+    #[test]
+    fn run_duration_is_persisted_and_listed_per_session() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Timer", "chat").unwrap();
+
+        let first = store.create_run(&session.id, "m").unwrap();
+        store
+            .finish_run_with_metrics(&first.id, "completed", None, None, None, 1, Some(42_000))
+            .unwrap();
+        let second = store.create_run(&session.id, "m").unwrap();
+
+        let runs = store.list_runs_for_session(&session.id).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, first.id);
+        assert_eq!(runs[0].duration_ms, Some(42_000));
+        assert_eq!(runs[1].id, second.id);
+        assert_eq!(runs[1].status, "running");
+        assert_eq!(runs[1].duration_ms, None);
+
+        // A later finish without a duration must not wipe the stored value.
+        store
+            .finish_run(&first.id, "completed", None, None)
+            .unwrap();
+        assert_eq!(
+            store.get_run(&first.id).unwrap().unwrap().duration_ms,
+            Some(42_000)
+        );
+    }
+
+    #[test]
+    fn legacy_runs_without_duration_column_migrate_and_fall_back() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'chat', cron_id TEXT, model_override TEXT,
+                    archived INTEGER NOT NULL DEFAULT 0, summary TEXT,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE runs (
+                    id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL,
+                    started_at TEXT NOT NULL, finished_at TEXT, error TEXT,
+                    last_seq INTEGER NOT NULL DEFAULT 0, model_used TEXT, usage_json TEXT,
+                    ttft_ms INTEGER, turns_count INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO sessions (id, title, created_at, updated_at)
+                    VALUES ('s1', 'Old', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO runs (id, session_id, status, started_at, finished_at)
+                    VALUES ('r1', 's1', 'completed', '2026-01-01T00:00:00Z', '2026-01-01T00:00:12.500Z');
+                "#,
+            )
+            .unwrap();
+        }
+
+        let store = ProfileStore::open(&db_path).unwrap();
+        let runs = store.list_runs_for_session("s1").unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].duration_ms, Some(12_500));
     }
 }

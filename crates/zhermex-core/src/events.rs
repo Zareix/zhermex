@@ -65,6 +65,11 @@ pub enum RunEventKind {
     },
     RunCompleted {
         usage: Option<TokenUsage>,
+        /// Server-measured wall-clock duration of the whole turn (user message ->
+        /// final assistant response, all LLM calls and tool iterations included).
+        /// Absent on events persisted before this field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     RunFailed {
         error: String,
@@ -96,5 +101,47 @@ impl RunEventKind {
             self,
             Self::RunCompleted { .. } | Self::RunFailed { .. } | Self::RunCancelled
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_completed_serializes_duration_ms() {
+        let kind = RunEventKind::RunCompleted {
+            usage: None,
+            duration_ms: Some(42_000),
+        };
+        let json = serde_json::to_value(&kind).unwrap();
+        assert_eq!(json["type"], "run_completed");
+        assert_eq!(json["duration_ms"], 42_000);
+        assert!(json["usage"].is_null());
+
+        let back: RunEventKind = serde_json::from_value(json).unwrap();
+        assert!(matches!(
+            back,
+            RunEventKind::RunCompleted {
+                duration_ms: Some(42_000),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn legacy_run_completed_without_duration_still_deserializes() {
+        let back: RunEventKind =
+            serde_json::from_str(r#"{"type":"run_completed","usage":null}"#).unwrap();
+        assert!(matches!(
+            back,
+            RunEventKind::RunCompleted {
+                duration_ms: None,
+                ..
+            }
+        ));
+        // And `None` is omitted on the wire.
+        let json = serde_json::to_value(&back).unwrap();
+        assert!(json.get("duration_ms").is_none());
     }
 }

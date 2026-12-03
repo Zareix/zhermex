@@ -188,7 +188,7 @@ impl ProfileStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT r.status, r.started_at, r.finished_at, r.model_used, r.usage_json,
-                            r.ttft_ms, r.turns_count, COALESCE(s.source, 'chat')
+                            r.ttft_ms, r.turns_count, COALESCE(s.source, 'chat'), r.duration_ms
                      FROM runs r
                      LEFT JOIN sessions s ON s.id = r.session_id
                      WHERE r.started_at >= ?1 AND r.started_at <= ?2
@@ -207,6 +207,7 @@ impl ProfileStore {
                         row.get::<_, Option<i64>>(5)?,
                         row.get::<_, i64>(6)?,
                         row.get::<_, String>(7)?,
+                        row.get::<_, Option<i64>>(8)?,
                     ))
                 })
                 .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -221,6 +222,7 @@ impl ProfileStore {
                     ttft_ms,
                     turns_count,
                     source,
+                    stored_duration_ms,
                 ) = row.map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
                 totals.runs_total += 1;
@@ -253,7 +255,9 @@ impl ProfileStore {
                     total_ttft_count += 1;
                 }
 
-                let duration_ms = parse_duration_ms(&started_at, finished_at.as_deref());
+                let duration_ms = stored_duration_ms
+                    .filter(|d| *d >= 0)
+                    .or_else(|| parse_duration_ms(&started_at, finished_at.as_deref()));
                 if let Some(dur) = duration_ms {
                     total_dur_sum += dur;
                     total_dur_count += 1;
@@ -539,6 +543,7 @@ mod tests {
                 }),
                 Some(420),
                 2,
+                Some(4_200),
             )
             .unwrap();
 
@@ -557,6 +562,7 @@ mod tests {
                 }),
                 Some(180),
                 1,
+                None,
             )
             .unwrap();
 
@@ -597,6 +603,10 @@ mod tests {
         let loaded = store.get_run(&chat_run.id).unwrap().unwrap();
         assert_eq!(loaded.ttft_ms, Some(420));
         assert_eq!(loaded.turns_count, 2);
+        assert_eq!(loaded.duration_ms, Some(4_200));
+        // Legacy-style run without a persisted duration falls back to timestamps.
+        let legacy = store.get_run(&cron_run.id).unwrap().unwrap();
+        assert!(legacy.duration_ms.is_some_and(|d| d >= 0));
 
         let mut pricing = BTreeMap::new();
         pricing.insert(
@@ -619,6 +629,8 @@ mod tests {
         assert_eq!(report.totals.completion_tokens, 600);
         assert_eq!(report.totals.total_tokens, 2_000);
         assert_eq!(report.totals.avg_ttft_ms, Some(300.0));
+        // (4200 + ~0ms fallback) / 2
+        assert!(report.totals.avg_duration_ms.is_some_and(|d| d >= 2_100.0));
         assert!(report.totals.estimated_cost_usd.unwrap() > 0.01);
 
         assert_eq!(report.by_source.chat.runs, 1);

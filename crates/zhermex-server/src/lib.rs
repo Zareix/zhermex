@@ -323,6 +323,38 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e.kind, zhermex_core::RunEventKind::RunCompleted { .. }))
         );
+
+        // Turn duration: authoritative on the terminal event, persisted on `runs`,
+        // and exposed in the session detail so a reloaded client can render it.
+        let event_duration = replayed
+            .iter()
+            .find_map(|e| match e.kind {
+                zhermex_core::RunEventKind::RunCompleted { duration_ms, .. } => duration_ms,
+                _ => None,
+            })
+            .expect("run_completed carries duration_ms");
+        let runs = detail["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["status"], "completed");
+        assert_eq!(runs[0]["id"], messages[1]["run_id"]);
+        assert_eq!(runs[0]["duration_ms"].as_u64(), Some(event_duration));
+        assert!(detail["active_run"].is_null());
+
+        // Reconnect scenario: a client resuming with `after_seq` past `run_started`
+        // still receives the terminal event with the same duration.
+        let run_started_seq = replayed
+            .iter()
+            .find(|e| matches!(e.kind, zhermex_core::RunEventKind::RunStarted { .. }))
+            .map(|e| e.seq)
+            .unwrap();
+        let resumed = store
+            .list_events_after(&session_id, run_started_seq)
+            .unwrap();
+        let resumed_duration = resumed.iter().find_map(|e| match e.kind {
+            zhermex_core::RunEventKind::RunCompleted { duration_ms, .. } => duration_ms,
+            _ => None,
+        });
+        assert_eq!(resumed_duration, Some(event_duration));
     }
 
     struct MockToolCallingProvider {

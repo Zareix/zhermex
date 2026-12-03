@@ -364,6 +364,7 @@ impl RunManager {
                                 None,
                                 None,
                                 0,
+                                Some(duration_ms as i64),
                             );
                             let _ = emit_event(
                                 &manager,
@@ -445,6 +446,9 @@ async fn execute_run(
     initial_profile_cfg: &ProfileConfig,
     cancel: CancellationToken,
 ) -> Result<RunExecutionSummary> {
+    // Turn = one user message through the final assistant response, so the
+    // clock covers every LLM call and tool iteration of this run.
+    let run_clock = Instant::now();
     tracing::info!(
         event = "run.started",
         run_id = %run_id,
@@ -1070,6 +1074,7 @@ async fn execute_run(
     }
 
     let final_usage = has_usage.then_some(total_usage);
+    let run_duration_ms = run_clock.elapsed().as_millis() as u64;
     if cancelled {
         store.finish_run_with_metrics(
             run_id,
@@ -1078,6 +1083,7 @@ async fn execute_run(
             final_usage.as_ref(),
             first_ttft_ms,
             turns_count,
+            Some(run_duration_ms as i64),
         )?;
         emit_event(
             manager,
@@ -1102,6 +1108,7 @@ async fn execute_run(
             final_usage.as_ref(),
             first_ttft_ms,
             turns_count,
+            Some(run_duration_ms as i64),
         )?;
         emit_event(
             manager,
@@ -1111,6 +1118,7 @@ async fn execute_run(
             run_id,
             RunEventKind::RunCompleted {
                 usage: final_usage.clone(),
+                duration_ms: Some(run_duration_ms),
             },
         )
         .await?;

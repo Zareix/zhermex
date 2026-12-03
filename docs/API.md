@@ -69,7 +69,7 @@ export const zhermex = createClient<paths>({
 | **Profils** | `GET /profiles` · `POST /profiles` | Liste et création de profils isolés (`slug`, `display_name`). |
 | **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel) + flag `is_running`. |
 | | `POST /sessions` | Crée une session (`title?`, `model_override?`). |
-| | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `messages`, `active_run_id`, `last_seq`), renommage / changement de modèle, suppression. |
+| | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `messages`, `runs`, `active_run`, `last_seq`), renommage / changement de modèle, suppression. `runs` liste tous les tours de la session (du plus ancien au plus récent) avec `duration_ms` (durée du tour persistée, ou dérivée de `finished_at - started_at` pour les anciens runs). |
 | | `GET /sessions/search?q=...&limit=20` | Recherche full-text SQLite FTS5 sur l'historique du profil. |
 | | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). |
 | | `POST /sessions/{id}/compact` | Déclenche manuellement la compaction des anciens messages en résumé structuré (`summary` + `summary_through_message_id`). |
@@ -87,7 +87,7 @@ export const zhermex = createClient<paths>({
 
 ## 4. Protocole de Streaming Résilient (SSE)
 
-1. Le client charge l'état initial via `GET /api/v1/sessions/{id}` qui retourne `messages`, `active_run_id` et `last_seq`.
+1. Le client charge l'état initial via `GET /api/v1/sessions/{id}` qui retourne `messages`, `runs`, `active_run` et `last_seq`.
 2. Le client ouvre `GET /api/v1/sessions/{id}/stream?after_seq=<last_seq>`.
 3. Côté serveur, l'abonnement au canal `broadcast` a lieu **avant** la requête SQLite `run_events WHERE seq > after_seq`, garantissant **zéro perte et zéro doublon**.
 4. Chaque événement SSE contient un payload JSON `SessionEvent` (`seq`, `run_id`, `session_id`, `timestamp`, `type`, ...):
@@ -99,7 +99,7 @@ export const zhermex = createClient<paths>({
    - `tool_finished` (`tool_call_id`, `content`, `is_error`, `duration_ms?`)
    - `message_committed` (`message_id`, `role`)
    - `context_compacted` (`compacted_messages`, `summary_chars`)
-   - `run_completed` (`usage`)
+   - `run_completed` (`usage`, `duration_ms?` — durée murale du tour en ms, mesurée par le serveur et persistée sur `runs.duration_ms`)
    - `run_failed` (`error`)
    - `run_cancelled`
 

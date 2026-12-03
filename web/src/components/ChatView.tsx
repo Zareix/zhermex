@@ -13,12 +13,13 @@ import {
   PlugsConnectedIcon,
   StopIcon,
   TerminalIcon,
+  TimerIcon,
   WarningCircleIcon,
   WrenchIcon,
 } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, type KeyboardEvent, useMemo, useState } from "react"
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react"
 
 import { HighlightedCodeBlock, MarkdownMessage } from "@/components/MarkdownMessage"
 import { ChatModelSelector } from "@/components/ModelSelector"
@@ -32,7 +33,7 @@ import {
   InputGroupText,
   InputGroupTextarea,
 } from "@/components/ui/input-group"
-import { Message, MessageContent } from "@/components/ui/message"
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -53,6 +54,7 @@ import {
   TraceTitle,
 } from "@/components/ui/trace"
 import { ApiClientError, type MessageRecord, api } from "@/lib/api"
+import { formatElapsedSince, formatTurnDuration } from "@/lib/duration"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
 
 function toolIconFor(name: string) {
@@ -224,14 +226,60 @@ function ReasoningTrace({ text, streaming = false }: { text: string; streaming?:
   )
 }
 
+interface TurnDuration {
+  status: "completed" | "cancelled" | "failed"
+  durationMs: number
+}
+
+/** Discreet final badge rendered under the last assistant message of a finished turn. */
+function TurnDurationFooter({ duration }: { duration: TurnDuration }) {
+  const label =
+    duration.status === "cancelled"
+      ? "Stopped after"
+      : duration.status === "failed"
+        ? "Failed after"
+        : "Took"
+  return (
+    <MessageFooter className="gap-1 tabular-nums" data-testid="turn-duration">
+      <TimerIcon className="size-3.5" />
+      <span>
+        {label} {formatTurnDuration(duration.durationMs)}
+      </span>
+    </MessageFooter>
+  )
+}
+
+/** Live elapsed timer for the active turn, ticking client-side every second. */
+function LiveTurnTimer({ startedAt }: { startedAt: string | null }) {
+  const [mountedAt] = useState(() => Date.now())
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
+
+  const parsed = startedAt ? Date.parse(startedAt) : Number.NaN
+  const startMs = Number.isNaN(parsed) ? mountedAt : parsed
+
+  return (
+    <MessageFooter className="gap-1 tabular-nums" data-testid="turn-timer">
+      <TimerIcon className="size-3.5 animate-pulse" />
+      <span aria-live="off">{formatElapsedSince(startMs, now)}</span>
+    </MessageFooter>
+  )
+}
+
 function MessageRow({
   message,
   toolResultMap,
   isStickyUser = false,
+  turnDuration,
 }: {
   message: MessageRecord
   toolResultMap: Map<string, { content: string; is_error: boolean }>
   isStickyUser?: boolean
+  turnDuration?: TurnDuration
 }) {
   if (message.role === "tool") {
     // Tool results are paired directly with their parent assistant ToolCall traces
@@ -303,6 +351,7 @@ function MessageRow({
               </BubbleContent>
             </Bubble>
           )}
+          {turnDuration && <TurnDurationFooter duration={turnDuration} />}
         </MessageContent>
       </Message>
     </MessageScrollerItem>
@@ -537,6 +586,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     enabled: Boolean(detailQuery.data),
     initialAfterSeq,
     initialActiveRunId,
+    initialRunStartedAt: detailQuery.data?.active_run?.started_at ?? null,
     onMessageCommitted: () => {
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
     },
@@ -623,6 +673,47 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     (tc) => !committedToolCallIds.has(tc.id),
   )
 
+  const runs = detailQuery.data?.runs
+  const activeRunIdForBadges = stream.activeRunId ?? detailQuery.data?.active_run?.id ?? null
+  const { lastCompletion } = stream
+
+  // Final per-turn duration, keyed by the last assistant message of each finished run.
+  const turnDurationByMessageId = useMemo(() => {
+    const durations = new Map<string, TurnDuration>()
+    for (const run of runs ?? []) {
+      if (run.id === activeRunIdForBadges) continue
+      if (run.status !== "completed" && run.status !== "cancelled" && run.status !== "failed")
+        continue
+      const durationMs =
+        typeof run.duration_ms === "number"
+          ? run.duration_ms
+          : lastCompletion?.runId === run.id
+            ? lastCompletion.durationMs
+            : null
+      if (durationMs === null) continue
+      durations.set(run.id, { status: run.status, durationMs })
+    }
+    // Event duration is authoritative and available before the detail refetch lands.
+    if (lastCompletion && !durations.has(lastCompletion.runId)) {
+      durations.set(lastCompletion.runId, {
+        status: "completed",
+        durationMs: lastCompletion.durationMs,
+      })
+    }
+
+    const lastAssistantByRun = new Map<string, string>()
+    for (const msg of messages) {
+      if (msg.role === "assistant" && msg.run_id) lastAssistantByRun.set(msg.run_id, msg.id)
+    }
+
+    const byMessage = new Map<string, TurnDuration>()
+    for (const [runId, duration] of durations) {
+      const messageId = lastAssistantByRun.get(runId)
+      if (messageId) byMessage.set(messageId, duration)
+    }
+    return byMessage
+  }, [runs, messages, activeRunIdForBadges, lastCompletion])
+
   const lastUserMessageId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
@@ -680,6 +771,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                   message={msg}
                   toolResultMap={toolResultMap}
                   isStickyUser={msg.id === lastUserMessageId}
+                  turnDuration={turnDurationByMessageId.get(msg.id)}
                 />
               ))
             )}
@@ -717,6 +809,11 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                         </BubbleContent>
                       </Bubble>
                     )}
+                    <LiveTurnTimer
+                      startedAt={
+                        stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null
+                      }
+                    />
                   </MessageContent>
                 </Message>
               </MessageScrollerItem>

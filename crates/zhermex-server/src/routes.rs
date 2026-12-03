@@ -742,6 +742,10 @@ pub struct SessionDetailResponse {
     pub session: SessionRecord,
     pub messages: Vec<MessageRecord>,
     pub active_run: Option<RunRecord>,
+    /// Every run (turn) of the session, oldest first. Clients map
+    /// `MessageRecord.run_id` to `RunRecord.duration_ms` to render the final
+    /// per-turn duration after a reload.
+    pub runs: Vec<RunRecord>,
     pub latest_seq: i64,
 }
 
@@ -762,12 +766,14 @@ async fn get_session(
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
     let messages = store.list_messages(&id)?;
     let active_run = store.get_active_run_for_session(&id)?;
+    let runs = store.list_runs_for_session(&id)?;
     let latest_seq = store.latest_session_seq(&id)?;
 
     Ok(Json(SessionDetailResponse {
         session,
         messages,
         active_run,
+        runs,
         latest_seq,
     }))
 }
