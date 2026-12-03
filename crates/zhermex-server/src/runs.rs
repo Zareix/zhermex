@@ -34,7 +34,7 @@ pub struct RunTraceContext {
 const BROADCAST_CAPACITY: usize = 512;
 const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 const TOOL_OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(80);
-const MAX_TOOL_ITERATIONS: usize = 25;
+const MAX_TOOL_ITERATIONS: usize = 50;
 const COMPACTION_KEEP_RECENT_MESSAGES: usize = 6;
 const AUTO_TITLE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTO_TITLE_MAX_CHARS: usize = 60;
@@ -704,6 +704,9 @@ async fn execute_run(
     let mut cancelled = false;
     let mut turns_count: i64 = 0;
     let mut first_ttft_ms: Option<i64> = None;
+    // Set when the assistant still requests tool calls on the last allowed
+    // iteration: the run ends before the model's intent is satisfied.
+    let mut tool_cap_hit = false;
 
     for iteration in 0..MAX_TOOL_ITERATIONS {
         if cancel.is_cancelled() {
@@ -1161,6 +1164,10 @@ async fn execute_run(
             continue;
         }
 
+        if !cancelled && !resolved_tool_calls.is_empty() && iteration + 1 == MAX_TOOL_ITERATIONS {
+            tool_cap_hit = true;
+        }
+
         if cancelled || resolved_tool_calls.is_empty() {
             break;
         }
@@ -1370,6 +1377,35 @@ async fn execute_run(
         let _ = store.prune_run_deltas(session_id, run_id);
         Ok(RunExecutionSummary {
             status: "cancelled",
+            turns_count,
+            ttft_ms: first_ttft_ms,
+            usage: final_usage,
+        })
+    } else if tool_cap_hit {
+        let error = format!(
+            "Tool iteration limit reached ({MAX_TOOL_ITERATIONS}): the model was still requesting tool calls when the run stopped."
+        );
+        store.finish_run_with_metrics(
+            run_id,
+            "failed",
+            Some(&error),
+            final_usage.as_ref(),
+            first_ttft_ms,
+            turns_count,
+            Some(run_duration_ms as i64),
+        )?;
+        emit_event(
+            manager,
+            store,
+            profile_slug,
+            session_id,
+            run_id,
+            RunEventKind::RunFailed { error },
+        )
+        .await?;
+        let _ = store.prune_run_deltas(session_id, run_id);
+        Ok(RunExecutionSummary {
+            status: "failed",
             turns_count,
             ttft_ms: first_ttft_ms,
             usage: final_usage,

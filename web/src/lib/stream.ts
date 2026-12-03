@@ -21,6 +21,8 @@ export interface LiveStreamState {
   runStartedAt: string | null
   /** Authoritative duration from the last `run_completed` seen on this stream. */
   lastCompletion: { runId: string; durationMs: number } | null
+  /** message_id of the last `message_committed`: turn buffers freeze until that message renders. */
+  lastCommittedId: string | null
 }
 
 const INITIAL_STATE: LiveStreamState = {
@@ -32,6 +34,21 @@ const INITIAL_STATE: LiveStreamState = {
   error: null,
   runStartedAt: null,
   lastCompletion: null,
+  lastCommittedId: null,
+}
+
+// Turn events reset the buffers only once the previous turn's committed message
+// has actually rendered (SessionChatView swaps the live block on that refetch),
+// never at commit time — resetting early collapses the live block before its
+// committed replacement exists, which makes the whole conversation scroll up.
+function nextTurnState(prev: LiveStreamState, patch: Partial<LiveStreamState>): LiveStreamState {
+  const fresh = prev.lastCommittedId !== null
+  return {
+    ...prev,
+    ...(fresh && { thinking: "", text: "", toolCalls: [] }),
+    lastCommittedId: null,
+    ...patch,
+  }
 }
 
 interface UseSessionStreamOptions {
@@ -124,40 +141,46 @@ export function useSessionStream({
             error: null,
             runStartedAt: ev.timestamp,
             lastCompletion: prev.lastCompletion,
+            lastCommittedId: null,
           }))
           break
         case "thinking_delta":
-          setState((prev) => ({
-            ...prev,
-            isRunning: true,
-            activeRunId: ev.run_id,
-            thinking: prev.thinking + ev.delta,
-          }))
+          setState((prev) =>
+            nextTurnState(prev, {
+              isRunning: true,
+              activeRunId: ev.run_id,
+              thinking: (prev.lastCommittedId === null ? prev.thinking : "") + ev.delta,
+            }),
+          )
           break
         case "text_delta":
-          setState((prev) => ({
-            ...prev,
-            isRunning: true,
-            activeRunId: ev.run_id,
-            text: prev.text + ev.delta,
-          }))
+          setState((prev) =>
+            nextTurnState(prev, {
+              isRunning: true,
+              activeRunId: ev.run_id,
+              text: (prev.lastCommittedId === null ? prev.text : "") + ev.delta,
+            }),
+          )
           break
         case "tool_started":
-          setState((prev) => ({
-            ...prev,
-            isRunning: true,
-            activeRunId: ev.run_id,
-            toolCalls: [
-              ...prev.toolCalls.filter((t) => t.id !== ev.tool_call_id),
-              {
-                id: ev.tool_call_id,
-                name: ev.name,
-                arguments: ev.arguments,
-                output: "",
-                status: "running",
-              },
-            ],
-          }))
+          setState((prev) =>
+            nextTurnState(prev, {
+              isRunning: true,
+              activeRunId: ev.run_id,
+              toolCalls: [
+                ...(prev.lastCommittedId === null
+                  ? prev.toolCalls.filter((t) => t.id !== ev.tool_call_id)
+                  : []),
+                {
+                  id: ev.tool_call_id,
+                  name: ev.name,
+                  arguments: ev.arguments,
+                  output: "",
+                  status: "running" as const,
+                },
+              ],
+            }),
+          )
           break
         case "tool_output":
           setState((prev) => ({
@@ -182,13 +205,9 @@ export function useSessionStream({
           }))
           break
         case "message_committed":
-          // Reset current turn buffers once the turn message is committed to SQLite
-          setState((prev) => ({
-            ...prev,
-            thinking: "",
-            text: "",
-            toolCalls: ev.role === "tool" ? [] : prev.toolCalls,
-          }))
+          // Freeze the turn buffers: the live block stays visible until the
+          // committed message renders (refetch), then swaps in the same commit.
+          setState((prev) => ({ ...prev, lastCommittedId: ev.message_id }))
           onMessageCommittedRef.current?.()
           break
         case "context_compacted":
@@ -224,6 +243,7 @@ export function useSessionStream({
               ev.type === "run_completed" && typeof ev.duration_ms === "number"
                 ? { runId: ev.run_id, durationMs: ev.duration_ms }
                 : prev.lastCompletion,
+            lastCommittedId: null,
           }))
           onSettledRef.current()
           break
@@ -238,6 +258,7 @@ export function useSessionStream({
             toolCalls: [],
             error: ev.error,
             runStartedAt: null,
+            lastCommittedId: null,
           }))
           onSettledRef.current()
           break

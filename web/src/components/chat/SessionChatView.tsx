@@ -1,4 +1,4 @@
-import { BrainIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { BrainIcon, WarningCircleIcon, ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -12,6 +12,7 @@ import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription } from "@/components/ui/empty"
 import { Message, MessageContent } from "@/components/ui/message"
 import {
@@ -220,6 +221,14 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     (tc) => !committedToolCallIds.has(tc.id),
   )
 
+  // The live block swaps out (instead of collapsing, which made the conversation
+  // scroll up at the end of a turn) once its committed message has actually
+  // rendered: the refetch and the hide land in the same React commit.
+  const liveTurnRendered =
+    stream.lastCommittedId !== null &&
+    messages.some((m) => m.id === stream.lastCommittedId) &&
+    liveUncommittedTools.length === 0
+
   const runs = detailQuery.data?.runs
   const activeRunIdForBadges = stream.activeRunId ?? detailQuery.data?.active_run?.id ?? null
   const { lastCompletion } = stream
@@ -295,6 +304,14 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const isRunning = stream.isRunning || Boolean(detailQuery.data.active_run)
   const displayError = sendError ?? stream.error
 
+  // A run stopped by the tool-iteration cap can resume from the (consistent)
+  // history: offer a one-click "continue" that sends a resume message.
+  const capError = "Tool iteration limit reached"
+  const canContinue =
+    !isRunning &&
+    runs?.at(-1)?.status === "failed" &&
+    (runs.at(-1)?.error?.includes(capError) ?? false)
+
   const submit = () => {
     const trimmed = draft.trim()
     if (!trimmed || sendMutation.isPending) return
@@ -337,7 +354,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
               ))
             )}
 
-            {isRunning && (
+            {isRunning && !liveTurnRendered && (
               <MessageScrollerItem
                 messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
               >
@@ -395,6 +412,22 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         onError={(msg) => setSendError(msg)}
         onDrained={() => setSendError(null)}
       />
+
+      {canContinue && (
+        <div className="px-4 md:px-6">
+          <div className="mx-auto mb-1 flex w-full max-w-3xl justify-center">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={sendMutation.isPending}
+              onClick={() => sendMutation.mutate("Continue the task from where you left off.")}
+            >
+              <ArrowClockwiseIcon weight="duotone" />
+              Continuer
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Error + Composer */}
       <PromptComposer
