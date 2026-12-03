@@ -11,7 +11,7 @@ export default defineConfig({
     // The Bun workspace hoists react 19.3.0 (mobile/nitro) at the repo root
     // while web pins ^19.3.1: without dedupe, app code and hoisted packages
     // (tanstack, phosphor…) end up with two different React copies.
-    dedupe: ["react", "react-dom", "scheduler"],
+    dedupe: ["react", "react-dom"],
   },
   server: {
     port: 5173,
