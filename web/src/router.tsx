@@ -361,6 +361,8 @@ function AppShell() {
       setActiveProfileSlug(null)
       queryClient.clear()
       queryClient.invalidateQueries({ queryKey: ["auth-status"] })
+      // Desktop shell: drop the keychain token and reopen onboarding.
+      void window.zhermexDesktop?.logout()
     },
   })
 
@@ -372,7 +374,18 @@ function AppShell() {
     )
   }
 
-  if (authQuery.isError || !authQuery.data) {
+  if (authQuery.isError) {
+    // Server unreachable but we have cached state: keep the app usable offline.
+    if (!authQuery.data) {
+      return (
+        <div className="flex min-h-dvh items-center justify-center p-4 text-center text-sm text-destructive">
+          Unable to reach Zhermex API. Check that the daemon is running.
+        </div>
+      )
+    }
+  }
+
+  if (!authQuery.data) {
     return (
       <div className="flex min-h-dvh items-center justify-center p-4 text-center text-sm text-destructive">
         Unable to reach Zhermex API. Check that the daemon is running.

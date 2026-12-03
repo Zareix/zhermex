@@ -90,3 +90,15 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] Observabilité complète : corrélation HTTP `X-Request-Id`, spans & logs structurés de cycle de vie (`run.started`/`run.finished`, `llm.turn.completed` avec TTFT, `tool.executed`, `mcp.*`, `cron.completed`), export OpenTelemetry OTLP opt-in (`http_protobuf`/`grpc`) aux conventions GenAI (`agent.run` → `gen_ai.chat`, `execute_tool`, `context.compact`, `cron.run`, `capture_content: false` par défaut), analytique SQLite intégrée (`ttft_ms`, `turns_count`, `tool_executions`), endpoints `/api/v1/stats` & `/api/v1/health/details`, onglet Webapp `Usage & Health` + réglages OTLP, et écran mobile lecture seule `Usage & Health`.
 - [x] Chronomètre de tour en direct (web + mobile) et durée finale discrète sous le dernier message assistant (`Took 42s` / `Stopped after 12s`), avec `run_completed.duration_ms` authoritative, persistance `runs.duration_ms` (migration SQLite rétro-compatible) et fallback `finished_at - started_at` pour les anciens runs, y compris après reconnexion SSE / reload.
 - [ ] Upload d'images dans le chat.
+
+---
+
+## Phase 6 — Client Desktop (Electron)
+
+**Objectif** : app desktop légère (`desktop/`) **client uniquement** : elle n'embarque pas le binaire Rust et communique avec un serveur Zhermex local ou distant, exactement comme la webapp ([#18](https://github.com/Zareix/zhermex/issues/18)).
+
+- [x] Shell Electron minimal qui sert la webapp (`web/dist`) via le protocole privé `app://zhermex` (zéro réécriture d'UI) et **proxifie `/api/v1/*`** vers le serveur distant avec le Bearer en process main (le token ne touche jamais le renderer, pas de CORS).
+- [x] Onboarding natif (URL du serveur + username/password) : `POST /auth/login` → `POST /auth/tokens` (token durable `desktop`), stocké chiffré via `safeStorage` dans le userData ; bouton "Switch Server…" (⌘,) ; "Sign out" de la webapp = suppression du token local + retour onboarding.
+- [x] Mode offline lecture seule : cache requêtes TanStack persisté (`localStorage`, 7 jours) + restauration au boot, `AppShell` tolère un serveur injoignable avec données en cache, bannière "Offline — showing cached data" (statut proxy dédié `599`).
+- [x] Helpers dev/E2E opt-in (`ZHERMEX_DESKTOP_USER_DATA`, `ZHERMEX_DESKTOP_SERVER_URL`, `ZHERMEX_DESKTOP_BOOTSTRAP_TOKEN`, `ZHERMEX_DESKTOP_SCREENSHOT`) ; recette `just desktop` (build web + lancement Electron).
+- [ ] Packaging installateurs (electron-builder : DMG / NSIS / AppImage) + icônes.

@@ -1,8 +1,11 @@
+import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client"
 import { RouterProvider } from "@tanstack/react-router"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
+import { OfflineBanner } from "@/components/OfflineBanner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 import "./index.css"
@@ -17,6 +20,12 @@ const queryClient = new QueryClient({
   },
 })
 
+// Persisted query cache: powers the desktop offline mode (read-only cached data).
+const persister = createSyncStoragePersister({
+  storage: window.localStorage,
+  key: "zhermex:query-cache",
+})
+
 const rootEl = document.getElementById("root")
 if (!rootEl) {
   throw new Error("Root element not found")
@@ -25,9 +34,15 @@ if (!rootEl) {
 createRoot(rootEl).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <RouterProvider router={router} />
-      </TooltipProvider>
+      <PersistQueryClientProvider
+        client={queryClient}
+        persistOptions={{ persister, buster: "v1", maxAge: 1000 * 60 * 60 * 24 * 7 }}
+      >
+        <OfflineBanner />
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
+      </PersistQueryClientProvider>
     </QueryClientProvider>
   </StrictMode>,
 )

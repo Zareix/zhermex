@@ -85,6 +85,14 @@ mobile-ios-build:
 mobile-ios-release:
     cd mobile && bun run ios --build-only --release
 
+# Install desktop (Electron) client dependencies
+desktop-install:
+    cd desktop && bun install
+
+# Run the Electron desktop client (rebuilds web/dist first)
+desktop: build-web
+    cd desktop && bun install && bunx electron .
+
 # Export OpenAPI 3.1 JSON specification for the wiki
 openapi:
     cargo run --bin zhermex -- openapi -o wiki/openapi.json

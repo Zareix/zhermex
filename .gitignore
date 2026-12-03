@@ -6,6 +6,7 @@ Cargo.lock.bak
 web/node_modules
 web/dist
 web/.vite
+desktop/node_modules
 wiki/node_modules
 wiki/.next
 wiki/.source

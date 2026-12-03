@@ -30,8 +30,10 @@ export function AuthGate({ needsSetup }: AuthGateProps) {
       }
       return api.login({ username, password, label: "webapp" })
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       setError(null)
+      // Desktop shell: persist the token in the OS keychain.
+      void window.zhermexDesktop?.saveToken(data.token)
       queryClient.invalidateQueries({ queryKey: ["auth-status"] })
     },
     onError: (err) => {

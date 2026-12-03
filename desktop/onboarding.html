@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connect to Zhermex</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #fafaf9;
+      --card: #ffffff;
+      --fg: #1c1917;
+      --muted: #78716c;
+      --border: #e7e5e4;
+      --accent: #1c1917;
+      --accent-fg: #fafaf9;
+      --error: #dc2626;
+      --error-bg: #fef2f2;
+      --error-border: #fecaca;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0c0a09;
+        --card: #1c1917;
+        --fg: #fafaf9;
+        --muted: #a8a29e;
+        --border: #292524;
+        --accent: #fafaf9;
+        --accent-fg: #1c1917;
+        --error: #f87171;
+        --error-bg: #450a0a;
+        --error-border: #7f1d1d;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+      font-size: 14px;
+      padding: 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+    .logo {
+      width: 28px; height: 28px; border-radius: 6px;
+      background: var(--accent); color: var(--accent-fg);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; font-weight: 700;
+    }
+    h1 { font-size: 16px; margin: 18px 0 4px; }
+    .hint { color: var(--muted); font-size: 12px; margin: 0 0 16px; }
+    label { display: block; font-size: 11px; font-weight: 500; color: var(--muted); margin: 12px 0 4px; }
+    input {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--fg);
+      font-size: 14px;
+      outline: none;
+    }
+    input:focus { border-color: var(--accent); }
+    button {
+      width: 100%;
+      margin-top: 20px;
+      padding: 9px 12px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .cancel {
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      margin-top: 8px;
+      font-size: 12px;
+      text-decoration: underline;
+      display: none;
+    }
+    .error {
+      display: none;
+      margin-top: 14px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: var(--error-bg);
+      border: 1px solid var(--error-border);
+      color: var(--error);
+    }
+    .ok { color: var(--muted); font-size: 12px; margin-top: 12px; min-height: 16px; }
+  </style>
+</head>
+<body>
+  <form class="card" id="form">
+    <div class="brand">
+      <div class="logo">Z</div>
+      <span>Zhermex</span>
+    </div>
+    <h1>Connect to your server</h1>
+    <p class="hint">The desktop app is a thin client: it talks to your Zhermex server, wherever it runs.</p>
+
+    <label for="url">Server URL</label>
+    <input id="url" type="url" placeholder="https://zhermex.example.com" required autofocus />
+
+    <label for="username">Username</label>
+    <input id="username" type="text" autocomplete="username" required />
+
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required minlength="6" />
+
+    <button type="submit" id="submit">Connect</button>
+    <button type="button" class="cancel" id="cancel">Cancel</button>
+    <div class="error" id="error"></div>
+    <div class="ok" id="status"></div>
+  </form>
+
+  <script>
+    const params = new URLSearchParams(location.search)
+    const cancelable = params.get("cancelable") === "1"
+    const urlInput = document.getElementById("url")
+    const usernameInput = document.getElementById("username")
+    const passwordInput = document.getElementById("password")
+    const submit = document.getElementById("submit")
+    const cancel = document.getElementById("cancel")
+    const errorBox = document.getElementById("error")
+    const status = document.getElementById("status")
+    const form = document.getElementById("form")
+
+    if (params.get("server")) urlInput.value = params.get("server")
+    if (cancelable) cancel.style.display = "block"
+    cancel.addEventListener("click", () => window.close())
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault()
+      errorBox.style.display = "none"
+      status.textContent = "Connecting…"
+      submit.disabled = true
+      try {
+        const res = await window.desktopOnboarding.connect({
+          serverUrl: urlInput.value.trim(),
+          username: usernameInput.value.trim(),
+          password: passwordInput.value,
+        })
+        status.textContent = `Connected as ${res.username}`
+      } catch (err) {
+        status.textContent = ""
+        errorBox.textContent = err?.message ?? "Connection failed"
+        errorBox.style.display = "block"
+      } finally {
+        submit.disabled = false
+      }
+    })
+  </script>
+</body>
+</html>
