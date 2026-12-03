@@ -103,7 +103,9 @@ jobs:
       - name: Package installer
         working-directory: desktop
         shell: bash
-        run: bunx electron-builder --platform ${{ matrix.platform }} --publish never
+        # electron-builder has no `--platform` flag; per-OS flags are
+        # --mac / --win / --linux, which match the matrix platform values.
+        run: bunx electron-builder --${{ matrix.platform }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
 
