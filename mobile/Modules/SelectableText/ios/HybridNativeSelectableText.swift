@@ -13,7 +13,7 @@ final class HybridNativeSelectableText: HybridNativeSelectableTextSpec {
 
   private let measureContext: SelectableTextMeasureContext
   private var needsTextUpdate = true
-  private var lastRenderedText: String?
+  private var lastRenderedAttributedText: NSAttributedString?
 
   override init() throws {
     let textView = SelectableTextView(frame: .zero, textContainer: nil)
@@ -34,8 +34,9 @@ final class HybridNativeSelectableText: HybridNativeSelectableTextSpec {
 
       let horizontalInsets = contentInsets.left + contentInsets.right
       let verticalInsets = contentInsets.top + contentInsets.bottom
+      let unboundedWidth = textView.disableWordWrap || widthMode == NLMeasureUndefined
       let availableWidth =
-        widthMode == NLMeasureUndefined
+        unboundedWidth
         ? CGFloat.greatestFiniteMagnitude
         : CGFloat(width) + horizontalInsets
       let availableHeight =
@@ -51,7 +52,7 @@ final class HybridNativeSelectableText: HybridNativeSelectableTextSpec {
 
       if widthMode == NLMeasureExactly {
         measuredWidth = width
-      } else if widthMode == NLMeasureAtMost {
+      } else if widthMode == NLMeasureAtMost && !textView.disableWordWrap {
         measuredWidth = min(measuredWidth, width)
       }
 
@@ -107,6 +108,14 @@ final class HybridNativeSelectableText: HybridNativeSelectableTextSpec {
     }
   }
 
+  var runs: [SelectableTextRun]? {
+    didSet {
+      guard runs != oldValue else { return }
+      needsTextUpdate = true
+      NLMarkDirty(layoutNode.ref)
+    }
+  }
+
   var color: Double = 0x000000ff {
     didSet {
       guard color != oldValue else { return }
@@ -151,6 +160,22 @@ final class HybridNativeSelectableText: HybridNativeSelectableTextSpec {
     }
   }
 
+  var linkColor: Double? {
+    didSet {
+      guard linkColor != oldValue else { return }
+      needsTextUpdate = true
+    }
+  }
+
+  var noWrap: Bool = false {
+    didSet {
+      guard noWrap != oldValue else { return }
+      view.disableWordWrap = noWrap
+      needsTextUpdate = true
+      NLMarkDirty(layoutNode.ref)
+    }
+  }
+
   func afterUpdate() throws {
     guard needsTextUpdate else { return }
     guard fontSize.isFinite && fontSize > 0 else {
@@ -165,44 +190,71 @@ final class HybridNativeSelectableText: HybridNativeSelectableTextSpec {
       }
     }
 
-    let uiWeight: UIFont.Weight
-    switch fontWeight {
-    case .regular: uiWeight = .regular
-    case .medium: uiWeight = .medium
-    case .semibold: uiWeight = .semibold
-    case .bold: uiWeight = .bold
+    let resolvedLinkColor: UIColor?
+    if let linkColor {
+      guard let linkRgba = UInt32(exactly: linkColor) else {
+        throw RuntimeError("linkColor must be an integer in 0xRRGGBBAA format.")
+      }
+      resolvedLinkColor = UIColor(rgba: linkRgba)
+    } else {
+      resolvedLinkColor = nil
     }
 
-    let resolvedFont: UIFont =
-      monospace
-      ? UIFont.monospacedSystemFont(ofSize: fontSize, weight: uiWeight)
-      : UIFont.systemFont(ofSize: fontSize, weight: uiWeight)
+    let baseFont = SelectableTextAttributedBuilder.resolveBaseFont(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      monospace: monospace
+    )
     let textColor = UIColor(rgba: rgba)
+    let alignment = view.resolvedParagraphAlignment
 
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.alignment = view.resolvedParagraphAlignment
-    paragraph.lineBreakMode = .byWordWrapping
-    if let lineHeight {
-      paragraph.minimumLineHeight = lineHeight
-      paragraph.maximumLineHeight = lineHeight
+    let attributed: NSAttributedString
+    if let runs {
+      attributed = SelectableTextAttributedBuilder.buildRuns(
+        runs: runs,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        baseColor: textColor,
+        linkColor: resolvedLinkColor,
+        lineHeight: lineHeight,
+        alignment: alignment,
+        monospace: monospace,
+        noWrap: noWrap
+      )
+    } else {
+      attributed = SelectableTextAttributedBuilder.buildPlain(
+        text: text ?? "",
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: textColor,
+        lineHeight: lineHeight,
+        alignment: alignment,
+        monospace: monospace,
+        noWrap: noWrap
+      )
     }
 
-    let attributes: [NSAttributedString.Key: Any] = [
-      .font: resolvedFont,
-      .foregroundColor: textColor,
-      .paragraphStyle: paragraph,
-    ]
-    let content = text ?? ""
-    let contentChanged = lastRenderedText != content
+    let contentChanged = lastRenderedAttributedText?.isEqual(to: attributed) != true
     let previousSelection = view.selectedRange
 
-    view.font = resolvedFont
+    view.font = baseFont
     view.textColor = textColor
-    view.attributedText = NSAttributedString(string: content, attributes: attributes)
+    if let resolvedLinkColor {
+      view.linkTextAttributes = [
+        .foregroundColor: resolvedLinkColor,
+        .underlineStyle: NSUnderlineStyle.single.rawValue,
+      ]
+    } else {
+      view.linkTextAttributes = [
+        .underlineStyle: NSUnderlineStyle.single.rawValue,
+      ]
+    }
+    view.attributedText = attributed
+
     if contentChanged {
       view.selectedRange = NSRange(location: 0, length: 0)
-      lastRenderedText = content
-    } else if previousSelection.location + previousSelection.length <= (content as NSString).length {
+      lastRenderedAttributedText = attributed
+    } else if previousSelection.location + previousSelection.length <= attributed.length {
       view.selectedRange = previousSelection
     }
 

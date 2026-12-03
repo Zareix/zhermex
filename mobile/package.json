@@ -1,14 +1,20 @@
 {
   "dependencies": {
+    "app-keychain": "workspace:*",
+    "app-selectabletext": "workspace:*",
+    "marked": "^18.3.0",
     "nitro-mmkv": "0.3.0",
     "nitro-ui-cli": "0.3.0",
     "nitro-ui-core": "0.3.0",
     "nitro-ui-glass": "0.3.0",
     "nitro-ui-navigation": "0.3.0",
     "nitro-ui-renderer": "0.3.0",
+    "prismjs": "^1.30.0",
     "react": "19.3.0",
-    "app-keychain": "workspace:*",
-    "app-selectabletext": "workspace:*"
+    "remend": "^1.5.1",
+    "app-clipboard": "workspace:*",
+    "app-horizontalscroll": "workspace:*",
+    "app-deeplink": "workspace:*"
   },
   "workspaces": [
     "Modules/*"
@@ -24,6 +30,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@types/prismjs": "^1.26.6",
     "@types/react": "19.3.0",
     "typescript": "7.0.2"
   }

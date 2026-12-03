@@ -6,8 +6,22 @@ const seqStore = new MMKV({ id: 'zhermex.session-seq' })
 
 const KEYCHAIN_SERVICE = 'com.zhermex.mobile'
 const KEYCHAIN_TOKEN_ACCOUNT = 'auth.bearer_token'
+const KEYCHAIN_SERVER_URL_ACCOUNT = 'settings.server_url'
+const KEYCHAIN_PROFILE_SLUG_ACCOUNT = 'settings.profile_slug'
 
 const DEFAULT_SERVER_URL = 'http://localhost:8787'
+
+function mirrorKeychainValue(account: string, value: string | null): void {
+  try {
+    if (value && value.length > 0) {
+      Keychain.setString(KEYCHAIN_SERVICE, account, value)
+    } else {
+      Keychain.remove(KEYCHAIN_SERVICE, account)
+    }
+  } catch (error) {
+    console.error(`Keychain sync failed for ${account}:`, error)
+  }
+}
 
 export const settingsStorage = {
   getServerUrl(): string {
@@ -15,18 +29,27 @@ export const settingsStorage = {
   },
   setServerUrl(url: string): void {
     const trimmed = url.trim().replace(/\/+$/, '')
-    settingsStore.set('serverUrl', trimmed.length > 0 ? trimmed : DEFAULT_SERVER_URL)
+    const resolved = trimmed.length > 0 ? trimmed : DEFAULT_SERVER_URL
+    settingsStore.set('serverUrl', resolved)
+    mirrorKeychainValue(KEYCHAIN_SERVER_URL_ACCOUNT, resolved)
   },
   getProfileSlug(): string | null {
     const slug = settingsStore.getString('profileSlug')?.trim()
     return slug && slug.length > 0 ? slug : null
   },
   setProfileSlug(slug: string | null): void {
-    if (slug && slug.trim().length > 0) {
-      settingsStore.set('profileSlug', slug.trim())
+    const trimmed = slug?.trim() ?? ''
+    if (trimmed.length > 0) {
+      settingsStore.set('profileSlug', trimmed)
+      mirrorKeychainValue(KEYCHAIN_PROFILE_SLUG_ACCOUNT, trimmed)
     } else {
       settingsStore.remove('profileSlug')
+      mirrorKeychainValue(KEYCHAIN_PROFILE_SLUG_ACCOUNT, null)
     }
+  },
+  syncNativeSettings(): void {
+    mirrorKeychainValue(KEYCHAIN_SERVER_URL_ACCOUNT, this.getServerUrl())
+    mirrorKeychainValue(KEYCHAIN_PROFILE_SLUG_ACCOUNT, this.getProfileSlug())
   },
   getSessionLastSeq(sessionId: string): number {
     return seqStore.getNumber(sessionId) ?? 0

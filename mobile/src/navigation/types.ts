@@ -3,6 +3,10 @@ export type ChatStackParamList = {
   Chat: {
     sessionId?: string
     title?: string
+    initialPrompt?: string
+    autoSend?: boolean
+    modelOverride?: string
+    nonce?: string
   }
   SessionActions: {
     sessionId: string

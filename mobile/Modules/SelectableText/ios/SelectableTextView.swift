@@ -1,7 +1,15 @@
 internal import UIKit
 
 final class SelectableTextView: UITextView {
+  private let linkDelegate = SelectableTextLinkDelegate()
+
   var paragraphAlignment: SelectableTextAlignment?
+  var disableWordWrap: Bool = false {
+    didSet {
+      guard disableWordWrap != oldValue else { return }
+      textContainer.lineBreakMode = disableWordWrap ? .byClipping : .byWordWrapping
+    }
+  }
 
   var resolvedParagraphAlignment: NSTextAlignment {
     switch paragraphAlignment {
@@ -40,6 +48,7 @@ final class SelectableTextView: UITextView {
     showsHorizontalScrollIndicator = false
     adjustsFontForContentSizeCategory = false
     dataDetectorTypes = []
+    delegate = linkDelegate
   }
 
   override func layoutSubviews() {

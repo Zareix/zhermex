@@ -1,5 +1,6 @@
 import { Android, iOS } from 'nitro-core'
 import type { View } from 'nitro-ui-renderer/hybrids'
+import type { SelectableTextRun } from './SelectableTextRun'
 
 export * from '#nitro/NativeSelectableText'
 
@@ -12,6 +13,8 @@ export type SelectableTextAlignment = 'start' | 'center' | 'end' | 'justify'
 export declare class NativeSelectableText extends View {
   public constructor()
   text?: string
+  /** Optional rich attributed text runs. When provided, takes precedence over `text`. */
+  runs?: SelectableTextRun[]
   /** Text color as 0xRRGGBBAA. Defaults to opaque black. */
   color: number
   /** Positive text size in points. Defaults to 15. */
@@ -24,4 +27,8 @@ export declare class NativeSelectableText extends View {
   textAlign?: SelectableTextAlignment
   /** Uses system monospace font when true (ideal for code blocks). */
   monospace: boolean
+  /** Optional 0xRRGGBBAA tint for clickable links. */
+  linkColor?: number
+  /** Disables word wrapping so long lines measure at their natural width. */
+  noWrap: boolean
 }

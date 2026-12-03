@@ -49,6 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (matched) {
       settingsStorage.setProfileSlug(matched.slug)
     }
+    settingsStorage.setServerUrl(normalized)
 
     setServerUrl(normalized)
     setUser(me.user)
@@ -59,6 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const retryBoot = useCallback(async () => {
+    settingsStorage.syncNativeSettings()
     const savedUrl = settingsStorage.getServerUrl()
     const savedToken = tokenStorage.getToken()
     setServerUrl(savedUrl)

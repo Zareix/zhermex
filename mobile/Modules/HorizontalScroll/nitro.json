@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "horizontalscroll"
+  ],
+  "apple": {
+    "moduleName": "HorizontalScroll"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "horizontalscroll"
+    ],
+    "cxxLibName": "HorizontalScroll"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

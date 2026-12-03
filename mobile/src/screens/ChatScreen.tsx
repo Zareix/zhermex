@@ -110,18 +110,23 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const [sessionId, setSessionId] = useState<string | undefined>(route.params?.sessionId)
   const [session, setSession] = useState<SessionRecord | null>(null)
   const [defaultModelLabel, setDefaultModelLabel] = useState<string>('Default model')
-  const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(null)
+  const [pendingModelOverride, setPendingModelOverride] = useState<string | null>(
+    () => route.params?.modelOverride ?? null,
+  )
   const [messages, setMessages] = useState<MessageRecord[]>([])
   const [initialAfterSeq, setInitialAfterSeq] = useState(0)
   const [initialActiveRunId, setInitialActiveRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState(() => Boolean(route.params?.sessionId))
   const [sending, setSending] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(() =>
+    !route.params?.sessionId && !route.params?.autoSend ? (route.params?.initialPrompt ?? '') : '',
+  )
   const [error, setError] = useState<string | null>(null)
   const [anchorEpoch, setAnchorEpoch] = useState(1)
   const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({})
 
   const inputRef = useRef<NativeTextInput | null>(null)
+  const handledNonceRef = useRef<string | undefined>(undefined)
   const expandedRef = useRef(expandedBlocks)
   expandedRef.current = expandedBlocks
   const keyboardOpenRef = useRef(keyboardInset > 0)
@@ -428,51 +433,120 @@ export function ChatScreen({ route }: ChatScreenProps) {
     toolResults,
   ])
 
+  const sendText = useCallback(
+    async (
+      rawText: string,
+      override?: { targetSessionId?: string; modelOverride?: string | null },
+    ) => {
+      const text = rawText.trim()
+      if (text.length === 0 || sending) return
+
+      setSending(true)
+      setError(null)
+      setDraft('')
+      inputRef.current?.setText('')
+      await Keyboard.dismiss()
+
+      try {
+        let targetSessionId =
+          override !== undefined && 'targetSessionId' in override
+            ? override.targetSessionId
+            : sessionId
+        const resolvedModel =
+          override !== undefined && 'modelOverride' in override
+            ? override.modelOverride
+            : pendingModelOverride
+
+        if (!targetSessionId) {
+          const created = await zhermexApi.createSession(undefined, resolvedModel ?? undefined)
+          targetSessionId = created.id
+          setSession(created)
+          setSessionId(created.id)
+          navigation.setOptions({ title: created.title || 'Chat' })
+        }
+
+        const optimisticMessage: MessageRecord = {
+          id: `optimistic-${Date.now()}`,
+          session_id: targetSessionId,
+          run_id: null,
+          role: 'user',
+          parts: [{ type: 'text', text }],
+          usage: null,
+          created_at: new Date().toISOString(),
+        }
+        setMessages((prev) => [...prev, optimisticMessage])
+        setAnchorEpoch((e) => e + 1)
+
+        const sent = await zhermexApi.sendMessage(targetSessionId, text)
+        setInitialActiveRunId(sent.run_id)
+      } catch (err) {
+        setError(formatNetworkError(err))
+        setDraft(text)
+        inputRef.current?.setText(text)
+      } finally {
+        setSending(false)
+      }
+    },
+    [navigation, pendingModelOverride, sending, sessionId],
+  )
+
   const handleSend = useCallback(async () => {
-    const text = draft.trim()
-    if (text.length === 0 || sending) return
+    await sendText(draft)
+  }, [draft, sendText])
 
-    setSending(true)
-    setError(null)
-    setDraft('')
-    inputRef.current?.setText('')
-    await Keyboard.dismiss()
+  useEffect(() => {
+    const nonce = route.params?.nonce
+    if (!nonce || handledNonceRef.current === nonce) return
+    handledNonceRef.current = nonce
 
-    try {
-      let targetSessionId = sessionId
-      if (!targetSessionId) {
-        const created = await zhermexApi.createSession(
-          undefined,
-          pendingModelOverride ?? undefined,
-        )
-        targetSessionId = created.id
-        setSession(created)
-        setSessionId(created.id)
-        navigation.setOptions({ title: created.title || 'Chat' })
-      }
+    const nextSessionId = route.params?.sessionId
+    const nextModel = route.params?.modelOverride ?? null
+    const nextPrompt = route.params?.initialPrompt?.trim() ?? ''
+    const shouldAutoSend = Boolean(route.params?.autoSend)
 
-      const optimisticMessage: MessageRecord = {
-        id: `optimistic-${Date.now()}`,
-        session_id: targetSessionId,
-        run_id: null,
-        role: 'user',
-        parts: [{ type: 'text', text }],
-        usage: null,
-        created_at: new Date().toISOString(),
-      }
-      setMessages((prev) => [...prev, optimisticMessage])
-      setAnchorEpoch((e) => e + 1)
-
-      const sent = await zhermexApi.sendMessage(targetSessionId, text)
-      setInitialActiveRunId(sent.run_id)
-    } catch (err) {
-      setError(formatNetworkError(err))
-      setDraft(text)
-      inputRef.current?.setText(text)
-    } finally {
-      setSending(false)
+    if (nextSessionId && nextSessionId === sessionId) {
+      void loadSessionDetail(nextSessionId, true)
+      return
     }
-  }, [draft, navigation, pendingModelOverride, sending, sessionId])
+
+    setSessionId(nextSessionId)
+    setSession(null)
+    setMessages([])
+    setExpandedBlocks({})
+    setError(null)
+    setInitialAfterSeq(0)
+    setInitialActiveRunId(null)
+    setPendingModelOverride(nextModel)
+    setLoading(Boolean(nextSessionId))
+    navigation.setOptions({
+      title: route.params?.title || (nextSessionId ? 'Chat' : 'New chat'),
+    })
+
+    if (!nextSessionId && nextPrompt.length > 0) {
+      if (shouldAutoSend) {
+        setDraft('')
+        inputRef.current?.setText('')
+        void sendText(nextPrompt, { targetSessionId: undefined, modelOverride: nextModel })
+      } else {
+        setDraft(nextPrompt)
+        inputRef.current?.setText(nextPrompt)
+      }
+    } else {
+      setDraft('')
+      inputRef.current?.setText('')
+    }
+  }, [
+    loadSessionDetail,
+    navigation,
+    route.params?.autoSend,
+    route.params?.initialPrompt,
+    route.params?.modelOverride,
+    route.params?.nonce,
+    route.params?.sessionId,
+    route.params?.title,
+    sendText,
+    sessionId,
+  ])
 
   const handleCancel = useCallback(async () => {
     const runId = stream.activeRunId
@@ -618,7 +692,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           })}
 
           {item.data.text.length > 0 ? (
-            <MarkdownView content={item.data.text} />
+            <MarkdownView content={item.data.text} isStreaming={item.data.isRunning} />
           ) : item.data.isRunning ? (
             <Text fontSize={14} color={colors.textMuted}>
               {item.data.activeModel ? `Running (${item.data.activeModel})…` : 'Thinking…'}

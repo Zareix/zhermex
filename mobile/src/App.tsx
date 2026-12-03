@@ -1,3 +1,5 @@
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react'
+import { DeepLink } from 'app-deeplink'
 import { Platform } from 'nitro-ui-core'
 import {
   createBottomTabNavigator,
@@ -8,6 +10,7 @@ import { Text, View } from 'nitro-ui-renderer'
 import exploreIcon from './assets/icons/explore.svg'
 import homeIcon from './assets/icons/home.svg'
 import { AuthProvider, useAuth } from './context/AuthContext'
+import { parseZhermexDeepLink } from './lib/deepLinks'
 import type {
   ChatStackParamList,
   CronsStackParamList,
@@ -171,7 +174,83 @@ function BootScreen() {
 }
 
 function RootRouter() {
-  const { status } = useAuth()
+  const { status, activeProfile, switchProfile } = useAuth()
+  const navRef = useRef<ComponentRef<typeof NavigationContainer> | null>(null)
+  const [navReady, setNavReady] = useState(false)
+  const pendingUrlRef = useRef<string | null>(null)
+
+  const handleDeepLinkUrl = useCallback(
+    async (rawUrl: string) => {
+      const action = parseZhermexDeepLink(rawUrl)
+      if (!action) return
+
+      const nav = navRef.current
+      if (!nav || !nav.isReady()) {
+        pendingUrlRef.current = rawUrl
+        return
+      }
+
+      if (action.profileSlug && action.profileSlug !== activeProfile?.slug) {
+        await switchProfile(action.profileSlug)
+      }
+
+      const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const chatParams: ChatStackParamList['Chat'] =
+        action.type === 'open_session'
+          ? {
+              sessionId: action.sessionId,
+              title: action.title,
+              nonce,
+            }
+          : {
+              title: 'New chat',
+              initialPrompt: action.prompt,
+              autoSend: action.autoSend,
+              modelOverride: action.modelOverride,
+              nonce,
+            }
+
+      nav.dispatch({
+        type: 'NAVIGATE',
+        payload: {
+          name: 'ChatsTab',
+          params: {
+            screen: 'Chat',
+            initial: false,
+            params: chatParams,
+          },
+        },
+      })
+    },
+    [activeProfile?.slug, switchProfile],
+  )
+
+  useEffect(() => {
+    if (status !== 'authenticated') {
+      setNavReady(false)
+      return
+    }
+    const subscription = DeepLink.addOnUrlListener((url) => {
+      void handleDeepLinkUrl(url)
+    })
+    return () => {
+      subscription.remove()
+    }
+  }, [handleDeepLinkUrl, status])
+
+  useEffect(() => {
+    if (status !== 'authenticated' || !navReady) return
+    const queued = pendingUrlRef.current ?? DeepLink.consumePendingUrl()
+    pendingUrlRef.current = null
+    if (!queued) return
+
+    const frameId = requestAnimationFrame(() => {
+      void handleDeepLinkUrl(queued)
+    })
+    return () => {
+      cancelAnimationFrame(frameId)
+    }
+  }, [handleDeepLinkUrl, navReady, status])
 
   if (status === 'booting') {
     return <BootScreen />
@@ -182,7 +261,7 @@ function RootRouter() {
   }
 
   return (
-    <NavigationContainer>
+    <NavigationContainer ref={navRef} onReady={() => setNavReady(true)}>
       <Tab.Navigator>
         <Tab.Screen
           name="ChatsTab"

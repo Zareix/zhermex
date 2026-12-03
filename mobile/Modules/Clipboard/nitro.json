@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "clipboard"
+  ],
+  "apple": {
+    "moduleName": "Clipboard"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "clipboard"
+    ],
+    "cxxLibName": "Clipboard"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

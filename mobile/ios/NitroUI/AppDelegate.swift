@@ -1,3 +1,4 @@
+import AppIntents
 import NitroUIApp
 import NitroUIDev
 import NitroUIRuntime
@@ -11,6 +12,7 @@ final class AppDelegate: NitroUIAppDelegate {
   ) -> Bool {
     nitroUIRegisterAppModules()
     registerDevLoader()
+    ZhermexShortcutsProvider.updateAppShortcutParameters()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }
