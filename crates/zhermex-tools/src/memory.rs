@@ -55,14 +55,6 @@ impl MarkdownMemoryStore {
 
 #[async_trait]
 impl MemoryStore for MarkdownMemoryStore {
-    async fn render_for_prompt(&self) -> Result<String> {
-        let memory = self.read(MemoryTarget::Memory).await?;
-        let user = self.read(MemoryTarget::User).await?;
-        Ok(format!(
-            "<user_context>\n{user}\n</user_context>\n\n<memory>\n{memory}\n</memory>"
-        ))
-    }
-
     async fn read(&self, target: MemoryTarget) -> Result<String> {
         let path = self.path_for(target);
         if !path.exists() {

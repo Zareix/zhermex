@@ -160,7 +160,6 @@ pub enum MemoryTarget {
 
 #[async_trait]
 pub trait MemoryStore: Send + Sync {
-    async fn render_for_prompt(&self) -> Result<String>;
     async fn read(&self, target: MemoryTarget) -> Result<String>;
     async fn write(&self, target: MemoryTarget, content: &str) -> Result<()>;
     async fn patch(&self, target: MemoryTarget, old: &str, new: &str) -> Result<()>;
@@ -196,11 +195,6 @@ pub struct SearchResult {
     pub title: String,
     pub url: String,
     pub snippet: String,
-}
-
-#[async_trait]
-pub trait SearchProvider: Send + Sync {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>>;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

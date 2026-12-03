@@ -182,6 +182,7 @@ async fn run_command_streaming(
     drop(tx);
 
     let mut combined = String::new();
+    let mut emitted = 0usize;
     let mut truncated = false;
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
@@ -204,14 +205,24 @@ async fn run_command_streaming(
             maybe_chunk = rx.recv() => {
                 match maybe_chunk {
                     Some(chunk) => {
-                        ctx.emit_output(chunk.clone());
+                        if emitted < max_output_bytes {
+                            let remaining = max_output_bytes - emitted;
+                            let cut = char_boundary(&chunk, remaining);
+                            if cut > 0 {
+                                ctx.emit_output(chunk[..cut].to_string());
+                                emitted += cut;
+                            }
+                            if cut < chunk.len() {
+                                truncated = true;
+                            }
+                        } else {
+                            truncated = true;
+                        }
                         if combined.len() < max_output_bytes {
                             let remaining = max_output_bytes - combined.len();
-                            if chunk.len() <= remaining {
-                                combined.push_str(&chunk);
-                            } else {
-                                let slice: String = chunk.chars().take(remaining).collect();
-                                combined.push_str(&slice);
+                            let cut = char_boundary(&chunk, remaining);
+                            combined.push_str(&chunk[..cut]);
+                            if cut < chunk.len() {
                                 truncated = true;
                             }
                         } else {
@@ -256,21 +267,63 @@ async fn run_command_streaming(
 
 async fn pump_stream<R: AsyncRead + Unpin>(mut reader: R, tx: tokio::sync::mpsc::Sender<String>) {
     let mut buf = [0u8; 4096];
-    while let Ok(n) = reader.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-        if tx.send(text).await.is_err() {
-            break;
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let n = match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        pending.extend_from_slice(&buf[..n]);
+        let text = take_decoded(&mut pending);
+        if !text.is_empty() && tx.send(text).await.is_err() {
+            return;
         }
     }
+    if !pending.is_empty() {
+        let _ = tx
+            .send(String::from_utf8_lossy(&pending).into_owned())
+            .await;
+    }
+}
+
+/// Decodes the longest valid UTF-8 prefix and keeps an incomplete trailing sequence
+/// for the next read, so multi-byte characters split across chunks stay intact.
+fn take_decoded(pending: &mut Vec<u8>) -> String {
+    match std::str::from_utf8(pending) {
+        Ok(s) => {
+            let out = s.to_string();
+            pending.clear();
+            out
+        }
+        Err(e) if e.error_len().is_none() => {
+            let valid = e.valid_up_to();
+            let out = String::from_utf8_lossy(&pending[..valid]).into_owned();
+            pending.drain(..valid);
+            out
+        }
+        Err(_) => {
+            let out = String::from_utf8_lossy(pending).into_owned();
+            pending.clear();
+            out
+        }
+    }
+}
+
+/// Largest char boundary `<= max` (never slices mid-character).
+fn char_boundary(s: &str, max: usize) -> usize {
+    let mut i = max.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+    use std::sync::{Arc, Mutex};
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
 
@@ -308,5 +361,43 @@ mod tests {
             .unwrap();
         assert!(!py_res.is_error);
         assert!(py_res.content.contains("42"));
+    }
+
+    #[test]
+    fn utf8_split_across_reads_is_not_corrupted() {
+        let input = "héllo 👋 🌍 fin\n".repeat(50);
+        let mut pending = Vec::new();
+        let mut decoded = String::new();
+        for chunk in input.as_bytes().chunks(3) {
+            pending.extend_from_slice(chunk);
+            decoded.push_str(&take_decoded(&mut pending));
+        }
+        decoded.push_str(&String::from_utf8_lossy(&pending));
+        assert_eq!(decoded, input);
+        assert!(!decoded.contains('\u{FFFD}'));
+    }
+
+    #[tokio::test]
+    async fn terminal_output_is_capped_while_streaming() {
+        let dir = tempdir().unwrap();
+        let mut ctx = test_ctx(dir.path());
+        let captured = Arc::new(Mutex::new(String::new()));
+        let sink = captured.clone();
+        ctx.on_output = Some(Arc::new(move |chunk: String| {
+            sink.lock().unwrap().push_str(&chunk);
+        }));
+
+        let term = TerminalTool::new(BTreeMap::new());
+        let res = term
+            .execute(
+                &ctx,
+                json!({"command": "yes zhermex | head -c 200000", "timeout_secs": 30}),
+            )
+            .await
+            .unwrap();
+
+        assert!(res.content.contains("output truncated"));
+        assert!(res.content.len() < DEFAULT_MAX_OUTPUT_BYTES + 1_000);
+        assert!(captured.lock().unwrap().len() <= DEFAULT_MAX_OUTPUT_BYTES);
     }
 }

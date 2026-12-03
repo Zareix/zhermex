@@ -41,6 +41,7 @@ impl OpenAiCompatProvider {
 
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| ZhermexError::Provider(format!("failed to build HTTP client: {e}")))?;
 

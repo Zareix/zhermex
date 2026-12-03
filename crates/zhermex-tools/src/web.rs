@@ -15,8 +15,8 @@ use zhermex_core::config::{
     interpolate_env, interpolate_env_with,
 };
 use zhermex_core::traits::{
-    SearchProvider, SearchResult, Tool, ToolContext, ToolDefinition, ToolOutput, WebFetchProvider,
-    WebFetchRequest, WebFetchResult,
+    SearchResult, Tool, ToolContext, ToolDefinition, ToolOutput, WebFetchProvider, WebFetchRequest,
+    WebFetchResult,
 };
 use zhermex_core::{Result, ZhermexError};
 
@@ -839,9 +839,8 @@ pub fn format_search_results(query: &str, results: &[SearchResult]) -> String {
 /// Built-in keyless web search using DuckDuckGo HTML endpoint.
 pub struct BuiltinSearchProvider;
 
-#[async_trait]
-impl SearchProvider for BuiltinSearchProvider {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+impl BuiltinSearchProvider {
+    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
             .redirect(reqwest::redirect::Policy::limited(5))

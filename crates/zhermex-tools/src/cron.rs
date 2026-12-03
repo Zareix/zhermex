@@ -64,8 +64,13 @@ struct CronManageArgs {
     limit: Option<i64>,
 }
 
-fn build_payload(args: &CronManageArgs) -> Result<CronPayload> {
-    let kind = args.kind.as_deref().unwrap_or("prompt").trim();
+fn build_payload(args: &CronManageArgs, default_kind: Option<&str>) -> Result<CronPayload> {
+    let kind = args
+        .kind
+        .as_deref()
+        .or(default_kind)
+        .unwrap_or("prompt")
+        .trim();
     match kind {
         "script" => {
             let command = args.command.clone().unwrap_or_default();
@@ -136,7 +141,7 @@ impl Tool for CronManageTool {
                 })
             }
             CronAction::Create => {
-                let payload = build_payload(&parsed)?;
+                let payload = build_payload(&parsed, None)?;
                 let created = self.store.create_cron(CreateCronInput {
                     name: parsed.name.unwrap_or_default(),
                     enabled: parsed.enabled.unwrap_or(true),
@@ -164,7 +169,11 @@ impl Tool for CronManageTool {
                     || parsed.preflight.is_some()
                     || parsed.skills.is_some()
                 {
-                    Some(build_payload(&parsed)?)
+                    let existing_kind = self.store.get_cron(id)?.map(|c| match c.payload {
+                        CronPayload::Script { .. } => "script".to_string(),
+                        CronPayload::Prompt { .. } => "prompt".to_string(),
+                    });
+                    Some(build_payload(&parsed, existing_kind.as_deref())?)
                 } else {
                     None
                 };
@@ -277,5 +286,61 @@ impl Tool for CronManageTool {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    use tokio_util::sync::CancellationToken;
+    use zhermex_storage::CreateCronInput;
+
+    #[tokio::test]
+    async fn update_script_cron_without_kind_preserves_kind() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let created = store
+            .create_cron(CreateCronInput {
+                name: "nightly".to_string(),
+                enabled: true,
+                schedule: "0 3 * * *".to_string(),
+                timezone: "UTC".to_string(),
+                payload: CronPayload::Script {
+                    command: "echo old".to_string(),
+                    cwd: None,
+                },
+                notify_policy: CronNotifyPolicy::default(),
+                notifier_name: None,
+            })
+            .unwrap();
+
+        let tool = CronManageTool::new("default".to_string(), store.clone(), None);
+        let ctx = ToolContext {
+            profile_slug: "default".to_string(),
+            workspace_dir: dir.path().to_path_buf(),
+            session_id: None,
+            run_id: None,
+            cancel: CancellationToken::new(),
+            on_output: None,
+        };
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "id": created.id, "command": "echo new"}),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+
+        let updated = store.get_cron(&created.id).unwrap().unwrap();
+        assert_eq!(
+            updated.payload,
+            CronPayload::Script {
+                command: "echo new".to_string(),
+                cwd: None,
+            }
+        );
     }
 }

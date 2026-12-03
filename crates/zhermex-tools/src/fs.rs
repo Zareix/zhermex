@@ -22,6 +22,15 @@ pub fn resolve_path(workspace: &Path, raw: &str) -> PathBuf {
     }
 }
 
+/// Unique temp path in the same directory so concurrent writes to sibling files never collide.
+fn tmp_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    target.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::now_v7()))
+}
+
 pub struct ReadFileTool;
 
 #[derive(Deserialize)]
@@ -79,6 +88,14 @@ impl Tool for ReadFileTool {
             return Ok(ToolOutput {
                 content: format!(
                     "Requested start_line {start} exceeds file length ({total} lines)."
+                ),
+                is_error: true,
+            });
+        }
+        if end < start {
+            return Ok(ToolOutput {
+                content: format!(
+                    "Invalid line range: end_line {end} is before start_line {start} (file has {total} lines)."
                 ),
                 is_error: true,
             });
@@ -143,7 +160,7 @@ impl Tool for WriteFileTool {
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let tmp = target.with_extension("zhermex.tmp");
+        let tmp = tmp_path(&target);
         tokio::fs::write(&tmp, parsed.content.as_bytes()).await?;
         tokio::fs::rename(&tmp, &target).await?;
 
@@ -233,7 +250,7 @@ impl Tool for PatchFileTool {
             original.replacen(&parsed.old_text, &parsed.new_text, 1)
         };
 
-        let tmp = target.with_extension("zhermex.tmp");
+        let tmp = tmp_path(&target);
         tokio::fs::write(&tmp, updated.as_bytes()).await?;
         tokio::fs::rename(&tmp, &target).await?;
 
@@ -433,5 +450,42 @@ mod tests {
             .await
             .unwrap();
         assert!(s.content.contains("notes/hello.txt:2: hello zhermex"));
+    }
+
+    #[tokio::test]
+    async fn read_file_rejects_invalid_line_ranges() {
+        let dir = tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        WriteFileTool
+            .execute(&ctx, json!({"path": "r.txt", "content": "a\nb\nc"}))
+            .await
+            .unwrap();
+
+        let reversed = ReadFileTool
+            .execute(
+                &ctx,
+                json!({"path": "r.txt", "start_line": 3, "end_line": 1}),
+            )
+            .await
+            .unwrap();
+        assert!(reversed.is_error);
+        assert!(reversed.content.contains("before start_line"));
+
+        let start_past_end = ReadFileTool
+            .execute(&ctx, json!({"path": "r.txt", "start_line": 99}))
+            .await
+            .unwrap();
+        assert!(start_past_end.is_error);
+        assert!(start_past_end.content.contains("exceeds file length"));
+
+        let end_past_end = ReadFileTool
+            .execute(
+                &ctx,
+                json!({"path": "r.txt", "start_line": 2, "end_line": 99}),
+            )
+            .await
+            .unwrap();
+        assert!(!end_past_end.is_error);
+        assert!(end_past_end.content.contains("lines 2-3 of 3"));
     }
 }

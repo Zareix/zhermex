@@ -51,6 +51,7 @@ struct ServerEntry {
     enabled: bool,
     connection: Option<ConnectedMcpServer>,
     error: Option<String>,
+    connecting: bool,
 }
 
 /// Manages persistent MCP client sessions (`stdio` and `Streamable HTTP`) per profile.
@@ -220,6 +221,7 @@ impl McpClientManager {
                             enabled: false,
                             connection: None,
                             error: None,
+                            connecting: false,
                         },
                     );
                     continue;
@@ -228,7 +230,9 @@ impl McpClientManager {
                 let needs_connect = match map.get(name) {
                     Some(entry) => {
                         entry.config_fingerprint != fp
-                            || (entry.connection.is_none() && entry.error.is_none())
+                            || (!entry.connecting
+                                && entry.connection.is_none()
+                                && entry.error.is_none())
                     }
                     None => true,
                 };
@@ -239,6 +243,18 @@ impl McpClientManager {
                     {
                         stale_services.push((name.clone(), conn._service));
                     }
+                    // Placeholder under the lock so concurrent runs don't spawn the same server twice.
+                    map.insert(
+                        name.clone(),
+                        ServerEntry {
+                            config_fingerprint: fp.clone(),
+                            transport: cfg.transport.clone(),
+                            enabled: true,
+                            connection: None,
+                            error: None,
+                            connecting: true,
+                        },
+                    );
                     to_connect.push((name.clone(), cfg.clone(), fp));
                 }
             }
@@ -291,6 +307,7 @@ impl McpClientManager {
                             enabled: true,
                             connection: Some(conn),
                             error: None,
+                            connecting: false,
                         },
                     ));
                 }
@@ -312,6 +329,7 @@ impl McpClientManager {
                             enabled: true,
                             connection: None,
                             error: Some(err.to_string()),
+                            connecting: false,
                         },
                     ));
                 }
@@ -336,6 +354,7 @@ impl McpClientManager {
                             enabled: true,
                             connection: None,
                             error: Some(msg),
+                            connecting: false,
                         },
                     ));
                 }

@@ -326,7 +326,24 @@ impl Tool for SkillManageTool {
                 } else {
                     let desc = parsed.description.unwrap_or_default();
                     let name = slug.rsplit('/').next().unwrap_or(slug);
-                    format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}")
+                    #[derive(serde::Serialize)]
+                    struct FrontMatter<'a> {
+                        name: &'a str,
+                        description: &'a str,
+                    }
+                    let front = match serde_yaml_ng::to_string(&FrontMatter {
+                        name,
+                        description: &desc,
+                    }) {
+                        Ok(y) => y,
+                        Err(e) => {
+                            return Ok(ToolOutput {
+                                content: format!("Failed to serialize skill frontmatter: {e}"),
+                                is_error: true,
+                            });
+                        }
+                    };
+                    format!("---\n{front}---\n\n{body}")
                 };
                 write_skill_content(&self.layout, slug, &final_md)
                     .map(|d| format!("Saved skill '{}' ({} bytes).", d.slug, d.content.len()))
@@ -437,5 +454,39 @@ mod tests {
             read_skill_detail(&layout, "missing"),
             Err(ZhermexError::NotFound(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn escapes_yaml_frontmatter_description() {
+        use tokio_util::sync::CancellationToken;
+
+        let (_dir, layout) = setup();
+        let tool = SkillManageTool::new(layout.clone());
+        let ctx = ToolContext {
+            profile_slug: "default".to_string(),
+            workspace_dir: _dir.path().to_path_buf(),
+            session_id: None,
+            run_id: None,
+            cancel: CancellationToken::new(),
+            on_output: None,
+        };
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({
+                    "action": "create",
+                    "name": "devops/stacks",
+                    "description": "Docker: \"stacks\"\nwith a second line",
+                    "content": "# Steps\n"
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+
+        let detail = read_skill_detail(&layout, "devops/stacks").unwrap();
+        assert_eq!(detail.name, "stacks");
+        assert!(detail.description.contains("Docker: \"stacks\""));
     }
 }

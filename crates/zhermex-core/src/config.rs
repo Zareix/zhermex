@@ -507,7 +507,13 @@ pub fn save_yaml_atomic<T: Serialize>(
     let yaml = serde_yaml_ng::to_string(value)
         .map_err(|e| ZhermexError::Config(format!("failed to serialize YAML: {e}")))?;
 
-    let tmp_path = path.with_extension("yaml.tmp");
+    let tmp_path = {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.yaml");
+        path.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::now_v7()))
+    };
     std::fs::write(&tmp_path, yaml)?;
     std::fs::rename(&tmp_path, path)?;
     Ok(())
