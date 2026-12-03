@@ -1,10 +1,9 @@
-import { BrainIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 
 import { PromptComposer } from "@/components/chat/PromptComposer"
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ApiClientError, api } from "@/lib/api"
 
 export function NewChatPage() {
@@ -61,13 +60,9 @@ export function NewChatPage() {
       <div className="flex min-h-0 flex-1 items-center justify-center px-4">
         <Empty className="border-0">
           <EmptyHeader>
-            <EmptyMedia variant="icon" className="size-12 rounded-xl bg-primary/15 text-primary">
-              <BrainIcon className="size-6" weight="duotone" />
-            </EmptyMedia>
-            <EmptyTitle className="text-lg">Zhermex</EmptyTitle>
+            <EmptyTitle className="font-display text-4xl font-semibold tracking-wide">Zhermex</EmptyTitle>
             <EmptyDescription>
-              Ask anything. Runs execute asynchronously on the server with full access to your
-              tools, memory, and skills.
+              Ask anything and <span className="font-display">zhermex</span> will get it done.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

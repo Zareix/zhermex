@@ -1,6 +1,5 @@
 import {
   BellIcon,
-  ChartBarIcon,
   CheckIcon,
   CodeIcon,
   GlobeIcon,
@@ -14,7 +13,6 @@ import { useNavigate, useParams } from "@tanstack/react-router"
 import { useState } from "react"
 
 import { McpSettingsTab } from "@/components/McpSettingsTab"
-import { ObservabilityTab } from "@/components/ObservabilityTab"
 import { GlobalSettingsForm } from "@/components/settings/GlobalSettingsForm"
 import { ProfileSettingsForm } from "@/components/settings/ProfileSettingsForm"
 import { TokensSettingsTab } from "@/components/settings/TokensSettingsTab"
@@ -30,7 +28,6 @@ export const SETTINGS_TABS = [
   "web",
   "mcp",
   "global",
-  "observability",
   "tokens",
   "yaml",
 ] as const
@@ -136,10 +133,6 @@ export function SettingsPage() {
               <BellIcon className="size-3.5" />
               <span>Providers & Notifiers</span>
             </TabsTrigger>
-            <TabsTrigger value="observability">
-              <ChartBarIcon className="size-3.5" />
-              <span>Usage & Health</span>
-            </TabsTrigger>
             <TabsTrigger value="tokens">
               <KeyIcon className="size-3.5" />
               <span>API Tokens</span>
@@ -215,10 +208,6 @@ export function SettingsPage() {
                 }}
               />
             )}
-          </TabsContent>
-
-          <TabsContent keepMounted value="observability" className="mt-4">
-            <ObservabilityTab />
           </TabsContent>
 
           <TabsContent keepMounted value="tokens" className="mt-4">

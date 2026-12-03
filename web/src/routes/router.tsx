@@ -5,6 +5,7 @@ import { CronsPage } from "@/routes/pages/CronsPage"
 import { MemoryPage } from "@/routes/pages/MemoryPage"
 import { NewChatPage } from "@/routes/pages/NewChatPage"
 import { SessionPage } from "@/routes/pages/SessionPage"
+import { StatsPage } from "@/routes/pages/StatsPage"
 import { SettingsPage, isSettingsTab } from "@/routes/pages/SettingsPage"
 import { SkillsPage } from "@/routes/pages/SkillsPage"
 
@@ -42,6 +43,12 @@ const cronsRoute = createRoute({
   component: CronsPage,
 })
 
+const statsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/stats",
+  component: StatsPage,
+})
+
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
@@ -75,6 +82,7 @@ const routeTree = rootRoute.addChildren([
   memoryRoute,
   skillsRoute,
   cronsRoute,
+  statsRoute,
   settingsRoute,
   settingsTabRoute,
 ])

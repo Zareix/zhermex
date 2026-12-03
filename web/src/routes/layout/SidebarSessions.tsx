@@ -1,4 +1,4 @@
-import { ChatCircleTextIcon, ClockIcon, TrashIcon } from "@phosphor-icons/react"
+import { ClockIcon, TrashIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
 import { useState } from "react"
@@ -115,11 +115,17 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                     }
                   >
                     {session.is_running ? (
-                      <span className="size-2 shrink-0 animate-pulse rounded-full bg-primary" />
+                      <span
+                        title="Thread en cours d'exécution"
+                        className="size-2 shrink-0 animate-pulse rounded-full bg-primary"
+                      />
                     ) : session.source === "cron" ? (
-                      <ClockIcon className="size-4 shrink-0 opacity-70" />
+                      <span
+                        title="Session cron"
+                        className="size-2 shrink-0 rounded-full border border-muted-foreground/60"
+                      />
                     ) : (
-                      <ChatCircleTextIcon className="size-4 shrink-0 opacity-70" />
+                      <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
                     )}
                     <span className="min-w-0 flex-1 truncate">{session.title}</span>
                   </SidebarMenuButton>

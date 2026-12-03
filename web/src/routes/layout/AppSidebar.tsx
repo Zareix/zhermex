@@ -1,18 +1,18 @@
 import {
   BookOpenIcon,
   BrainIcon,
+  ChartBarIcon,
+  ChatCircleTextIcon,
   ClockIcon,
   DesktopIcon,
   GearIcon,
   MoonIcon,
-  PlusIcon,
   SignOutIcon,
   SunIcon,
 } from "@phosphor-icons/react"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
 
 import { ProfileSwitcher } from "@/components/ProfileSwitcher"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Sidebar,
@@ -20,12 +20,10 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarSeparator,
   useSidebar,
 } from "@/components/ui/sidebar"
 import { type ThemeMode, useTheme } from "@/lib/theme"
@@ -36,6 +34,7 @@ const configNavItems = [
   { to: "/memory" as const, label: "Memory & Soul", icon: BrainIcon },
   { to: "/skills" as const, label: "Skills", icon: BookOpenIcon },
   { to: "/crons" as const, label: "Crons", icon: ClockIcon },
+  { to: "/stats" as const, label: "Usage & Health", icon: ChartBarIcon },
   { to: "/settings" as const, label: "Settings", icon: GearIcon },
 ]
 
@@ -54,14 +53,10 @@ function themeLabel(mode: ThemeMode) {
 export function AppSidebar({
   username,
   profileSlug,
-  version,
-  desktopVersion,
   onLogout,
 }: {
   username: string
   profileSlug: string
-  version?: string
-  desktopVersion?: string
   onLogout: () => void
 }) {
   const navigate = useNavigate()
@@ -73,36 +68,15 @@ export function AppSidebar({
 
   return (
     <Sidebar>
-      <SidebarHeader className="shrink-0 overflow-hidden border-b border-sidebar-border px-3 py-2.5">
+      <SidebarHeader className="shrink-0 overflow-hidden px-3 py-2.5">
         <div className="flex min-w-0 items-center justify-between gap-2">
           <Link
             to="/"
             onClick={closeMobile}
-            className="flex min-w-0 items-center gap-2 font-semibold tracking-tight"
+            className="truncate font-display text-lg font-semibold tracking-wide"
           >
-            <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-              <BrainIcon className="size-4.5" weight="duotone" />
-            </div>
-            <span className="truncate">Zhermex</span>
+            Zhermex
           </Link>
-          {version && (
-            <Badge
-              variant="outline"
-              className="shrink-0 font-mono text-[10px]"
-              title="Server version"
-            >
-              v{version}
-            </Badge>
-          )}
-          {desktopVersion && (
-            <Badge
-              variant="outline"
-              className="shrink-0 font-mono text-[10px]"
-              title="Desktop version"
-            >
-              desktop v{desktopVersion}
-            </Badge>
-          )}
         </div>
       </SidebarHeader>
 
@@ -118,21 +92,18 @@ export function AppSidebar({
                 navigate({ to: "/" })
               }}
             >
-              <PlusIcon className="size-4" />
+              <ChatCircleTextIcon className="size-4" />
               <span>New chat</span>
             </Button>
           </div>
           <SidebarSessions onSelect={closeMobile} />
         </SidebarGroup>
 
-        <SidebarSeparator className="mx-0 shrink-0" />
-
         {/* Configuration */}
         <SidebarGroup className="shrink-0 overflow-hidden">
-          <SidebarGroupLabel>Configuration</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu className="min-w-0">
-              {configNavItems.map(({ to, label, icon: Icon }) => (
+            <SidebarMenu className="min-w-0 flex-row justify-around">
+              {configNavItems.map(({ to, icon: Icon }) => (
                 <SidebarMenuItem key={to} className="min-w-0">
                   <SidebarMenuButton
                     isActive={pathname === to || pathname.startsWith(`${to}/`)}
@@ -140,7 +111,6 @@ export function AppSidebar({
                     render={<Link to={to} onClick={closeMobile} />}
                   >
                     <Icon className="size-4 shrink-0" />
-                    <span className="truncate">{label}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}

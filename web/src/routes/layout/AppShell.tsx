@@ -124,8 +124,6 @@ export function AppShell() {
       <AppSidebar
         username={user?.username ?? ""}
         profileSlug={activeProfile?.slug ?? "default"}
-        version={healthQuery.data?.version}
-        desktopVersion={desktopVersionQuery.data}
         onLogout={() => logoutMutation.mutate()}
       />
       <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
