@@ -25,3 +25,5 @@ wiki/out
 *.swo
 .idea/
 .vscode/
+desktop/release
+desktop/dist

@@ -7,7 +7,9 @@ const path = require("node:path")
 const fs = require("node:fs")
 const fsp = require("node:fs/promises")
 
-const DIST_DIR = path.join(__dirname, "..", "web", "dist")
+const DIST_DIR = app.isPackaged
+  ? path.join(process.resourcesPath, "web-dist")
+  : path.join(__dirname, "..", "web", "dist")
 const SCHEME = "app"
 const HOST = "zhermex" // app://zhermex/
 

@@ -101,6 +101,27 @@ jobs:
       - working-directory: wiki
         run: bun run build
 
+  desktop-build:
+    name: Desktop build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - name: Build embedded web UI
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: bun install --frozen-lockfile
+      - name: Syntax check Electron sources
+        working-directory: desktop
+        run: node --check main.cjs && node --check preload.cjs && node --check preload-onboarding.cjs
+      - name: Package (unpacked smoke build)
+        working-directory: desktop
+        run: bunx electron-builder --dir --publish never
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest

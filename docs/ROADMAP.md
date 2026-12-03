@@ -101,4 +101,4 @@ Suivi incrémental de l'implémentation. Chaque phase vise un état compilable, 
 - [x] Onboarding natif (URL du serveur + username/password) : `POST /auth/login` → `POST /auth/tokens` (token durable `desktop`), stocké chiffré via `safeStorage` dans le userData ; bouton "Switch Server…" (⌘,) ; "Sign out" de la webapp = suppression du token local + retour onboarding.
 - [x] Mode offline lecture seule : cache requêtes TanStack persisté (`localStorage`, 7 jours) + restauration au boot, `AppShell` tolère un serveur injoignable avec données en cache, bannière "Offline — showing cached data" (statut proxy dédié `599`).
 - [x] Helpers dev/E2E opt-in (`ZHERMEX_DESKTOP_USER_DATA`, `ZHERMEX_DESKTOP_SERVER_URL`, `ZHERMEX_DESKTOP_BOOTSTRAP_TOKEN`, `ZHERMEX_DESKTOP_SCREENSHOT`) ; recette `just desktop` (build web + lancement Electron).
-- [ ] Packaging installateurs (electron-builder : DMG / NSIS / AppImage) + icônes.
+- [x] Packaging installateurs (electron-builder : DMG / NSIS / AppImage) + icônes, avec job CI `desktop-build` (build unpacked de fumée) et jobs CD par plateforme dans `release.yml` (DMG arm64, NSIS x64, AppImage x86_64 + SHA-256, non signés).

@@ -3,12 +3,42 @@
   "productName": "Zhermex",
   "version": "0.1.0",
   "description": "Zhermex desktop client (Electron shell around the Zhermex webapp)",
+  "author": "Zareix",
   "private": true,
   "main": "main.cjs",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "dist": "electron-builder --publish never"
   },
+  "trustedDependencies": ["electron"],
   "devDependencies": {
-    "electron": "^38.2.0"
+    "electron": "^38.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.zhermex.desktop",
+    "productName": "Zhermex",
+    "directories": {
+      "output": "release"
+    },
+    "publish": null,
+    "files": ["main.cjs", "preload.cjs", "preload-onboarding.cjs", "onboarding.html", "package.json"],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web-dist"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Utility"
+    }
   }
 }
+
