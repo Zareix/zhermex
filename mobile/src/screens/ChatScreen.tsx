@@ -399,7 +399,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
     return formatElapsedSince(Number.isNaN(parsed) ? now : parsed, now);
   }, [stream.isRunning, stream.runStartedAt, initialRunStartedAt, now]);
 
-  useEffect(() => {
+  // Committed rows only change when messages or committed output change, not on
+  // every streamed token; rebuilding them per delta was O(messages) per token.
+  const committedRows = useMemo<ListItem<ChatRowTypes>[]>(() => {
     const rows: ListItem<ChatRowTypes>[] = [];
 
     if (session?.summary) {
@@ -488,6 +490,22 @@ export function ChatScreen({ route }: ChatScreenProps) {
       }
     }
 
+    return rows;
+  }, [
+    durationLabels,
+    expandedBlocks,
+    liveToolsById,
+    loading,
+    messages,
+    session?.summary,
+    session?.title,
+    showLiveAssistant,
+    toolResults,
+  ]);
+
+  useEffect(() => {
+    const rows = [...committedRows];
+
     if (showLiveAssistant) {
       const liveKeys: string[] = [];
       if (expandedBlocks["live-thinking"]) liveKeys.push("live-thinking");
@@ -528,24 +546,18 @@ export function ChatScreen({ route }: ChatScreenProps) {
     dataSource.replaceData(rows);
   }, [
     anchorEpoch,
+    committedRows,
     dataSource,
-    durationLabels,
     error,
     expandedBlocks,
     liveElapsedLabel,
-    liveToolsById,
     liveUncommittedTools,
-    loading,
-    messages,
-    session?.summary,
-    session?.title,
     showLiveAssistant,
     stream.activeModel,
     stream.error,
     stream.isRunning,
     stream.text,
     stream.thinking,
-    toolResults,
   ]);
 
   const sendText = useCallback(
@@ -562,6 +574,8 @@ export function ChatScreen({ route }: ChatScreenProps) {
       inputRef.current?.setText("");
       await Keyboard.dismiss();
 
+      // Tracked so a failed send/steer does not leave a phantom user bubble.
+      let optimisticId: string | null = null;
       try {
         let targetSessionId =
           override !== undefined && "targetSessionId" in override
@@ -589,6 +603,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           usage: null,
           created_at: new Date().toISOString(),
         };
+        optimisticId = optimisticMessage.id;
         setMessages((prev) => [...prev, optimisticMessage]);
         setAnchorEpoch((e) => e + 1);
 
@@ -601,6 +616,10 @@ export function ChatScreen({ route }: ChatScreenProps) {
         const sent = await zhermexApi.sendMessage(targetSessionId, text);
         setInitialActiveRunId(sent.run_id);
       } catch (err) {
+        if (optimisticId !== null) {
+          const failedId = optimisticId;
+          setMessages((prev) => prev.filter((msg) => msg.id !== failedId));
+        }
         setError(formatNetworkError(err));
         setDraft(text);
         inputRef.current?.setText(text);

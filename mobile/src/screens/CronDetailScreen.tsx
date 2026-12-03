@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SelectableText } from 'app-selectabletext'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import {
@@ -39,6 +39,16 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [flash, setFlash] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (reloadTimerRef.current) {
+        clearTimeout(reloadTimerRef.current)
+        reloadTimerRef.current = null
+      }
+    }
+  }, [])
 
   const loadDetail = useCallback(async () => {
     try {
@@ -70,7 +80,10 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
     try {
       await zhermexApi.runCronNow(cronId)
       setFlash('Run triggered.')
-      setTimeout(() => void loadDetail(), 900)
+      reloadTimerRef.current = setTimeout(() => {
+        reloadTimerRef.current = null
+        void loadDetail()
+      }, 900)
     } catch (err) {
       setError(formatNetworkError(err))
     } finally {

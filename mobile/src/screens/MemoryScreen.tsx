@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Keyboard,
   ScrollView,
@@ -67,25 +67,34 @@ export function MemoryScreen() {
   const [target, setTarget] = useState<MemoryTarget>('memory')
   const [record, setRecord] = useState<MemoryResponse | null>(null)
   const [content, setContent] = useState('')
+  const [loadedTarget, setLoadedTarget] = useState<MemoryTarget | null>(null)
   const [editorRevision, setEditorRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [savedMsg, setSavedMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Out-of-order tab loads must never leave another file's text in the editor.
+  const loadSeqRef = useRef(0)
 
   const loadTarget = useCallback(async (nextTarget: MemoryTarget) => {
+    const requestId = ++loadSeqRef.current
     setLoading(true)
     setSavedMsg(null)
     setError(null)
     try {
       const res = await zhermexApi.getMemory(nextTarget)
+      if (requestId !== loadSeqRef.current) return
       setRecord(res)
       setContent(res.content)
+      setLoadedTarget(nextTarget)
       setEditorRevision((r) => r + 1)
     } catch (err) {
+      if (requestId !== loadSeqRef.current) return
       setError(formatNetworkError(err))
     } finally {
-      setLoading(false)
+      if (requestId === loadSeqRef.current) {
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -156,7 +165,7 @@ export function MemoryScreen() {
               label={saving ? 'Saving…' : 'Save'}
               compact
               variant="primary"
-              disabled={loading || saving}
+              disabled={loading || saving || loadedTarget !== target}
               onPress={() => void handleSave()}
             />
           </View>

@@ -1,5 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { ApiClientError, formatNetworkError, normalizeServerUrl, zhermexApi } from '../api/client'
+import {
+  ApiClientError,
+  formatNetworkError,
+  normalizeServerUrl,
+  setUnauthorizedHandler,
+  zhermexApi,
+} from '../api/client'
 import type { ProfileRecord, UserRecord } from '../api/types'
 import { settingsStorage, tokenStorage } from '../storage'
 
@@ -78,6 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       if (error instanceof ApiClientError && (error.status === 401 || error.status === 403)) {
         tokenStorage.clearToken()
+        settingsStorage.clearAllSessionSeqs()
         setUser(null)
         setProfiles([])
         setActiveProfile(null)
@@ -92,6 +99,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void retryBoot()
   }, [retryBoot])
+
+  // A revoked or expired token must not leave the app stuck on HTTP 401 screens.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      tokenStorage.clearToken()
+      settingsStorage.clearAllSessionSeqs()
+      setUser(null)
+      setProfiles([])
+      setActiveProfile(null)
+      setBootError('Your session expired. Please sign in again.')
+      setStatus('unauthenticated')
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [])
 
   const loginWithPassword = useCallback(
     async (rawUrl: string, username: string, password: string) => {
@@ -161,6 +182,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Ignore network/already-revoked errors on logout
     }
     tokenStorage.clearToken()
+    settingsStorage.clearAllSessionSeqs()
     setUser(null)
     setProfiles([])
     setActiveProfile(null)

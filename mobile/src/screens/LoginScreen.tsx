@@ -10,7 +10,12 @@ import {
   useSafeAreaInsets,
   View,
 } from 'nitro-ui-renderer'
-import { checkHealth, formatNetworkError, normalizeServerUrl } from '../api/client'
+import {
+  checkHealth,
+  formatNetworkError,
+  isInsecureServerUrl,
+  normalizeServerUrl,
+} from '../api/client'
 import { GlassButton } from '../components/GlassButton'
 import { useAuth } from '../context/AuthContext'
 import { settingsStorage } from '../storage'
@@ -34,6 +39,7 @@ export function LoginScreen() {
   const [healthOk, setHealthOk] = useState<boolean | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(bootError)
+  const insecureTransport = isInsecureServerUrl(serverUrl)
 
   const handleCheckServer = useCallback(async () => {
     setHealthText('Checking server…')
@@ -127,6 +133,11 @@ export function LoginScreen() {
               }}
               onTextChanged={(c) => setServerUrl(c.text)}
             />
+            {insecureTransport ? (
+              <Text fontSize={12} color={colors.warning} layout={{ marginTop: 6 }}>
+                Plain HTTP sends your password and token unencrypted. Use an https:// URL.
+              </Text>
+            ) : null}
 
             <View layout={{ flexDirection: 'row', alignItems: 'center', marginTop: 10, gap: 10 }}>
               <GlassButton label="Check" compact onPress={() => void handleCheckServer()} />

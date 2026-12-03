@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ScrollView, ScrollViewContent, Text, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { formatNetworkError, zhermexApi } from '../api/client'
 import type { HealthDetailsResponse, UsageStatsResponse } from '../api/types'
@@ -61,23 +61,29 @@ export function ObservabilityScreen() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const loadSeqRef = useRef(0)
 
   const loadData = useCallback(
     async (showRefreshing = false) => {
+      const requestId = ++loadSeqRef.current
       if (showRefreshing) setRefreshing(true)
       try {
         const [statsRes, healthRes] = await Promise.all([
           zhermexApi.usageStats(days),
           zhermexApi.healthDetails(),
         ])
+        if (requestId !== loadSeqRef.current) return
         setStats(statsRes)
         setHealth(healthRes)
         setError(null)
       } catch (err) {
+        if (requestId !== loadSeqRef.current) return
         setError(formatNetworkError(err))
       } finally {
-        setLoading(false)
-        setRefreshing(false)
+        if (requestId === loadSeqRef.current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     },
     [days],

@@ -1,4 +1,5 @@
 import { settingsStorage, tokenStorage } from '../storage'
+import { normalizeServerUrl } from '../lib/serverUrl'
 import type {
   AuthMeResponse,
   AuthStatusResponse,
@@ -41,16 +42,18 @@ export class ApiClientError extends Error {
   }
 }
 
-export function normalizeServerUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '')
-  if (trimmed.length === 0) {
-    return 'http://localhost:8787'
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed
-  }
-  return `http://${trimmed}`
+let unauthorizedHandler: (() => void) | null = null
+
+/** Registers the app-wide callback fired when a token-bearing request is rejected with 401. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
 }
+
+export function reportUnauthorized(): void {
+  unauthorizedHandler?.()
+}
+
+export { isInsecureServerUrl, normalizeServerUrl } from '../lib/serverUrl'
 
 export function formatNetworkError(error: unknown): string {
   if (error instanceof ApiClientError) {
@@ -115,6 +118,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (!response.ok) {
+    if (response.status === 401 && token) {
+      reportUnauthorized()
+    }
     const errorMessage =
       parsed !== null &&
       typeof parsed === 'object' &&

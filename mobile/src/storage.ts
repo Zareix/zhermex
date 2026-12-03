@@ -63,6 +63,9 @@ export const settingsStorage = {
   clearSessionSeq(sessionId: string): void {
     seqStore.remove(sessionId)
   },
+  clearAllSessionSeqs(): void {
+    seqStore.clearAll()
+  },
 }
 
 export const tokenStorage = {

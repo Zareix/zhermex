@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { settingsStorage, tokenStorage } from '../storage'
-import { normalizeServerUrl } from './client'
+import { normalizeServerUrl, reportUnauthorized } from './client'
 import type { LiveStreamState, SessionEvent } from './types'
 
 const INITIAL_STATE: LiveStreamState = {
@@ -76,6 +76,26 @@ export function useSessionStream({
     let retryMs = 500
     let abortController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let stopRetrying = false
+    // Persisting every token event would be a synchronous MMKV write per delta;
+    // coalesce to one write per second and flush on unmount.
+    let pendingSeq = 0
+    let seqTimer: ReturnType<typeof setTimeout> | null = null
+    const flushSeq = () => {
+      if (seqTimer) {
+        clearTimeout(seqTimer)
+        seqTimer = null
+      }
+      if (pendingSeq > 0) {
+        settingsStorage.setSessionLastSeq(sessionId, pendingSeq)
+        pendingSeq = 0
+      }
+    }
+    const queueSeqPersist = (seq: number) => {
+      pendingSeq = seq
+      if (seqTimer) return
+      seqTimer = setTimeout(flushSeq, 1000)
+    }
 
     // The cursor resumes after `run_started` on reconnect, so keep the start time
     // already known for this run instead of resetting the live timer.
@@ -94,7 +114,7 @@ export function useSessionStream({
     const handleEvent = (ev: SessionEvent) => {
       if (ev.seq <= cursorSeq) return
       cursorSeq = ev.seq
-      settingsStorage.setSessionLastSeq(sessionId, ev.seq)
+      queueSeqPersist(ev.seq)
 
       if (
         trackedRunId &&
@@ -267,6 +287,21 @@ export function useSessionStream({
         )
 
         if (!res.ok || res.body === null) {
+          if (res.status === 401) {
+            reportUnauthorized()
+          }
+          // Retrying an auth or missing-session error would spin forever on a dead stream.
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
+            stopRetrying = true
+            setState((prev) => ({
+              ...prev,
+              connected: false,
+              error:
+                res.status === 404
+                  ? 'Session not found.'
+                  : 'Session authorization failed. Please sign in again.',
+            }))
+          }
           throw new Error(`Stream HTTP ${res.status}`)
         }
 
@@ -305,7 +340,7 @@ export function useSessionStream({
         // Reconnect below unless unmounted
       }
 
-      if (cancelled) return
+      if (cancelled || stopRetrying) return
       setState((prev) => ({ ...prev, connected: false }))
       reconnectTimer = setTimeout(() => {
         retryMs = Math.min(retryMs * 2, 5000)
@@ -319,6 +354,7 @@ export function useSessionStream({
       cancelled = true
       if (reconnectTimer) clearTimeout(reconnectTimer)
       abortController?.abort()
+      flushSeq()
     }
   }, [sessionId, enabled, initialAfterSeq, initialActiveRunId])
 

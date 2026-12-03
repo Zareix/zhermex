@@ -372,6 +372,8 @@ export function SessionsScreen() {
   const [error, setError] = useState<string | null>(null)
 
   const searchInputRef = useRef<NativeTextInput | null>(null)
+  // Only the latest list/search response may replace the rows.
+  const listRequestRef = useRef(0)
   const keyboardOpenRef = useRef(keyboardInset > 0)
   keyboardOpenRef.current = keyboardInset > 0
 
@@ -382,16 +384,19 @@ export function SessionsScreen() {
 
   const loadSessions = useCallback(
     async (silent = false) => {
+      const requestId = ++listRequestRef.current
       if (!silent) setRefreshing(true)
       setError(null)
       try {
         const items = await zhermexApi.listSessions(60, includeCrons)
+        if (requestId !== listRequestRef.current) return
         setHasRunningSession(items.some((s) => s.is_running))
         dataSource.replaceData(groupSessions(items, profileLabel))
       } catch (err) {
+        if (requestId !== listRequestRef.current) return
         setError(formatNetworkError(err))
       } finally {
-        if (!silent) setRefreshing(false)
+        if (!silent && requestId === listRequestRef.current) setRefreshing(false)
       }
     },
     [dataSource, includeCrons, profileLabel],
@@ -399,10 +404,12 @@ export function SessionsScreen() {
 
   const runSearch = useCallback(
     async (query: string) => {
+      const requestId = ++listRequestRef.current
       setRefreshing(true)
       setError(null)
       try {
         const results = await zhermexApi.searchSessions(query, 25)
+        if (requestId !== listRequestRef.current) return
         if (results.length === 0) {
           dataSource.replaceData([
             {
@@ -430,9 +437,10 @@ export function SessionsScreen() {
           ])
         }
       } catch (err) {
+        if (requestId !== listRequestRef.current) return
         setError(formatNetworkError(err))
       } finally {
-        setRefreshing(false)
+        if (requestId === listRequestRef.current) setRefreshing(false)
       }
     },
     [dataSource],

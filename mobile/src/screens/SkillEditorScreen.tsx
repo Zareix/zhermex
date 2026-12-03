@@ -43,6 +43,7 @@ export function SkillEditorScreen({ route }: SkillEditorScreenProps) {
   const [content, setContent] = useState(isNew ? DEFAULT_TEMPLATE : '')
   const [files, setFiles] = useState<string[]>([])
   const [editorRevision, setEditorRevision] = useState(0)
+  const [loaded, setLoaded] = useState(isNew)
   const [loading, setLoading] = useState(!isNew)
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -59,6 +60,7 @@ export function SkillEditorScreen({ route }: SkillEditorScreenProps) {
         setContent(detail.content)
         setFiles(detail.files)
         setEditorRevision((r) => r + 1)
+        setLoaded(true)
         navigation.setOptions({ title: detail.name || detail.slug })
       })
       .catch((err) => {
@@ -186,7 +188,7 @@ export function SkillEditorScreen({ route }: SkillEditorScreenProps) {
                 label={saving ? 'Saving…' : 'Save SKILL.md'}
                 variant="primary"
                 fullWidth
-                disabled={loading || saving}
+                disabled={!loaded || loading || saving}
                 onPress={() => void handleSave()}
               />
             </View>

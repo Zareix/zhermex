@@ -15,6 +15,9 @@ import { highlightCodeToRuns } from '../lib/syntaxHighlight'
 import { useTheme, type ThemeColors } from '../theme'
 
 const MAX_CACHED_IMAGE_LOADERS = 64
+// Model output can reference arbitrary URLs; cap the download so one huge image
+// cannot exhaust memory.
+const MAX_REMOTE_IMAGE_BYTES = 12 * 1024 * 1024
 const remoteImageLoaderCache = new Map<string, ImageLoader>()
 
 function getCachedImageLoader(url: string): ImageLoader {
@@ -27,7 +30,15 @@ function getCachedImageLoader(url: string): ImageLoader {
     if (!response.ok) {
       throw new Error(`Failed to load image (${response.status})`)
     }
-    return response.arrayBuffer()
+    const declared = Number(response.headers.get('content-length') ?? '0')
+    if (declared > MAX_REMOTE_IMAGE_BYTES) {
+      throw new Error('Image too large')
+    }
+    const buffer = await response.arrayBuffer()
+    if (buffer.byteLength > MAX_REMOTE_IMAGE_BYTES) {
+      throw new Error('Image too large')
+    }
+    return buffer
   })
   if (remoteImageLoaderCache.size >= MAX_CACHED_IMAGE_LOADERS) {
     const oldestKey = remoteImageLoaderCache.keys().next().value

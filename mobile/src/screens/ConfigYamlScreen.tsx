@@ -27,6 +27,7 @@ export function ConfigYamlScreen() {
   const [profileYaml, setProfileYaml] = useState('')
   const [globalYaml, setGlobalYaml] = useState('')
   const [revision, setRevision] = useState(0)
+  const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [flash, setFlash] = useState<string | null>(null)
@@ -34,12 +35,14 @@ export function ConfigYamlScreen() {
 
   const loadConfig = useCallback(async () => {
     setLoading(true)
+    setLoaded(false)
     setError(null)
     try {
       const res = await zhermexApi.getConfig()
       setProfileYaml(res.profile_yaml)
       setGlobalYaml(res.global_yaml)
       setRevision((r) => r + 1)
+      setLoaded(true)
     } catch (err) {
       setError(formatNetworkError(err))
     } finally {
@@ -158,7 +161,7 @@ export function ConfigYamlScreen() {
               label={saving ? 'Saving…' : 'Save YAML'}
               compact
               variant="primary"
-              disabled={loading || saving}
+              disabled={!loaded || loading || saving}
               onPress={() => void handleSave()}
             />
           </View>
