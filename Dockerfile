@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Stage 1: build the SPA ----
-FROM oven/bun:1.4.4 AS web-builder
+FROM oven/bun:1.4.5 AS web-builder
 
 WORKDIR /app/web
 
