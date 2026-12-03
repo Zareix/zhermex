@@ -55,11 +55,13 @@ export function AppSidebar({
   username,
   profileSlug,
   version,
+  desktopVersion,
   onLogout,
 }: {
   username: string
   profileSlug: string
   version?: string
+  desktopVersion?: string
   onLogout: () => void
 }) {
   const navigate = useNavigate()
@@ -84,8 +86,21 @@ export function AppSidebar({
             <span className="truncate">Zhermex</span>
           </Link>
           {version && (
-            <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+            <Badge
+              variant="outline"
+              className="shrink-0 font-mono text-[10px]"
+              title="Server version"
+            >
               v{version}
+            </Badge>
+          )}
+          {desktopVersion && (
+            <Badge
+              variant="outline"
+              className="shrink-0 font-mono text-[10px]"
+              title="Desktop version"
+            >
+              desktop v{desktopVersion}
             </Badge>
           )}
         </div>

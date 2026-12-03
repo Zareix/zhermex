@@ -1,9 +1,13 @@
+import { WarningIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Outlet } from "@tanstack/react-router"
 
 import { AuthGate } from "@/components/AuthGate"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { api, setActiveProfileSlug } from "@/lib/api"
+import { isDesktopApp } from "@/lib/desktop"
+import { versionMismatch } from "@/lib/version"
 
 import { AppSidebar } from "./AppSidebar"
 import { MobileHeader } from "./MobileHeader"
@@ -25,6 +29,20 @@ export function AppShell() {
     queryFn: api.health,
     refetchInterval: 30_000,
   })
+
+  const desktopVersionQuery = useQuery({
+    queryKey: ["desktop-version"],
+    queryFn: () => window.zhermexDesktop!.getVersion(),
+    enabled: isDesktopApp(),
+    staleTime: Infinity,
+  })
+
+  // Desktop vs server compatibility: health is polled (30s), so a server
+  // upgrade or reconnect is picked up without a reload.
+  const versionMismatchInfo =
+    isDesktopApp() && desktopVersionQuery.data && healthQuery.data?.version
+      ? versionMismatch(desktopVersionQuery.data, healthQuery.data.version)
+      : null
 
   const logoutMutation = useMutation({
     mutationFn: api.logout,
@@ -68,6 +86,37 @@ export function AppShell() {
     return <AuthGate needsSetup={authQuery.data.needs_setup} />
   }
 
+  // Incompatible major: the API surface may drift arbitrarily, refuse to run.
+  if (versionMismatchInfo?.level === "block") {
+    const { outdated, desktop, server } = versionMismatchInfo
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-2 p-4 text-center text-sm">
+        <WarningIcon className="size-8 text-destructive" weight="fill" />
+        <p className="font-medium text-destructive">Incompatible versions</p>
+        <p className="max-w-md text-balance text-muted-foreground">
+          {outdated === "desktop"
+            ? `Desktop v${desktop} is too old for server v${server} — update the desktop app.`
+            : `Desktop v${desktop} is too new for server v${server} — update the Zhermex server.`}
+        </p>
+      </div>
+    )
+  }
+
+  const mismatchBanner =
+    versionMismatchInfo?.level === "warn" ? (
+      <Alert className="rounded-none border-x-0 border-t-0">
+        <WarningIcon weight="fill" />
+        <AlertTitle>
+          {versionMismatchInfo.outdated === "desktop"
+            ? `Desktop v${versionMismatchInfo.desktop} connected to server v${versionMismatchInfo.server} — update the desktop app`
+            : `Desktop v${versionMismatchInfo.desktop} connected to server v${versionMismatchInfo.server} — update the Zhermex server`}
+        </AlertTitle>
+        <AlertDescription>
+          Minor version mismatch: some features may misbehave until both sides match.
+        </AlertDescription>
+      </Alert>
+    ) : null
+
   const { user, active_profile: activeProfile } = authQuery.data
 
   return (
@@ -76,10 +125,12 @@ export function AppShell() {
         username={user?.username ?? ""}
         profileSlug={activeProfile?.slug ?? "default"}
         version={healthQuery.data?.version}
+        desktopVersion={desktopVersionQuery.data}
         onLogout={() => logoutMutation.mutate()}
       />
       <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
         <MobileHeader />
+        {mismatchBanner}
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet />
         </main>

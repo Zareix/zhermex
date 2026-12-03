@@ -264,6 +264,8 @@ ipcMain.handle("desktop:connect", async (_event, payload) => {
   }
 })
 
+ipcMain.handle("desktop:get-version", () => app.getVersion())
+
 ipcMain.handle("desktop:save-token", (_event, token) => {
   // Renderer-supplied: only accept a plausible session token, and only once a
   // server is configured (otherwise there is nothing to authenticate against).
