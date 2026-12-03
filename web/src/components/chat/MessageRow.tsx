@@ -1,4 +1,4 @@
-import { memo } from "react"
+import { memo, useState } from "react"
 
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -21,6 +21,10 @@ export const MessageRow = memo(function MessageRow({
   isStickyUser?: boolean
   turnDuration?: TurnDuration
 }) {
+  // Sticky user messages are clamped to a few lines until clicked: no internal
+  // scrollbar, no hard size limit, and the sticky header stays unobtrusive.
+  const [expanded, setExpanded] = useState(false)
+
   if (message.role === "tool") {
     // Tool results are paired directly with their parent assistant ToolCall traces
     return null
@@ -53,10 +57,12 @@ export const MessageRow = memo(function MessageRow({
             <Bubble align="end" variant="default">
               <BubbleContent
                 className={
-                  isStickyUser
-                    ? "max-h-28 overflow-y-auto whitespace-pre-wrap"
+                  isStickyUser && !expanded
+                    ? "line-clamp-3 cursor-pointer whitespace-pre-wrap"
                     : "whitespace-pre-wrap"
                 }
+                onClick={isStickyUser ? () => setExpanded((e) => !e) : undefined}
+                aria-expanded={isStickyUser ? expanded : undefined}
               >
                 {text}
               </BubbleContent>

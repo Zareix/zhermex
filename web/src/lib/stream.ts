@@ -234,16 +234,16 @@ export function useSessionStream({
             ...prev,
             isRunning: false,
             activeRunId: null,
-            thinking: "",
-            text: "",
-            toolCalls: [],
             error: null,
             runStartedAt: null,
             lastCompletion:
               ev.type === "run_completed" && typeof ev.duration_ms === "number"
                 ? { runId: ev.run_id, durationMs: ev.duration_ms }
                 : prev.lastCompletion,
-            lastCommittedId: null,
+            // Keep thinking/text/toolCalls/lastCommittedId frozen: the settle
+            // refetch hides the live block in the same commit that renders the
+            // committed message. Clearing here collapses the block while it is
+            // still mounted (stale active_run), which scrolls the thread up.
           }))
           onSettledRef.current()
           break
@@ -253,12 +253,8 @@ export function useSessionStream({
             ...prev,
             isRunning: false,
             activeRunId: null,
-            thinking: "",
-            text: "",
-            toolCalls: [],
             error: ev.error,
             runStartedAt: null,
-            lastCommittedId: null,
           }))
           onSettledRef.current()
           break
