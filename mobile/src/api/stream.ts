@@ -159,7 +159,6 @@ export function useSessionStream({
             ...prev,
             thinking: '',
             text: '',
-            toolCalls: ev.role === 'tool' ? [] : prev.toolCalls,
           }))
           onMessageCommittedRef.current?.()
           break

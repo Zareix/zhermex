@@ -1,3 +1,75 @@
+import type { LiveToolCall, MessageRecord } from '../api/types'
+
+export type ToolCallStatus = 'pending' | 'running' | 'done' | 'error'
+
+export interface ToolResultEntry {
+  content: string
+  is_error: boolean
+}
+
+export interface ResolvedToolCall {
+  id: string
+  name: string
+  arguments: unknown
+  status: ToolCallStatus
+  output: string
+}
+
+export function collectCommittedToolCallIds(messages: readonly MessageRecord[]): Set<string> {
+  const ids = new Set<string>()
+  for (const msg of messages) {
+    for (const part of msg.parts) {
+      if (part.type === 'tool_call') {
+        ids.add(part.id)
+      }
+    }
+  }
+  return ids
+}
+
+export function filterUncommittedLiveToolCalls(
+  liveToolCalls: readonly LiveToolCall[],
+  committedToolCallIds: ReadonlySet<string>,
+): LiveToolCall[] {
+  return liveToolCalls.filter((tc) => !committedToolCallIds.has(tc.id))
+}
+
+export function resolveCommittedToolCall(
+  call: { id: string; name: string; arguments: unknown },
+  toolResults: ReadonlyMap<string, ToolResultEntry>,
+  liveToolsById: ReadonlyMap<string, LiveToolCall>,
+): ResolvedToolCall {
+  const result = toolResults.get(call.id)
+  if (result) {
+    return {
+      id: call.id,
+      name: call.name,
+      arguments: call.arguments,
+      status: result.is_error ? 'error' : 'done',
+      output: result.content,
+    }
+  }
+
+  const live = liveToolsById.get(call.id)
+  if (live) {
+    return {
+      id: call.id,
+      name: call.name,
+      arguments: call.arguments,
+      status: live.status,
+      output: live.output,
+    }
+  }
+
+  return {
+    id: call.id,
+    name: call.name,
+    arguments: call.arguments,
+    status: 'pending',
+    output: '',
+  }
+}
+
 export function summarizeToolCall(name: string, args: unknown): string {
   const obj = typeof args === 'object' && args !== null ? (args as Record<string, unknown>) : {}
   const str = (key: string) => (typeof obj[key] === 'string' ? obj[key] : '')

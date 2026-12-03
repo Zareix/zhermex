@@ -25,7 +25,15 @@ import stopIcon from '../assets/icons/stop.svg'
 import { CollapsibleBlock } from '../components/CollapsibleBlock'
 import { MarkdownView } from '../components/MarkdownView'
 import { chatBridge } from '../lib/chatBridge'
-import { formatToolBody, summarizeToolCall } from '../lib/tools'
+import {
+  collectCommittedToolCallIds,
+  filterUncommittedLiveToolCalls,
+  formatToolBody,
+  resolveCommittedToolCall,
+  summarizeToolCall,
+  type ResolvedToolCall,
+  type ToolResultEntry,
+} from '../lib/tools'
 import type { ChatStackParamList } from '../navigation/types'
 import { settingsStorage } from '../storage'
 import { useTheme } from '../theme'
@@ -36,20 +44,13 @@ interface ChatScreenProps {
   }
 }
 
-type ToolResultEntry = { content: string; is_error: boolean }
-
 type ChatRowTypes = {
   summary: { summary: string; open: boolean }
   user: { id: string; text: string }
   assistant: {
     id: string
     thinking: string[]
-    toolCalls: {
-      id: string
-      name: string
-      arguments: unknown
-      result?: ToolResultEntry
-    }[]
+    toolCalls: ResolvedToolCall[]
     text: string
     expandedKey: string
   }
@@ -76,11 +77,13 @@ function createChatSource() {
         a.data.text === b.data.text &&
         a.data.expandedKey === b.data.expandedKey &&
         a.data.thinking.length === b.data.thinking.length &&
+        a.data.thinking.every((t, idx) => t === b.data.thinking[idx]) &&
         a.data.toolCalls.length === b.data.toolCalls.length &&
         a.data.toolCalls.every(
           (call, idx) =>
-            call.result?.content === b.data.toolCalls[idx]?.result?.content &&
-            call.result?.is_error === b.data.toolCalls[idx]?.result?.is_error,
+            call.id === b.data.toolCalls[idx]?.id &&
+            call.status === b.data.toolCalls[idx]?.status &&
+            call.output === b.data.toolCalls[idx]?.output,
         ),
       live: (a, b) =>
         a.data.isRunning === b.data.isRunning &&
@@ -91,7 +94,9 @@ function createChatSource() {
         a.data.toolCalls.length === b.data.toolCalls.length &&
         a.data.toolCalls.every(
           (t, idx) =>
-            t.status === b.data.toolCalls[idx]?.status && t.output === b.data.toolCalls[idx]?.output,
+            t.id === b.data.toolCalls[idx]?.id &&
+            t.status === b.data.toolCalls[idx]?.status &&
+            t.output === b.data.toolCalls[idx]?.output,
         ),
       error: (a, b) => a.data.message === b.data.message,
       empty: (a, b) => a.data.title === b.data.title && a.data.subtitle === b.data.subtitle,
@@ -278,10 +283,26 @@ export function ChatScreen({ route }: ChatScreenProps) {
     return map
   }, [messages])
 
+  const committedToolCallIds = useMemo(() => collectCommittedToolCallIds(messages), [messages])
+
+  const liveToolsById = useMemo(() => {
+    const map = new Map<string, LiveToolCall>()
+    for (const tc of stream.toolCalls) {
+      map.set(tc.id, tc)
+    }
+    return map
+  }, [stream.toolCalls])
+
+  // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
+  const liveUncommittedTools = useMemo(
+    () => filterUncommittedLiveToolCalls(stream.toolCalls, committedToolCallIds),
+    [stream.toolCalls, committedToolCallIds],
+  )
+
   const showLiveAssistant =
     stream.isRunning ||
     stream.thinking.length > 0 ||
-    stream.toolCalls.length > 0 ||
+    liveUncommittedTools.length > 0 ||
     stream.text.length > 0
 
   useEffect(() => {
@@ -339,12 +360,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           .map((p) => p.text)
         const toolCalls = msg.parts
           .filter((p): p is Extract<ContentPart, { type: 'tool_call' }> => p.type === 'tool_call')
-          .map((call) => ({
-            id: call.id,
-            name: call.name,
-            arguments: call.arguments,
-            result: toolResults.get(call.id),
-          }))
+          .map((call) => resolveCommittedToolCall(call, toolResults, liveToolsById))
         const text = msg.parts
           .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
           .map((p) => p.text)
@@ -380,8 +396,8 @@ export function ChatScreen({ route }: ChatScreenProps) {
     if (showLiveAssistant) {
       const liveKeys: string[] = []
       if (expandedBlocks['live-thinking']) liveKeys.push('live-thinking')
-      for (const tc of stream.toolCalls) {
-        const k = `live-tool-${tc.id}`
+      for (const tc of liveUncommittedTools) {
+        const k = `tool-${tc.id}`
         if (expandedBlocks[k]) liveKeys.push(k)
       }
       rows.push({
@@ -391,7 +407,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           isRunning: stream.isRunning,
           activeModel: stream.activeModel,
           thinking: stream.thinking,
-          toolCalls: stream.toolCalls,
+          toolCalls: liveUncommittedTools,
           text: stream.text,
           expandedKey: liveKeys.join(','),
         },
@@ -419,6 +435,8 @@ export function ChatScreen({ route }: ChatScreenProps) {
     dataSource,
     error,
     expandedBlocks,
+    liveToolsById,
+    liveUncommittedTools,
     loading,
     messages,
     session?.summary,
@@ -429,7 +447,6 @@ export function ChatScreen({ route }: ChatScreenProps) {
     stream.isRunning,
     stream.text,
     stream.thinking,
-    stream.toolCalls,
     toolResults,
   ])
 
@@ -633,19 +650,19 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
           {item.data.toolCalls.map((call) => {
             const key = `tool-${call.id}`
-            const statusColor = call.result
-              ? call.result.is_error
+            const statusColor =
+              call.status === 'error'
                 ? colors.error
-                : colors.success
-              : colors.warning
-            const subtitle = call.result ? (call.result.is_error ? 'error' : 'done') : 'pending'
+                : call.status === 'done'
+                  ? colors.success
+                  : colors.warning
             return (
               <CollapsibleBlock
                 key={key}
                 title={summarizeToolCall(call.name, call.arguments)}
-                subtitle={subtitle}
+                subtitle={call.status}
                 statusColor={statusColor}
-                content={formatToolBody(call.arguments, call.result?.content ?? '')}
+                content={formatToolBody(call.arguments, call.output)}
                 monospace
                 open={Boolean(expandedRef.current[key])}
                 onToggle={() => toggleBlock(key)}
@@ -670,7 +687,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           ) : null}
 
           {item.data.toolCalls.map((tool) => {
-            const key = `live-tool-${tool.id}`
+            const key = `tool-${tool.id}`
             const statusColor =
               tool.status === 'error'
                 ? colors.error
