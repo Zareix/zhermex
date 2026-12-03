@@ -732,6 +732,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const activeModel = session?.model_override ?? pendingModelOverride;
   const isRunningRun = Boolean(stream.isRunning && stream.activeRunId);
   const canSend = !sending && draft.trim().length > 0;
+  // While a run is active: empty input shows the stop button; typing switches
+  // back to the classic send button, which steers (tap) / queues (long-press).
+  const stopMode = isRunningRun && draft.trim().length === 0;
 
   const modelChipTap = useMemo(() => {
     const tap = new TapGestureRecognizer();
@@ -973,7 +976,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         ? colors.success
         : colors.textMuted;
 
-  const sendButtonBg = isRunningRun
+  const sendButtonBg = stopMode
     ? colors.error
     : canSend
       ? colors.accent
@@ -981,7 +984,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         ? undefined
         : colors.surfaceMuted;
 
-  const sendIconTint = isRunningRun ? 0xffffffff : canSend ? colors.accentText : colors.textMuted;
+  const sendIconTint = stopMode ? 0xffffffff : canSend ? colors.accentText : colors.textMuted;
 
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
@@ -1129,16 +1132,16 @@ export function ChatScreen({ route }: ChatScreenProps) {
             </View>
 
             <LiquidGlassView
-              interactive={isRunningRun || canSend}
-              tintColor={isRunningRun || canSend ? sendButtonBg : undefined}
+              interactive={stopMode || canSend}
+              tintColor={stopMode || canSend ? sendButtonBg : undefined}
               style={{
                 cornerRadius: 18,
                 background: isLiquidGlassSupported
-                  ? isRunningRun || canSend
+                  ? stopMode || canSend
                     ? sendButtonBg
                     : undefined
                   : sendButtonBg,
-                opacity: isRunningRun || canSend ? 1 : 0.6,
+                opacity: stopMode || canSend ? 1 : 0.6,
               }}
               layout={{
                 width: 36,
@@ -1149,9 +1152,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
               gestureRecognizers={actionButtonGestures}
             >
               <Image
-                image={isRunningRun ? stopIcon : arrowUpIcon}
+                image={stopMode ? stopIcon : arrowUpIcon}
                 resizeMode="contain"
-                layout={{ width: isRunningRun ? 15 : 18, height: isRunningRun ? 15 : 18 }}
+                layout={{ width: stopMode ? 15 : 18, height: stopMode ? 15 : 18 }}
                 style={{ tintColor: sendIconTint }}
               />
             </LiquidGlassView>
