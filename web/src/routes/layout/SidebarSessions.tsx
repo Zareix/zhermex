@@ -1,6 +1,7 @@
 import { ClockIcon, TrashIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
+import { Orb } from "@yogesharc/thinking-orbs"
 import { useState } from "react"
 
 import { SessionSearchDialog } from "@/components/SessionSearchDialog"
@@ -17,6 +18,15 @@ import { api } from "@/lib/api"
 
 const RECENT_SESSIONS_LIMIT = 15
 const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
+
+/** Server-side run activity -> thinking-orbs state. */
+const ACTIVITY_ORB_STATE = {
+  thinking: "reasoning",
+  searching: "searching",
+  working: "working",
+  responding: "working",
+  compacting: "compacting",
+} as const
 
 function readShowCronSessions(): boolean {
   try {
@@ -115,17 +125,19 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                     }
                   >
                     {session.is_running ? (
-                      <span
-                        title="Thread en cours d'exécution"
-                        className="size-2 shrink-0 animate-pulse rounded-full bg-primary"
+                      <Orb
+                        size={12}
+                        state={ACTIVITY_ORB_STATE[session.activity ?? "working"]}
+                        label="Thread en cours d'exécution"
+                        className="shrink-0 text-primary"
                       />
                     ) : session.source === "cron" ? (
                       <span
                         title="Session cron"
-                        className="size-2 shrink-0 rounded-full border border-muted-foreground/60"
+                        className="size-1 shrink-0 rounded-full border border-muted-foreground/60"
                       />
                     ) : (
-                      <span className="size-2 shrink-0 rounded-full bg-muted-foreground/40" />
+                      <span className="size-1 shrink-0 rounded-full bg-muted-foreground/40" />
                     )}
                     <span className="min-w-0 flex-1 truncate">{session.title}</span>
                   </SidebarMenuButton>

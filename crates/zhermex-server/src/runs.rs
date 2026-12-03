@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::Utc;
 use futures::StreamExt;
+use serde::Serialize;
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
+use utoipa::ToSchema;
 use uuid::Uuid;
 use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
@@ -49,11 +51,38 @@ struct SteerRequest {
     parts: Vec<ContentPart>,
 }
 
+/// What the agent is currently doing in an active run, surfaced in the sessions
+/// list for the UI status indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunActivity {
+    Thinking,
+    Searching,
+    Working,
+    Responding,
+    Compacting,
+}
+
+fn activity_of(kind: &RunEventKind) -> Option<RunActivity> {
+    match kind {
+        RunEventKind::ThinkingDelta { .. } => Some(RunActivity::Thinking),
+        RunEventKind::TextDelta { .. } => Some(RunActivity::Responding),
+        RunEventKind::ToolStarted { name, .. } => Some(if name.contains("search") {
+            RunActivity::Searching
+        } else {
+            RunActivity::Working
+        }),
+        RunEventKind::ContextCompacted { .. } => Some(RunActivity::Compacting),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct RunManager {
     channels: Arc<RwLock<HashMap<SessionKey, broadcast::Sender<SessionEvent>>>>,
     active_runs: Arc<RwLock<HashMap<String, CancellationToken>>>,
     active_sessions: Arc<RwLock<HashMap<SessionKey, String>>>,
+    activities: Arc<RwLock<HashMap<SessionKey, RunActivity>>>,
     // std RwLock: touched from sync contexts where the receiver local must not
     // be held across an await.
     steer_channels:
@@ -113,6 +142,20 @@ impl RunManager {
             .keys()
             .filter(|(p, _)| p == profile_slug)
             .map(|(_, sid)| sid.clone())
+            .collect()
+    }
+
+    /// Current activity per active session of a profile, for the UI indicator.
+    pub async fn active_session_activities(
+        &self,
+        profile_slug: &str,
+    ) -> HashMap<String, RunActivity> {
+        self.activities
+            .read()
+            .await
+            .iter()
+            .filter(|((p, _), _)| p == profile_slug)
+            .map(|((_, sid), a)| (sid.clone(), *a))
             .collect()
     }
 
@@ -271,6 +314,10 @@ impl RunManager {
                 ));
             }
             active_sessions.insert(key.clone(), String::new());
+            self.activities
+                .write()
+                .await
+                .insert(key.clone(), RunActivity::Thinking);
         }
 
         let result = self
@@ -287,6 +334,7 @@ impl RunManager {
             let mut active_sessions = self.active_sessions.write().await;
             if active_sessions.get(&key).is_some_and(String::is_empty) {
                 active_sessions.remove(&key);
+                self.activities.write().await.remove(&key);
             }
         }
         result
@@ -614,6 +662,7 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                     let mut sessions_map = manager.active_sessions.write().await;
                     if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
                         sessions_map.remove(&key);
+                        manager.activities.write().await.remove(&key);
                     }
                 }
                 manager
@@ -1809,6 +1858,13 @@ pub(crate) async fn emit_event(
         .emit_lock((profile_slug.to_string(), session_id.to_string()))
         .await;
     let event = store.append_session_event(run_id, session_id, kind)?;
+    if let Some(activity) = activity_of(&event.kind) {
+        manager
+            .activities
+            .write()
+            .await
+            .insert((profile_slug.to_string(), session_id.to_string()), activity);
+    }
     let tx = manager.sender(profile_slug, session_id).await;
     let _ = tx.send(event.clone());
     Ok(event)

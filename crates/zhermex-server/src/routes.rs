@@ -139,6 +139,7 @@ use crate::state::AppState;
         CreateSessionRequest,
         UpdateSessionRequest,
         SessionListItem,
+        crate::runs::RunActivity,
         SessionDetailResponse,
         SessionSearchResult,
         SendMessageRequest,
@@ -691,6 +692,8 @@ pub struct SessionListItem {
     #[serde(flatten)]
     pub session: SessionRecord,
     pub is_running: bool,
+    /// What the agent is currently doing, when the session has an active run.
+    pub activity: Option<crate::runs::RunActivity>,
 }
 
 #[utoipa::path(
@@ -718,14 +721,17 @@ async fn list_sessions(
         .await
         .into_iter()
         .collect();
+    let activities = state.run_manager.active_session_activities(slug).await;
 
     let items = sessions
         .into_iter()
         .map(|session| {
             let is_running = active_ids.contains(&session.id);
+            let activity = activities.get(&session.id).copied();
             SessionListItem {
                 session,
                 is_running,
+                activity,
             }
         })
         .collect();

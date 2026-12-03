@@ -60,8 +60,11 @@ export interface SessionRecord {
   updated_at: string
 }
 
+export type RunActivity = "thinking" | "searching" | "working" | "responding" | "compacting"
+
 export interface SessionListItem extends SessionRecord {
   is_running: boolean
+  activity?: RunActivity | null
 }
 
 export interface SessionSearchResult {
