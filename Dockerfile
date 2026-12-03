@@ -8,6 +8,7 @@ WORKDIR /app
 # Bun workspace: the lockfile lives at the repo root, so copy every member's
 # manifest first for layer caching, then install from the workspace root.
 COPY --link package.json bun.lock ./
+COPY --link patches/ ./patches/
 COPY --link web/package.json web/package.json
 COPY --link desktop/package.json desktop/package.json
 COPY --link mobile/package.json mobile/package.json
