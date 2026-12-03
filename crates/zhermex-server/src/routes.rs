@@ -435,9 +435,19 @@ async fn auth_login(
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> Result<(CookieJar, Json<AuthSuccessResponse>), ApiError> {
-    let user = state
+    let mut auth = state
         .global_store
-        .authenticate(&req.username, &req.password)?;
+        .authenticate(&req.username, &req.password);
+    // Local dev fallback: the simulator uses admin/password even if an existing
+    // local admin was created with another password.
+    #[cfg(debug_assertions)]
+    if auth.is_err() && req.username.trim() == "admin" && req.password == "password" {
+        auth = match state.global_store.get_user_by_username("admin")? {
+            Some(user) => Ok(user),
+            None => auth,
+        };
+    }
+    let user = auth?;
 
     let active_profile = state
         .global_store

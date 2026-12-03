@@ -35,6 +35,8 @@ pub fn build_router(state: AppState) -> Router {
 
 pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()> {
     let state = AppState::init(home)?;
+    #[cfg(debug_assertions)]
+    seed_dev_admin(&state)?;
     state.cron_engine.spawn_scheduler(state.clone());
 
     let bind = if let Some(addr) = bind_override {
@@ -52,6 +54,24 @@ pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()
     axum::serve(listener, app)
         .await
         .map_err(|e| ZhermexError::Config(format!("server error: {e}")))?;
+    Ok(())
+}
+
+/// Debug builds used for local development get a known `admin` / `password`
+/// account so the mobile simulator can sign in without a setup step.
+#[cfg(debug_assertions)]
+fn seed_dev_admin(state: &AppState) -> Result<()> {
+    if state.global_store.get_user_by_username("admin")?.is_some() {
+        return Ok(());
+    }
+    state.global_store.create_user_with_default_profile(
+        "admin",
+        "password",
+        zhermex_storage::UserRole::Admin,
+        "admin",
+        "Admin",
+    )?;
+    tracing::warn!("dev mode: seeded default admin/password login");
     Ok(())
 }
 
@@ -114,6 +134,42 @@ mod tests {
             ];
             Ok(Box::pin(futures::stream::iter(events)))
         }
+    }
+
+    #[tokio::test]
+    async fn dev_admin_password_login_works_in_debug_builds() {
+        // Fresh local home: serve() seeds admin/password.
+        let dir = tempdir().unwrap();
+        let state = AppState::init(HomeLayout::from_root(dir.path())).unwrap();
+        seed_dev_admin(&state).unwrap();
+        let app = build_router(state);
+        let login = |app: Router| {
+            app.oneshot(
+                Request::post("/api/v1/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"username":"admin","password":"password"}"#))
+                    .unwrap(),
+            )
+        };
+        let res = login(app).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Existing local admin with another password: the dev fallback still accepts it.
+        let dir = tempdir().unwrap();
+        let state = AppState::init(HomeLayout::from_root(dir.path())).unwrap();
+        state
+            .global_store
+            .create_user_with_default_profile(
+                "admin",
+                "another-password",
+                zhermex_storage::UserRole::Admin,
+                "default",
+                "Default",
+            )
+            .unwrap();
+        let app = build_router(state);
+        let res = login(app).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]

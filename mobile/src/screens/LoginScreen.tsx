@@ -26,8 +26,9 @@ export function LoginScreen() {
 
   const [mode, setMode] = useState<LoginMode>('password')
   const [serverUrl, setServerUrl] = useState(() => settingsStorage.getServerUrl())
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
+  // Local dev defaults: debug builds seed this account on the server.
+  const [username, setUsername] = useState('admin')
+  const [password, setPassword] = useState('password')
   const [apiToken, setApiToken] = useState('')
   const [healthText, setHealthText] = useState<string | null>(null)
   const [healthOk, setHealthOk] = useState<boolean | null>(null)

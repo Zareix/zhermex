@@ -18,3 +18,7 @@ Cette documentation est structurée pour servir à la fois de :
 | [ROADMAP.md](./ROADMAP.md) | Découpage par phases (Phase 0 → Phase 5), livrables et suivi d'avancement. |
 | [../wiki/](../wiki/) | Site wiki public bilingue (EN/FR) basé sur Fumadocs (`@fumadocs/base-ui`, export statique GitHub Pages + référence OpenAPI 3.1 auto-générée). |
 | [../AGENTS.md](../AGENTS.md) | Conventions d'ingénierie backend Rust, frontend Bun/Base UI/AI Elements et protocole de vérification. |
+
+## Développement local
+
+En build **debug** (`just dev`, `cargo run`), le serveur provisionne au démarrage un compte de développement `admin` / `password` (profil `admin`) s'il n'existe pas, et accepte ces identifiants même si un utilisateur `admin` existant a un autre mot de passe. Les builds release ne sont pas concernés. Le simulateur mobile pré-remplit ce même couple `admin` / `password` avec `http://localhost:8787`.
