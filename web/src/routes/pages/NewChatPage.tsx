@@ -60,7 +60,9 @@ export function NewChatPage() {
       <div className="flex min-h-0 flex-1 items-center justify-center px-4">
         <Empty className="border-0">
           <EmptyHeader>
-            <EmptyTitle className="font-display text-4xl font-semibold tracking-wide">Zhermex</EmptyTitle>
+            <EmptyTitle className="font-display text-4xl font-semibold tracking-wide">
+              Zhermex
+            </EmptyTitle>
             <EmptyDescription>
               Ask anything and <span className="font-display">zhermex</span> will get it done.
             </EmptyDescription>

@@ -5,9 +5,9 @@ import { CronsPage } from "@/routes/pages/CronsPage"
 import { MemoryPage } from "@/routes/pages/MemoryPage"
 import { NewChatPage } from "@/routes/pages/NewChatPage"
 import { SessionPage } from "@/routes/pages/SessionPage"
-import { StatsPage } from "@/routes/pages/StatsPage"
 import { SettingsPage, isSettingsTab } from "@/routes/pages/SettingsPage"
 import { SkillsPage } from "@/routes/pages/SkillsPage"
+import { StatsPage } from "@/routes/pages/StatsPage"
 
 const rootRoute = createRootRoute({
   component: AppShell,
