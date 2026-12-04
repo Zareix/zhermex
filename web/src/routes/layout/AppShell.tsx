@@ -34,7 +34,9 @@ export function AppShell() {
     queryKey: ["desktop-version"],
     queryFn: () => window.zhermexDesktop!.getVersion(),
     enabled: isDesktopApp(),
-    staleTime: Infinity,
+    // Default staleTime (10s), NOT Infinity: the persisted query cache would
+    // otherwise pin the version of the previous app install forever (same
+    // localStorage across app updates), keeping a stale mismatch banner alive.
   })
 
   // Desktop vs server compatibility: health is polled (30s), so a server
