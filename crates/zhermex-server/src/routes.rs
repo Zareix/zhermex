@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Sse;
 use axum::response::sse::{Event, KeepAlive};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use axum_extra::extract::CookieJar;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -70,6 +70,7 @@ use crate::state::AppState;
         revoke_token,
         list_profiles,
         create_profile,
+        update_profile,
         list_sessions,
         create_session,
         get_session,
@@ -208,6 +209,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/auth/tokens", get(list_tokens).post(create_token))
         .route("/auth/tokens/{id}", delete(revoke_token))
         .route("/profiles", get(list_profiles).post(create_profile))
+        .route("/profiles/{slug}", patch(update_profile))
         .route("/sessions", get(list_sessions).post(create_session))
         .route("/sessions/search", get(search_sessions))
         .route(
@@ -685,6 +687,63 @@ async fn create_profile(
     state.profile_store(&profile.slug).await?;
 
     Ok((StatusCode::CREATED, Json(profile)))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProfileRequest {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Absent = unchanged, null = reset to the auto-derived avatar, object = set.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub avatar: Option<Option<ProfileAvatar>>,
+}
+
+fn deserialize_double_option<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<ProfileAvatar>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Absent field never reaches a non-default deserializer; with
+    // #[serde(default)] absent = None (outer) and null = Some(None).
+    Ok(Some(Option::<ProfileAvatar>::deserialize(deserializer)?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/profiles/{slug}",
+    params(("slug" = String, Path, description = "Profile slug (immutable)")),
+    request_body = UpdateProfileRequest,
+    responses(
+        (status = 200, body = ProfileRecord),
+        (status = 404, body = ErrorBody)
+    )
+)]
+async fn update_profile(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(slug): Path<String>,
+    Json(req): Json<UpdateProfileRequest>,
+) -> Result<Json<ProfileRecord>, ApiError> {
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let avatar = req
+        .avatar
+        .as_ref()
+        .map(|inner| inner.as_ref().map(|a| a as &ProfileAvatar));
+    let updated = state
+        .global_store
+        .update_profile_for_user(&auth.user.id, &slug, display_name, avatar)
+        .map_err(ApiError::from)?;
+    match updated {
+        Some(profile) => Ok(Json(profile)),
+        None => Err(ApiError(ZhermexError::NotFound(format!(
+            "profile '{slug}' not found"
+        )))),
+    }
 }
 
 #[derive(Debug, Deserialize)]

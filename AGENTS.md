@@ -104,6 +104,8 @@ Commit de bump séparé au format `chore(release): vX.Y.Z`, puis tag annoté `vX
 
 Après un bump : lancer `bun install` (racine — aligne `bun.lock` avec les versions des workspaces ; `mobile/` si son lock diverge) **avant** de committer le bump, sinon un `--frozen-lockfile` en CI échoue sur l'arbre du tag.
 
+**Avant chaque push de tag** : repasse une passe rapide complète — `just mobile-install && just web-install && just fmt && just check && just test` — pour garantir que lint/format/tests/locks sont alignés.
+
 ---
 
 ## 7. Protocole de vérification (Obligatoire sur chaque feature)
