@@ -64,7 +64,8 @@ pub const BOT_AVATAR_TYPES: [&str; 18] = [
 
 /// Visual identity of a profile, stored as JSON in `profiles.avatar_json`.
 /// Frontend renders it with the `bot-avatars` package.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
 pub struct ProfileAvatar {
     /// One of the 18 bot-avatars body types (default "clover").
     #[serde(default = "default_bot_avatar_type")]
@@ -600,6 +601,69 @@ impl GlobalStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         Ok(changed > 0)
     }
+
+    /// Update a profile's mutable fields (display_name and/or avatar). The
+    /// slug is immutable. `avatar`: absent = unchanged, `null` = reset to the
+    /// auto-derived avatar, object = set. Returns the updated record.
+    pub fn update_profile_for_user(
+        &self,
+        owner_user_id: &str,
+        slug: &str,
+        display_name: Option<&str>,
+        avatar: Option<Option<&ProfileAvatar>>,
+    ) -> Result<Option<ProfileRecord>> {
+        let (display_name, avatar) = {
+            let conn = self.conn.lock().expect("global db mutex poisoned");
+            let current: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT display_name, avatar_json FROM profiles
+                     WHERE owner_user_id = ?1 AND slug = ?2",
+                    params![owner_user_id, slug],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let Some((current_name, current_json)) = current else {
+                return Ok(None);
+            };
+            let name = match display_name {
+                Some(name) => {
+                    let name = name.trim();
+                    if name.is_empty() {
+                        return Err(ZhermexError::Validation(
+                            "display_name cannot be empty".to_string(),
+                        ));
+                    }
+                    name.to_string()
+                }
+                None => current_name,
+            };
+            let json = match avatar {
+                None => current_json,
+                Some(None) => None,
+                Some(Some(avatar)) => {
+                    avatar.validate()?;
+                    serde_json::to_string(avatar).ok().filter(|s| !s.is_empty())
+                }
+            };
+            (name, json)
+        };
+
+        {
+            let conn = self.conn.lock().expect("global db mutex poisoned");
+            let updated = conn
+                .execute(
+                    "UPDATE profiles SET display_name = ?1, avatar_json = ?2
+                     WHERE owner_user_id = ?3 AND slug = ?4",
+                    params![display_name, avatar, owner_user_id, slug],
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            if updated == 0 {
+                return Ok(None);
+            }
+        }
+        self.get_profile_for_user(owner_user_id, slug)
+    }
 }
 
 fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRecord> {
@@ -766,5 +830,70 @@ mod tests {
 
         assert!(store.authenticate("u", "new-secret").is_ok());
         assert!(store.authenticate("u", "old-secret").is_err());
+    }
+
+    #[test]
+    fn update_profile_edits_everything_but_the_slug() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        let (user, _) = store
+            .create_user_with_default_profile(
+                "u",
+                "secret123",
+                UserRole::User,
+                "default",
+                "Default",
+            )
+            .unwrap();
+        let avatar = ProfileAvatar {
+            bot: "cat".to_string(),
+            ..Default::default()
+        };
+
+        // Absent fields keep the current values.
+        let renamed = store
+            .update_profile_for_user(&user.id, "default", Some("Renamed"), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.display_name, "Renamed");
+        assert!(renamed.avatar.is_none());
+
+        // Setting an avatar.
+        let with_avatar = store
+            .update_profile_for_user(&user.id, "default", None, Some(Some(&avatar)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(with_avatar.avatar.as_ref(), Some(&avatar));
+        assert_eq!(with_avatar.display_name, "Renamed");
+
+        // Resetting the avatar to auto (null).
+        let reset = store
+            .update_profile_for_user(&user.id, "default", None, Some(None))
+            .unwrap()
+            .unwrap();
+        assert!(reset.avatar.is_none());
+
+        // Empty display name is rejected; unknown slug and other owners are 404s.
+        assert!(
+            store
+                .update_profile_for_user(&user.id, "default", Some("   "), None)
+                .is_err()
+        );
+        assert!(
+            store
+                .update_profile_for_user(&user.id, "missing", Some("X"), None)
+                .unwrap()
+                .is_none()
+        );
+
+        let (other, _) = store
+            .create_user_with_default_profile("v", "secret456", UserRole::User, "other", "Other")
+            .unwrap();
+        assert!(
+            store
+                .update_profile_for_user(&other.id, "default", Some("Hijack"), None)
+                .unwrap()
+                .is_none()
+        );
     }
 }

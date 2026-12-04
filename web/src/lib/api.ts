@@ -672,6 +672,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  updateProfile: (slug: string, body: { display_name?: string; avatar?: ProfileAvatar | null }) =>
+    request<ProfileRecord>(`/profiles/${encodeURIComponent(slug)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   compactSession: (id: string) =>
     request<CompactSessionResponse>(`/sessions/${encodeURIComponent(id)}/compact`, {
       method: "POST",
