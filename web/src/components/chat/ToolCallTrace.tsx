@@ -13,7 +13,7 @@ import {
   TerminalIcon,
   WrenchIcon,
 } from "@phosphor-icons/react"
-import { useMemo } from "react"
+import { useMemo, useRef } from "react"
 import { ThinkingOrb, type OrbState } from "thinking-orbs"
 
 import { HighlightedCodeBlock } from "@/components/MarkdownMessage"
@@ -172,6 +172,12 @@ export function ToolCallTrace({
     }
   }, [args])
 
+  // Animate the icon swap only on a live running->finished transition, not
+  // when rendering finished tool calls straight from history.
+  const wasRunningRef = useRef(false)
+  const justFinished = wasRunningRef.current && status !== "running"
+  wasRunningRef.current = status === "running"
+
   const traceStatus = status === "running" ? "running" : status === "error" ? "error" : undefined
 
   return (
@@ -183,7 +189,13 @@ export function ToolCallTrace({
               {status === "running" ? (
                 <ThinkingOrb state={orbStateFor(name)} size={20} />
               ) : (
-                toolIconFor(name)
+                <span
+                  className={
+                    justFinished ? "animate-in duration-300 zoom-in-50 fade-in" : undefined
+                  }
+                >
+                  {toolIconFor(name)}
+                </span>
               )}
             </TraceIcon>
             <TraceTitle>{summarizeToolCall(name, args)}</TraceTitle>
