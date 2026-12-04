@@ -35,6 +35,7 @@ import { CollapsibleBlock } from "../components/CollapsibleBlock";
 import { GlassButton } from "../components/GlassButton";
 import { MarkdownView } from "../components/MarkdownView";
 import { ToolIcon } from "../components/ToolIcon";
+import { useAuth } from "../context/AuthContext";
 import { chatBridge } from "../lib/chatBridge";
 import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
 import { orbStateForTool } from "../lib/profileAvatar";
@@ -137,6 +138,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const keyboardInset = useKeyboardInset();
   const { colors } = useTheme();
   const navigation = useNavigation<StackNavigationProp<ChatStackParamList>>();
+  const { activeProfile, profileVersion } = useAuth();
 
   const [dataSource] = useState(createChatSource);
   const [sessionId, setSessionId] = useState<string | undefined>(route.params?.sessionId);
@@ -213,6 +215,30 @@ export function ChatScreen({ route }: ChatScreenProps) {
   useEffect(() => {
     loadDefaultModel();
   }, [loadDefaultModel]);
+
+  // The open session lives in the previous profile's database: reset to a new
+  // chat when the profile changes so the stream and history are re-fetched.
+  const profileVersionRef = useRef(profileVersion);
+  useEffect(() => {
+    if (profileVersionRef.current === profileVersion) return;
+    profileVersionRef.current = profileVersion;
+    setSessionId(undefined);
+    setSession(null);
+    setMessages([]);
+    setRuns([]);
+    setQueue([]);
+    setExpandedBlocks({});
+    setError(null);
+    setInitialAfterSeq(0);
+    setInitialActiveRunId(null);
+    setInitialRunStartedAt(null);
+    setPendingModelOverride(null);
+    setLoading(false);
+    setDraft("");
+    inputRef.current?.setText("");
+    navigation.setOptions({ title: "New chat" });
+    loadDefaultModel();
+  }, [loadDefaultModel, navigation, profileVersion]);
 
   useEffect(() => {
     return chatBridge.subscribeModelPicked((model) => {
@@ -770,6 +796,15 @@ export function ChatScreen({ route }: ChatScreenProps) {
     return [tap];
   }, [activeModel, navigation, sessionId]);
 
+  const profileChipTap = useMemo(() => {
+    const tap = new TapGestureRecognizer();
+    tap.onTap = () => {
+      void Keyboard.dismiss();
+      navigation.push("ProfileSwitcher");
+    };
+    return [tap];
+  }, [navigation]);
+
   const queueChipGestures = useMemo(() => {
     const map = new Map<string, TapGestureRecognizer[]>();
     for (const q of queue) {
@@ -1042,6 +1077,42 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          paddingHorizontal: 16,
+          paddingTop: 6,
+          paddingBottom: 2,
+        }}
+      >
+        <View
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 6,
+            flexShrink: 1,
+          }}
+          style={{ background: colors.surfaceMuted, cornerRadius: 16 }}
+          gestureRecognizers={profileChipTap}
+        >
+          <Text
+            fontSize={13}
+            fontWeight="medium"
+            color={colors.text}
+            numberOfLines={1}
+            layout={{ flexShrink: 1 }}
+          >
+            {activeProfile?.display_name ?? "Profile"}
+          </Text>
+          <Text fontSize={11} color={colors.textMuted}>
+            ▾
+          </Text>
+        </View>
+      </View>
+
       <List
         dataSource={dataSource}
         renderers={renderers}

@@ -28,6 +28,7 @@ import { ModelPickerSheet } from './screens/ModelPickerSheet'
 import { NotificationsScreen } from './screens/NotificationsScreen'
 import { ObservabilityScreen } from './screens/ObservabilityScreen'
 import { ProfilesScreen } from './screens/ProfilesScreen'
+import { ProfileSwitcherSheet } from './screens/ProfileSwitcherSheet'
 import { SessionActionsSheet } from './screens/SessionActionsSheet'
 import { SendChoiceSheet } from './screens/SendChoiceSheet'
 import { SessionsScreen } from './screens/SessionsScreen'
@@ -82,6 +83,16 @@ function ChatTabNavigator() {
           presentation: 'modal',
           headerShown: false,
           sheetAllowedDetents: [0.65, 0.92],
+          sheetGrabberVisible: true,
+        }}
+      />
+      <ChatStack.Screen
+        name="ProfileSwitcher"
+        component={ProfileSwitcherSheet}
+        options={{
+          presentation: 'modal',
+          headerShown: false,
+          sheetAllowedDetents: [0.45, 0.8],
           sheetGrabberVisible: true,
         }}
       />

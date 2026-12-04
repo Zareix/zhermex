@@ -18,6 +18,7 @@ export type ChatStackParamList = {
     sessionId?: string
     currentModel?: string | null
   }
+  ProfileSwitcher: undefined
 }
 
 export type CronsStackParamList = {
