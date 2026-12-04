@@ -2,7 +2,7 @@ import { ClockIcon, TrashIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
 import { Orb } from "@yogesharc/thinking-orbs"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { SessionSearchDialog } from "@/components/SessionSearchDialog"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,7 @@ import {
   SidebarMenuItem,
   SidebarMenuSkeleton,
 } from "@/components/ui/sidebar"
-import { api } from "@/lib/api"
+import { api, type RunActivity, type SessionListItem } from "@/lib/api"
 
 const RECENT_SESSIONS_LIMIT = 15
 const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
@@ -58,8 +58,33 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
   const sessionsQuery = useQuery({
     queryKey: ["sessions", RECENT_SESSIONS_LIMIT, showCronSessions],
     queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions),
-    refetchInterval: 10_000,
   })
+
+  // Live run-activity updates over SSE; no polling. The server sends an
+  // initial snapshot on connect, so the sidebar converges immediately.
+  useEffect(() => {
+    const source = new EventSource("/api/v1/events")
+    const apply = (e: MessageEvent) => {
+      const a = JSON.parse(e.data) as {
+        session_id: string
+        is_running: boolean
+        activity: RunActivity | null
+      }
+      queryClient.setQueriesData<SessionListItem[]>({ queryKey: ["sessions"] }, (items) =>
+        items?.map((s) =>
+          s.id === a.session_id
+            ? {
+                ...s,
+                is_running: a.is_running,
+                activity: a.is_running ? a.activity : null,
+              }
+            : s,
+        ),
+      )
+    }
+    source.addEventListener("activity", apply)
+    return () => source.close()
+  }, [queryClient])
 
   const deleteSessionMutation = useMutation({
     mutationFn: (sessionId: string) => api.deleteSession(sessionId),
@@ -126,10 +151,10 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                   >
                     {session.is_running ? (
                       <Orb
-                        size={12}
                         state={ACTIVITY_ORB_STATE[session.activity ?? "working"]}
                         label="Thread en cours d'exécution"
-                        className="shrink-0 text-primary"
+                        className="size-6! text-primary"
+                        size={24}
                       />
                     ) : session.source === "cron" ? (
                       <span

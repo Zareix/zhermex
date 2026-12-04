@@ -140,6 +140,7 @@ use crate::state::AppState;
         UpdateSessionRequest,
         SessionListItem,
         crate::runs::RunActivity,
+        crate::runs::SessionActivity,
         SessionDetailResponse,
         SessionSearchResult,
         SendMessageRequest,
@@ -227,6 +228,7 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/sessions/{id}/compact", post(compact_session))
         .route("/sessions/{id}/stream", get(stream_session))
+        .route("/events", get(stream_activities))
         .route("/runs/{id}/cancel", post(cancel_run))
         .route("/memory/{target}", get(get_memory).put(put_memory))
         .route("/skills", get(list_skills))
@@ -1287,6 +1289,50 @@ fn serialize_sse(ev: &SessionEvent) -> Option<Event> {
     } else {
         event
     })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/events",
+    responses((status = 200, description = "Server-Sent Events stream of session activity snapshots (JSON SessionActivity), plus an initial snapshot of every active session"))
+)]
+async fn stream_activities(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let slug = auth.active_profile.slug;
+    let mut rx = state.run_manager.subscribe_activities(&slug).await;
+    // Initial snapshot of every active session so a freshly connected client
+    // converges immediately; later updates arrive through the channel.
+    let initial = state.run_manager.active_session_activities(&slug).await;
+
+    let stream = async_stream::stream! {
+        for (session_id, activity) in initial {
+            yield Ok(serialize_activity(&crate::runs::SessionActivity {
+                session_id,
+                is_running: true,
+                activity: Some(activity),
+            }));
+        }
+        loop {
+            match rx.recv().await {
+                Ok(snapshot) => yield Ok(serialize_activity(&snapshot)),
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
+}
+
+fn serialize_activity(a: &crate::runs::SessionActivity) -> Event {
+    let json = serde_json::to_string(a).expect("SessionActivity serializes infallibly");
+    Event::default().event("activity").data(json)
 }
 
 #[derive(Debug, Serialize, ToSchema)]

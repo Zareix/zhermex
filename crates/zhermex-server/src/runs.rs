@@ -77,12 +77,23 @@ fn activity_of(kind: &RunEventKind) -> Option<RunActivity> {
     }
 }
 
+/// Live activity snapshot of one session, pushed on the profile-wide SSE
+/// channel (`GET /api/v1/events`) for UI indicators without polling.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SessionActivity {
+    pub session_id: String,
+    pub is_running: bool,
+    pub activity: Option<RunActivity>,
+}
+
 #[derive(Clone, Default)]
 pub struct RunManager {
     channels: Arc<RwLock<HashMap<SessionKey, broadcast::Sender<SessionEvent>>>>,
     active_runs: Arc<RwLock<HashMap<String, CancellationToken>>>,
     active_sessions: Arc<RwLock<HashMap<SessionKey, String>>>,
     activities: Arc<RwLock<HashMap<SessionKey, RunActivity>>>,
+    // Profile-wide fan-out of SessionActivity snapshots, keyed by profile slug.
+    activity_events: Arc<RwLock<HashMap<String, broadcast::Sender<SessionActivity>>>>,
     // std RwLock: touched from sync contexts where the receiver local must not
     // be held across an await.
     steer_channels:
@@ -157,6 +168,43 @@ impl RunManager {
             .filter(|((p, _), _)| p == profile_slug)
             .map(|((_, sid), a)| (sid.clone(), *a))
             .collect()
+    }
+
+    /// Subscribe to live session-activity snapshots of a profile.
+    pub async fn subscribe_activities(
+        &self,
+        profile_slug: &str,
+    ) -> broadcast::Receiver<SessionActivity> {
+        if let Some(tx) = self.activity_events.read().await.get(profile_slug) {
+            return tx.subscribe();
+        }
+        let mut map = self.activity_events.write().await;
+        map.entry(profile_slug.to_string())
+            .or_insert_with(|| broadcast::channel(256).0)
+            .subscribe()
+    }
+
+    /// Publish an activity snapshot on the profile channel (fire and forget).
+    pub async fn publish_activity(
+        &self,
+        profile_slug: &str,
+        session_id: &str,
+        is_running: bool,
+        activity: Option<RunActivity>,
+    ) {
+        let tx = if let Some(tx) = self.activity_events.read().await.get(profile_slug) {
+            tx.clone()
+        } else {
+            let mut map = self.activity_events.write().await;
+            map.entry(profile_slug.to_string())
+                .or_insert_with(|| broadcast::channel(256).0)
+                .clone()
+        };
+        let _ = tx.send(SessionActivity {
+            session_id: session_id.to_string(),
+            is_running,
+            activity,
+        });
     }
 
     pub async fn active_runs_count(&self) -> usize {
@@ -318,6 +366,14 @@ impl RunManager {
                 .write()
                 .await
                 .insert(key.clone(), RunActivity::Thinking);
+            drop(active_sessions);
+            self.publish_activity(
+                &profile_slug,
+                &session_id,
+                true,
+                Some(RunActivity::Thinking),
+            )
+            .await;
         }
 
         let result = self
@@ -335,6 +391,8 @@ impl RunManager {
             if active_sessions.get(&key).is_some_and(String::is_empty) {
                 active_sessions.remove(&key);
                 self.activities.write().await.remove(&key);
+                drop(active_sessions);
+                self.publish_activity(&key.0, &key.1, false, None).await;
             }
         }
         result
@@ -663,6 +721,10 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                     if sessions_map.get(&key).map(String::as_str) == Some(run_id.as_str()) {
                         sessions_map.remove(&key);
                         manager.activities.write().await.remove(&key);
+                        drop(sessions_map);
+                        manager
+                            .publish_activity(&profile_slug, &session_id, false, None)
+                            .await;
                     }
                 }
                 manager
@@ -1859,11 +1921,15 @@ pub(crate) async fn emit_event(
         .await;
     let event = store.append_session_event(run_id, session_id, kind)?;
     if let Some(activity) = activity_of(&event.kind) {
-        manager
-            .activities
-            .write()
-            .await
-            .insert((profile_slug.to_string(), session_id.to_string()), activity);
+        let key = (profile_slug.to_string(), session_id.to_string());
+        let mut activities = manager.activities.write().await;
+        if activities.get(&key) != Some(&activity) {
+            activities.insert(key, activity);
+            drop(activities);
+            manager
+                .publish_activity(profile_slug, session_id, true, Some(activity))
+                .await;
+        }
     }
     let tx = manager.sender(profile_slug, session_id).await;
     let _ = tx.send(event.clone());
