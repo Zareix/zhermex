@@ -10,6 +10,7 @@ import { QueuedMessages } from "@/components/chat/QueuedMessages"
 import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
 import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
 import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
+import { UserMessageRail } from "@/components/chat/UserMessageRail"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -411,6 +412,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
             )}
           </MessageScrollerContent>
         </MessageScrollerViewport>
+        <UserMessageRail messages={messages} />
         <MessageScrollerButton
           direction="end"
           behavior="smooth"
