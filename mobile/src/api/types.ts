@@ -157,6 +157,17 @@ export interface UserRecord {
   created_at: string
 }
 
+export interface ProfileAvatar {
+  bot: string
+  color?: string
+  shading?: 'fabric' | 'plastic' | 'crisp' | 'smooth' | 'flat'
+  hat?: 'none' | 'beret' | 'beanie' | 'party' | 'crown'
+  glasses?: 'none' | 'round' | 'square' | 'shades'
+  headphones?: boolean
+  bow_tie?: boolean
+  face?: 'eyes' | 'mouth'
+}
+
 export interface ProfileRecord {
   id: string
   owner_user_id: string
@@ -164,6 +175,7 @@ export interface ProfileRecord {
   display_name: string
   enabled: boolean
   created_at: string
+  avatar?: ProfileAvatar | null
 }
 
 export interface AuthStatusResponse {

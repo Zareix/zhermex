@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SelectableText } from "app-selectabletext";
+import { ThinkingOrbView } from "app-thinkingorb";
 import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import {
@@ -35,6 +36,7 @@ import { GlassButton } from "../components/GlassButton";
 import { MarkdownView } from "../components/MarkdownView";
 import { chatBridge } from "../lib/chatBridge";
 import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
+import { orbStateForTool } from "../lib/profileAvatar";
 import {
   collectCommittedToolCallIds,
   filterUncommittedLiveToolCalls,
@@ -871,6 +873,15 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 title={summarizeToolCall(call.name, call.arguments)}
                 subtitle={call.status}
                 statusColor={statusColor}
+                leading={
+                  call.status === "running" ? (
+                    <ThinkingOrbView
+                      state={orbStateForTool(call.name)}
+                      size={14}
+                      layout={{ width: 14, height: 14 }}
+                    />
+                  ) : undefined
+                }
                 content={formatToolBody(call.arguments, call.output)}
                 monospace
                 open={Boolean(expandedRef.current[key])}
@@ -895,6 +906,11 @@ export function ChatScreen({ route }: ChatScreenProps) {
               title={item.data.isRunning ? "Thinking…" : "Thought"}
               subtitle={`${item.data.thinking.length} chars`}
               statusColor={item.data.isRunning ? colors.warning : colors.success}
+              leading={
+                item.data.isRunning ? (
+                  <ThinkingOrbView state="composing" size={14} layout={{ width: 14, height: 14 }} />
+                ) : undefined
+              }
               content={item.data.thinking}
               open={Boolean(expandedRef.current["live-thinking"])}
               onToggle={() => toggleBlock("live-thinking")}
@@ -915,6 +931,15 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 title={summarizeToolCall(tool.name, tool.arguments)}
                 subtitle={tool.status}
                 statusColor={statusColor}
+                leading={
+                  tool.status === "running" ? (
+                    <ThinkingOrbView
+                      state={orbStateForTool(tool.name)}
+                      size={14}
+                      layout={{ width: 14, height: 14 }}
+                    />
+                  ) : undefined
+                }
                 content={formatToolBody(tool.arguments, tool.output)}
                 monospace
                 open={Boolean(expandedRef.current[key])}
@@ -926,9 +951,14 @@ export function ChatScreen({ route }: ChatScreenProps) {
           {item.data.text.length > 0 ? (
             <MarkdownView content={item.data.text} isStreaming={item.data.isRunning} />
           ) : item.data.isRunning ? (
-            <Text fontSize={14} color={colors.textMuted}>
-              {item.data.activeModel ? `Running (${item.data.activeModel})…` : "Thinking…"}
-            </Text>
+            <View
+              layout={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 }}
+            >
+              <ThinkingOrbView state="composing" size={14} layout={{ width: 14, height: 14 }} />
+              <Text fontSize={14} color={colors.textMuted}>
+                {item.data.activeModel ? `Running (${item.data.activeModel})…` : "Thinking…"}
+              </Text>
+            </View>
           ) : null}
 
           {item.data.elapsedLabel ? (

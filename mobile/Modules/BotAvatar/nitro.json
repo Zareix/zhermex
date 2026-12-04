@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "botavatar"
+  ],
+  "apple": {
+    "moduleName": "BotAvatar"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "botavatar"
+    ],
+    "cxxLibName": "BotAvatar"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

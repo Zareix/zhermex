@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "thinkingorb"
+  ],
+  "apple": {
+    "moduleName": "ThinkingOrb"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "thinkingorb"
+    ],
+    "cxxLibName": "ThinkingOrb"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

@@ -20,7 +20,6 @@ import {
 import type { TextInput as NativeTextInput } from 'nitro-ui-renderer/hybrids'
 import { formatNetworkError, zhermexApi } from '../api/client'
 import type { SessionListItem, SessionSearchResult } from '../api/types'
-import brainIcon from '../assets/icons/brain.svg'
 import closeIcon from '../assets/icons/close.svg'
 import composeIcon from '../assets/icons/compose.svg'
 import filterIcon from '../assets/icons/filter.svg'
@@ -132,14 +131,20 @@ function groupSessions(
   return rows
 }
 
+import { BotAvatarView } from 'app-botavatar'
+import { profileAvatarOf } from '../lib/profileAvatar'
+import type { ProfileAvatar } from '../api/types'
+
 function SessionRow({
   row,
   onOpen,
   onActions,
+  avatar,
 }: {
   row: SessionRowData
   onOpen: (session: SessionListItem) => void
   onActions: (session: SessionListItem) => void
+  avatar: ProfileAvatar
 }) {
   const { colors } = useTheme()
   const { session, subtitle, relativeTime, showDivider } = row
@@ -203,11 +208,20 @@ function SessionRow({
               cornerRadius: 11,
             }}
           >
-            <Image
-              image={brainIcon}
-              resizeMode="contain"
-              style={{ tintColor: session.source === 'cron' ? colors.warning : colors.text }}
-              layout={{ width: 21, height: 21 }}
+            <BotAvatarView
+              botType={avatar.bot}
+              color={avatar.color}
+              shading={avatar.shading}
+              face={avatar.face}
+              state={
+                session.is_running
+                  ? 'working'
+                  : session.source === 'cron'
+                    ? 'sleeping'
+                    : 'default'
+              }
+              size={30}
+              layout={{ width: 30, height: 30 }}
             />
           </View>
 
@@ -592,7 +606,12 @@ export function SessionsScreen() {
         </View>
       ),
       session: ({ item }) => (
-        <SessionRow row={item.data} onOpen={openSession} onActions={openSessionActions} />
+        <SessionRow
+          row={item.data}
+          onOpen={openSession}
+          onActions={openSessionActions}
+          avatar={profileAvatarOf(activeProfile)}
+        />
       ),
       searchResult: ({ item }) => <SearchResultRow row={item.data} onOpen={openSessionById} />,
       empty: ({ item }) => (

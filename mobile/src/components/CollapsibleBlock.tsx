@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { SelectableText } from 'app-selectabletext'
 import { TapGestureRecognizer, Text, View } from 'nitro-ui-renderer'
 import { useTheme } from '../theme'
@@ -7,6 +7,8 @@ interface CollapsibleBlockProps {
   title: string
   subtitle?: string
   statusColor?: number
+  /** Optional leading element (e.g. a native thinking-orb) before the title. */
+  leading?: ReactNode
   content: string
   monospace?: boolean
   defaultOpen?: boolean
@@ -18,6 +20,7 @@ export function CollapsibleBlock({
   title,
   subtitle,
   statusColor,
+  leading,
   content,
   monospace = false,
   defaultOpen = false,
@@ -61,6 +64,7 @@ export function CollapsibleBlock({
         gestureRecognizers={toggleTap}
       >
         <View layout={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 6 }}>
+          {leading ? leading : null}
           {statusColor !== undefined ? (
             <View
               layout={{ width: 8, height: 8 }}

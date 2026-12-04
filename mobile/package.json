@@ -14,7 +14,9 @@
     "remend": "^1.5.1",
     "app-clipboard": "workspace:*",
     "app-horizontalscroll": "workspace:*",
-    "app-deeplink": "workspace:*"
+    "app-deeplink": "workspace:*",
+    "app-thinkingorb": "workspace:*",
+    "app-botavatar": "workspace:*"
   },
   "workspaces": [
     "Modules/*"
@@ -24,6 +26,8 @@
   "type": "module",
   "scripts": {
     "postinstall": "nitro-ui prepare || echo '[mobile] prepare skipped: no platform binaries for this OS/arch'",
+    "nitro-ui": "nitro-ui",
+    "postnitro-ui": "node scripts/patch-nitroapp-ios17.mjs",
     "start": "nitro-ui start",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
