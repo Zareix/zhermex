@@ -1,6 +1,7 @@
 import { WarningIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Outlet } from "@tanstack/react-router"
+import type * as React from "react"
 
 import { AuthGate } from "@/components/AuthGate"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -120,9 +121,18 @@ export function AppShell() {
     ) : null
 
   const { user, active_profile: activeProfile } = authQuery.data
+  const desktop = isDesktopApp()
 
   return (
     <SidebarProvider className="h-dvh overflow-hidden">
+      {desktop && (
+        // macOS hiddenInset: thin full-width drag strip replacing the removed title bar.
+        <div
+          aria-hidden
+          className="fixed inset-x-0 top-0 z-50 h-3"
+          style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+        />
+      )}
       <AppSidebar
         username={user?.username ?? ""}
         profileSlug={activeProfile?.slug ?? "default"}

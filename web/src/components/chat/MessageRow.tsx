@@ -1,8 +1,10 @@
-import { memo, useState } from "react"
+import { CheckIcon, CopyIcon } from "@phosphor-icons/react"
+import { memo, useEffect, useState } from "react"
 
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
-import { Message, MessageContent } from "@/components/ui/message"
+import { Button } from "@/components/ui/button"
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { type MessageRecord } from "@/lib/api"
 
@@ -97,9 +99,41 @@ export const MessageRow = memo(function MessageRow({
               </BubbleContent>
             </Bubble>
           )}
+          {text && <CopyResponseAction text={text} />}
           {turnDuration && <TurnDurationFooter duration={turnDuration} />}
         </MessageContent>
       </Message>
     </MessageScrollerItem>
   )
 })
+
+/** Copy action for the AI reply: ghost icon button, swaps to a check for 2s. */
+function CopyResponseAction({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 2000)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  return (
+    <MessageFooter className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Copier la réponse"
+        title="Copier la réponse"
+        onClick={() => {
+          void navigator.clipboard.writeText(text)
+          setCopied(true)
+        }}
+      >
+        {copied ? (
+          <CheckIcon className="size-3.5 text-primary" weight="bold" />
+        ) : (
+          <CopyIcon className="size-3.5" />
+        )}
+      </Button>
+    </MessageFooter>
+  )
+}

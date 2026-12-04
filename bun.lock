@@ -45,6 +45,7 @@
       "version": "0.0.0",
       "dependencies": {
         "nitro-core": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
+        "nitro-ui-renderer": "0.3.0",
       },
     },
     "mobile/Modules/Clipboard": {
@@ -91,6 +92,7 @@
       "version": "0.0.0",
       "dependencies": {
         "nitro-core": "1.0.0-alpha.nightly.137.gd4793c40b8b8",
+        "nitro-ui-renderer": "0.3.0",
       },
     },
     "web": {
@@ -172,6 +174,7 @@
     "electron-winstaller",
   ],
   "patchedDependencies": {
+    "nitro-ui-renderer@0.3.0": "patches/nitro-ui-renderer@0.3.0.patch",
     "@shadcn/react@0.3.1": "patches/@shadcn%2Freact@0.3.1.patch",
   },
   "overrides": {

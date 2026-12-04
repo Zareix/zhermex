@@ -26,6 +26,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { isDesktopApp } from "@/lib/desktop"
 import { type ThemeMode, useTheme } from "@/lib/theme"
 
 import { SidebarSessions } from "./SidebarSessions"
@@ -69,6 +70,8 @@ export function AppSidebar({
   return (
     <Sidebar>
       <SidebarHeader className="shrink-0 overflow-hidden px-3 py-2.5">
+        {/* macOS hiddenInset: keep the logo clear of the traffic lights. */}
+        {isDesktopApp() && <div aria-hidden className="h-7" />}
         <div className="flex min-w-0 items-center justify-between gap-2">
           <Link
             to="/"

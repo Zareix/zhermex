@@ -348,6 +348,8 @@ function createMainWindow() {
     height: 820,
     minWidth: 420,
     minHeight: 480,
+    // macOS: no title bar (traffic lights only); the web app provides drag regions.
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
     title: "Zhermex",
     show: false,
     webPreferences: { ...WEB_PREFERENCES, preload: path.join(__dirname, "preload.cjs") },
