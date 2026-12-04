@@ -14,6 +14,7 @@ import {
   WrenchIcon,
 } from "@phosphor-icons/react"
 import { useMemo } from "react"
+import { ThinkingOrb, type OrbState } from "thinking-orbs"
 
 import { HighlightedCodeBlock } from "@/components/MarkdownMessage"
 import {
@@ -62,6 +63,38 @@ function toolIconFor(name: string) {
       return <PlugsConnectedIcon />
     default:
       return name.startsWith("mcp__") ? <PlugsConnectedIcon /> : <WrenchIcon />
+  }
+}
+
+/** Orb animation while the tool runs, echoing toolIconFor's categories. */
+function orbStateFor(name: string): OrbState {
+  switch (name) {
+    case "terminal":
+    case "execute_code":
+      return "working"
+    case "web_fetch":
+    case "web_search":
+    case "mcp_reload":
+      return "connecting"
+    case "write_file":
+    case "patch":
+    case "notify":
+      return "shaping"
+    case "read_file":
+    case "search_files":
+    case "memory_read":
+    case "memory_write":
+    case "skill_view":
+    case "skill_manage":
+    case "config_read":
+    case "config_patch":
+    case "session_search":
+    case "session_read":
+      return "searching"
+    case "cron_manage":
+      return "breathing"
+    default:
+      return name.startsWith("mcp__") ? "working" : "searching"
   }
 }
 
@@ -146,7 +179,13 @@ export function ToolCallTrace({
       <TraceCollapsible defaultOpen={false}>
         <TraceCollapsibleTrigger>
           <TraceLine status={traceStatus}>
-            <TraceIcon>{toolIconFor(name)}</TraceIcon>
+            <TraceIcon>
+              {status === "running" ? (
+                <ThinkingOrb state={orbStateFor(name)} size={20} />
+              ) : (
+                toolIconFor(name)
+              )}
+            </TraceIcon>
             <TraceTitle>{summarizeToolCall(name, args)}</TraceTitle>
           </TraceLine>
         </TraceCollapsibleTrigger>
