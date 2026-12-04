@@ -62,7 +62,7 @@ export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
     <nav
       ref={rootRef}
       aria-label="User messages"
-      className="absolute start-2 top-4 bottom-4 z-20 hidden flex-col justify-center gap-1.5 xl:flex"
+      className="absolute start-2 top-4 bottom-4 z-20 hidden flex-col justify-center gap-0.5 xl:flex"
     >
       {userMessages.map((msg) => {
         const text = msg.parts
@@ -77,7 +77,7 @@ export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
             onClick={() => scrollToMessage(msg.id, { align: "start", behavior: "smooth" })}
             aria-current={isCurrent ? "true" : undefined}
             aria-label={`Aller au message : ${text.split("\n")[0]}`}
-            className="group/rail relative flex min-h-4 cursor-pointer items-center px-1"
+            className="group/rail relative flex min-h-3 cursor-pointer items-center px-1"
           >
             {/* Horizontal bar marker only; the full prompt lives in the hover popover */}
             <span
