@@ -71,11 +71,11 @@ function orbStateFor(name: string): OrbState {
   switch (name) {
     case "terminal":
     case "execute_code":
-      return "working"
+      return "solving"
     case "web_fetch":
     case "web_search":
     case "mcp_reload":
-      return "connecting"
+      return "searching"
     case "write_file":
     case "patch":
     case "notify":

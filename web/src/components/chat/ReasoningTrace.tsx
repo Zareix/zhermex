@@ -1,4 +1,5 @@
 import { BrainIcon } from "@phosphor-icons/react"
+import { ThinkingOrb } from "thinking-orbs"
 
 import {
   Trace,
@@ -17,7 +18,11 @@ export function ReasoningTrace({ text, streaming = false }: { text: string; stre
         <TraceCollapsibleTrigger>
           <TraceLine status={streaming ? "running" : undefined}>
             <TraceIcon>
-              <BrainIcon weight="duotone" />
+              {streaming ? (
+                <ThinkingOrb state="composing" size={20} />
+              ) : (
+                <BrainIcon weight="duotone" />
+              )}
             </TraceIcon>
             <TraceTitle>{streaming ? "Thinking" : "Thought"}</TraceTitle>
           </TraceLine>

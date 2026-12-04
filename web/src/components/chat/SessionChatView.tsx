@@ -1,7 +1,8 @@
-import { BrainIcon, WarningCircleIcon, ArrowClockwiseIcon } from "@phosphor-icons/react"
+import { WarningCircleIcon, ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { ThinkingOrb } from "thinking-orbs"
 
 import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
@@ -386,7 +387,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                       <Trace>
                         <TraceLine status="running">
                           <TraceIcon>
-                            <BrainIcon weight="duotone" />
+                            <ThinkingOrb state="composing" size={20} />
                           </TraceIcon>
                           <TraceTitle>Thinking</TraceTitle>
                         </TraceLine>
