@@ -1,7 +1,6 @@
 import { ClockIcon, TrashIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
-import { Orb } from "@yogesharc/thinking-orbs"
 import { useEffect, useState } from "react"
 
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
@@ -25,15 +24,6 @@ import {
 
 const RECENT_SESSIONS_LIMIT = 15
 const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
-
-/** Server-side run activity -> thinking-orbs state. */
-const ACTIVITY_ORB_STATE = {
-  thinking: "reasoning",
-  searching: "searching",
-  working: "working",
-  responding: "working",
-  compacting: "compacting",
-} as const
 
 function readShowCronSessions(): boolean {
   try {
@@ -185,11 +175,15 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                     }
                   >
                     {session.is_running ? (
-                      <Orb
-                        state={ACTIVITY_ORB_STATE[session.activity ?? "working"]}
-                        label="Thread en cours d'exécution"
-                        className="size-6! text-primary"
-                        size={24}
+                      <ProfileBotAvatar
+                        profile={{
+                          slug: session.profile_slug ?? "",
+                          avatar: profileBySlug.get(session.profile_slug ?? "")?.avatar,
+                        }}
+                        size={20}
+                        state="working"
+                        title="Thread en cours d'exécution"
+                        aria-label={`En cours · profil ${session.profile_slug ?? ""}`}
                       />
                     ) : session.source === "cron" ? (
                       <ProfileBotAvatar
