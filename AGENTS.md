@@ -102,6 +102,8 @@ La version de l'app porte `X.Y.Z` et doit rester synchrone partout. Le workflow 
 
 Commit de bump séparé au format `chore(release): vX.Y.Z`, puis tag annoté `vX.Y.Z` et push de la branche + du tag (`git push origin vX.Y.Z`, jamais `--tags`).
 
+Après un bump : lancer `bun install` (racine — aligne `bun.lock` avec les versions des workspaces ; `mobile/` si son lock diverge) **avant** de committer le bump, sinon un `--frozen-lockfile` en CI échoue sur l'arbre du tag.
+
 ---
 
 ## 7. Protocole de vérification (Obligatoire sur chaque feature)
