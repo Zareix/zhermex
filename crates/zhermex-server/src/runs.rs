@@ -67,11 +67,13 @@ fn activity_of(kind: &RunEventKind) -> Option<RunActivity> {
     match kind {
         RunEventKind::ThinkingDelta { .. } => Some(RunActivity::Thinking),
         RunEventKind::TextDelta { .. } => Some(RunActivity::Responding),
-        RunEventKind::ToolStarted { name, .. } => Some(if name.contains("search") {
-            RunActivity::Searching
-        } else {
-            RunActivity::Working
-        }),
+        RunEventKind::ToolStarted { name, .. } => {
+            Some(if name.contains("search") || name.contains("fetch") {
+                RunActivity::Searching
+            } else {
+                RunActivity::Working
+            })
+        }
         RunEventKind::ContextCompacted { .. } => Some(RunActivity::Compacting),
         _ => None,
     }
