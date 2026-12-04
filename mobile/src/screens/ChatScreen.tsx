@@ -34,6 +34,7 @@ import stopIcon from "../assets/icons/stop.svg";
 import { CollapsibleBlock } from "../components/CollapsibleBlock";
 import { GlassButton } from "../components/GlassButton";
 import { MarkdownView } from "../components/MarkdownView";
+import { ToolIcon } from "../components/ToolIcon";
 import { chatBridge } from "../lib/chatBridge";
 import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
 import { orbStateForTool } from "../lib/profileAvatar";
@@ -880,7 +881,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
                       size={14}
                       layout={{ width: 14, height: 14 }}
                     />
-                  ) : undefined
+                  ) : (
+                    <ToolIcon name={call.name} isError={call.status === "error"} />
+                  )
                 }
                 content={formatToolBody(call.arguments, call.output)}
                 monospace
@@ -938,7 +941,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
                       size={14}
                       layout={{ width: 14, height: 14 }}
                     />
-                  ) : undefined
+                  ) : (
+                    <ToolIcon name={tool.name} isError={tool.status === "error"} />
+                  )
                 }
                 content={formatToolBody(tool.arguments, tool.output)}
                 monospace

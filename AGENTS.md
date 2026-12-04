@@ -70,6 +70,8 @@ zhermex/
 
 ## 5. Commandes de développement
 
+> **Toujours utiliser les commandes `just`** (jamais les commandes sous-jacentes en direct) : le Justfile charge et parse le `.env` (`set dotenv-load := true`) avant d'exécuter — lancer `bun`/`cargo`/`xcodebuild` à la main perd ces variables.
+
 Sur NixOS, préfixer par `nix develop --command ...` (ou activer `direnv`). Sur macOS, exécuter `just` directement :
 
 ```bash

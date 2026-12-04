@@ -65,7 +65,8 @@ export function CollapsibleBlock({
       >
         <View layout={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 6 }}>
           {leading ? leading : null}
-          {statusColor !== undefined ? (
+          {/* The leading orb/icon already carries the state; keep the dot only without one. */}
+          {statusColor !== undefined && !leading ? (
             <View
               layout={{ width: 8, height: 8 }}
               style={{ background: statusColor, cornerRadius: 4 }}
