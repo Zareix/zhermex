@@ -135,6 +135,8 @@ export interface SessionDetailResponse {
   session: SessionRecord
   /** Owning profile. Older servers omit it. */
   profile_slug?: string
+  /** Active-context token estimate (server-side). Older servers omit it. */
+  estimated_context_tokens?: number
   messages: MessageRecord[]
   active_run: RunRecord | null
   /** Every run (turn) of the session, oldest first. Older servers omit it. */
@@ -411,7 +413,12 @@ export interface ProfileConfig {
   model: ModelConfig
   vision_model: ModelConfig | null
   context: {
-    compaction_threshold_tokens: number
+    /** Fixed compaction limit; null when percent mode is active. */
+    compaction_threshold_tokens: number | null
+    /** Compaction limit as % of the model window; null = fixed tokens. */
+    compaction_percent: number | null
+    /** Manual gauge override; null = use the provider's reported window. */
+    context_window_tokens: number | null
   }
   env: Record<string, string>
   tools: {
@@ -451,6 +458,8 @@ export interface ProviderModelInfo {
   id: string
   name: string | null
   owned_by: string | null
+  /** Context window in tokens, when the provider exposes it. */
+  context_window: number | null
 }
 
 export interface ProviderModelsResponse {

@@ -102,6 +102,11 @@ pub struct ProviderModelInfo {
     pub name: Option<String>,
     #[serde(default)]
     pub owned_by: Option<String>,
+    /// Context window in tokens, when the provider exposes it
+    /// (`limit.context` on opencode-go, `context_length` on OpenRouter,
+    /// `max_model_len` on vLLM).
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
 
 pub type LlmEventStream = Pin<Box<dyn Stream<Item = Result<LlmEvent>> + Send>>;

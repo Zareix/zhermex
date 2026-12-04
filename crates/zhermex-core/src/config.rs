@@ -296,18 +296,22 @@ impl Default for ModelConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct ContextConfig {
-    pub compaction_threshold_tokens: usize,
-}
-
-impl Default for ContextConfig {
-    fn default() -> Self {
-        Self {
-            compaction_threshold_tokens: 100_000,
-        }
-    }
+    /// Fixed compaction limit, in tokens. `None` when percent mode is active.
+    pub compaction_threshold_tokens: Option<usize>,
+    /// Compaction limit as a percentage of the model's context window,
+    /// instead of the fixed `compaction_threshold_tokens`. Takes precedence
+    /// when set (1–100); the window comes from `context_window_tokens` or the
+    /// provider's reported window, falling back to the fixed threshold
+    /// (default 100 000).
+    pub compaction_percent: Option<u8>,
+    /// Manual context-window override (tokens) for the context gauge, for
+    /// providers that do not expose their models' window (`limit.context`,
+    /// `context_length`, `max_model_len`). None = use the provider's reported
+    /// window, else the compaction threshold.
+    pub context_window_tokens: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -531,6 +535,30 @@ mod tests {
             _ => None,
         });
         assert_eq!(out, "Bearer secret123 / ");
+    }
+
+    #[test]
+    fn context_config_roundtrips_percent_and_window() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("profile.yaml");
+
+        let mut cfg = ProfileConfig::default();
+        cfg.context.compaction_percent = Some(70);
+        cfg.context.context_window_tokens = Some(1_000_000);
+        cfg.save(&path, None).unwrap();
+
+        let reloaded = ProfileConfig::load_or_create(&path).unwrap();
+        assert_eq!(reloaded.context.compaction_percent, Some(70));
+        assert_eq!(reloaded.context.context_window_tokens, Some(1_000_000));
+
+        // The JSON the web form PUTs (JSON, not YAML) also deserializes:
+        // percent mode leaves the fixed threshold empty.
+        let ctx: ContextConfig = serde_json::from_str(
+            r#"{"compaction_threshold_tokens":null,"compaction_percent":70,"context_window_tokens":null}"#,
+        )
+        .unwrap();
+        assert_eq!(ctx.compaction_percent, Some(70));
+        assert_eq!(ctx.compaction_threshold_tokens, None);
     }
 
     #[test]

@@ -867,7 +867,7 @@ mod tests {
         let layout = home.profile("default").unwrap();
         let mut pcfg =
             zhermex_core::config::ProfileConfig::load_or_create(&layout.config_path()).unwrap();
-        pcfg.context.compaction_threshold_tokens = 250;
+        pcfg.context.compaction_threshold_tokens = Some(250);
         pcfg.save(&layout.config_path(), None).unwrap();
 
         // Seed a session with 10 messages (older turns + recent tail)

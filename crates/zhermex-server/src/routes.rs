@@ -862,6 +862,9 @@ pub struct SessionDetailResponse {
     pub session: SessionRecord,
     /// Owning profile (the active one, or the fallback found cross-profile).
     pub profile_slug: String,
+    /// Estimated tokens of the active context (summary + messages since it),
+    /// the same estimate compaction thresholds compare against.
+    pub estimated_context_tokens: usize,
     pub messages: Vec<MessageRecord>,
     pub active_run: Option<RunRecord>,
     /// Every run (turn) of the session, oldest first. Clients map
@@ -914,6 +917,9 @@ async fn get_session(
     let session = store
         .get_session(&id)?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
+    let layout = state.home.profile(&profile_slug)?;
+    let estimated_context_tokens =
+        crate::runs::estimate_session_context_tokens(&store, &layout, &session)?;
     let messages = store.list_messages(&id)?;
     let active_run = store.get_active_run_for_session(&id)?;
     let runs = store.list_runs_for_session(&id)?;
@@ -922,6 +928,7 @@ async fn get_session(
     Ok(Json(SessionDetailResponse {
         session,
         profile_slug,
+        estimated_context_tokens,
         messages,
         active_run,
         runs,

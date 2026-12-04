@@ -8,6 +8,7 @@ import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
 import { QueuedMessages } from "@/components/chat/QueuedMessages"
 import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
+import { SessionInfoButton } from "@/components/chat/SessionInfoButton"
 import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
 import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
 import { UserMessageRail } from "@/components/chat/UserMessageRail"
@@ -479,6 +480,17 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         selectedModel={session.model_override ?? defaultModel}
         defaultModel={defaultModel}
         onSelectModel={(next) => updateModelMutation.mutate(next)}
+        info={
+          <SessionInfoButton
+            runs={runs ?? []}
+            contextTokens={detailQuery.data?.estimated_context_tokens}
+            thresholdTokens={configQuery.data?.profile.context.compaction_threshold_tokens ?? null}
+            compactionPercent={configQuery.data?.profile.context.compaction_percent}
+            windowOverride={configQuery.data?.profile.context.context_window_tokens}
+            provider={configQuery.data?.profile.model.provider}
+            model={session.model_override ?? defaultModel}
+          />
+        }
       />
     </div>
   )

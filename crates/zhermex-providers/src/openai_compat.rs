@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use eventsource_stream::Eventsource;
@@ -14,6 +15,9 @@ use zhermex_core::traits::{
 };
 use zhermex_core::{Result, ZhermexError};
 
+/// /models cache entry: fetch time + payload, shared across clones.
+type ModelsCache = Arc<Mutex<Option<(Instant, Vec<ProviderModelInfo>)>>>;
+
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatProvider {
     client: reqwest::Client,
@@ -21,6 +25,9 @@ pub struct OpenAiCompatProvider {
     models_endpoint: String,
     api_key: String,
     default_headers: Vec<(String, String)>,
+    /// /models cache: one fetch per 5 min across runs (compaction resolves
+    /// its percent-based threshold from it on every tool iteration).
+    models_cache: ModelsCache,
 }
 
 impl OpenAiCompatProvider {
@@ -57,6 +64,7 @@ impl OpenAiCompatProvider {
             models_endpoint,
             api_key: cfg.resolved_api_key(),
             default_headers,
+            models_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -193,6 +201,17 @@ impl LlmProvider for OpenAiCompatProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ProviderModelInfo>> {
+        const MODELS_CACHE_TTL: Duration = Duration::from_secs(300);
+        if let Some((at, cached)) = self
+            .models_cache
+            .lock()
+            .expect("models cache poisoned")
+            .as_ref()
+            && at.elapsed() < MODELS_CACHE_TTL
+        {
+            return Ok(cached.clone());
+        }
+
         let headers = self.build_headers(None, false)?;
         let response = self
             .client
@@ -217,7 +236,10 @@ impl LlmProvider for OpenAiCompatProvider {
             .text()
             .await
             .map_err(|e| ZhermexError::Provider(format!("failed to read /models response: {e}")))?;
-        parse_models_payload(&body)
+        let models = parse_models_payload(&body)?;
+        *self.models_cache.lock().expect("models cache poisoned") =
+            Some((Instant::now(), models.clone()));
+        Ok(models)
     }
 }
 
@@ -234,6 +256,21 @@ struct RawModelEntry {
     name: Option<String>,
     #[serde(default)]
     owned_by: Option<String>,
+    /// opencode-go: `limit.context`
+    #[serde(default)]
+    limit: Option<RawModelLimit>,
+    /// OpenRouter / Ollama
+    #[serde(default)]
+    context_length: Option<u64>,
+    /// vLLM
+    #[serde(default)]
+    max_model_len: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelLimit {
+    #[serde(default)]
+    context: Option<u64>,
 }
 
 fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
@@ -263,7 +300,17 @@ fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
             .owned_by
             .map(|o| o.trim().to_string())
             .filter(|o| !o.is_empty());
-        models.push(ProviderModelInfo { id, name, owned_by });
+        let context_window = entry
+            .limit
+            .and_then(|l| l.context)
+            .or(entry.context_length)
+            .or(entry.max_model_len);
+        models.push(ProviderModelInfo {
+            id,
+            name,
+            owned_by,
+            context_window,
+        });
     }
 
     models.sort_by(|a, b| {
@@ -585,6 +632,30 @@ mod tests {
         assert_eq!(models[1].id, "raw-id");
         assert_eq!(models[1].name, None);
         assert_eq!(models[2].id, "z-model");
+    }
+
+    #[test]
+    fn parses_context_windows_from_provider_flavors() {
+        let payload = r#"{
+            "object": "list",
+            "data": [
+                {"id": "opencode", "limit": {"context": 1000000}},
+                {"id": "openrouter", "context_length": 131072},
+                {"id": "vllm", "max_model_len": 32768},
+                {"id": "plain"}
+            ]
+        }"#;
+        let models = parse_models_payload(payload).unwrap();
+        let window = |id: &str| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.context_window)
+        };
+        assert_eq!(window("opencode"), Some(1_000_000));
+        assert_eq!(window("openrouter"), Some(131_072));
+        assert_eq!(window("vllm"), Some(32_768));
+        assert_eq!(window("plain"), None);
     }
 
     #[test]

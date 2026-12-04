@@ -13,6 +13,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
+use zhermex_core::profile::ProfileLayout;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
     ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification,
@@ -61,6 +62,33 @@ pub enum RunActivity {
     Working,
     Responding,
     Compacting,
+}
+
+/// Compaction limit: a percentage of the model's context window when
+/// `compaction_percent` is set, else the fixed `compaction_threshold_tokens`.
+async fn resolve_compaction_threshold(
+    profile_cfg: &ProfileConfig,
+    provider: &dyn LlmProvider,
+    model_name: &str,
+) -> usize {
+    let ctx = &profile_cfg.context;
+    let window = match ctx.context_window_tokens {
+        Some(w) => Some(w as u64),
+        // shortcut: provider /models call (5-min cache) per threshold check
+        // in percent mode; falls back to the fixed threshold on failure.
+        None => provider.list_models().await.ok().and_then(|models| {
+            models
+                .into_iter()
+                .find(|m| m.id == model_name)
+                .and_then(|m| m.context_window)
+        }),
+    };
+    match (ctx.compaction_percent, window) {
+        (Some(pct), Some(window)) if (1..=100).contains(&pct) => {
+            ((window as usize).saturating_mul(pct as usize) / 100).max(1)
+        }
+        _ => ctx.compaction_threshold_tokens.unwrap_or(100_000),
+    }
 }
 
 fn activity_of(kind: &RunEventKind) -> Option<RunActivity> {
@@ -892,7 +920,8 @@ async fn execute_run(
         let mut messages = ContextBuilder::new(&layout, &profile_cfg)
             .build_messages_with_summary(current_summary.as_deref(), active_history)?;
 
-        let threshold = profile_cfg.context.compaction_threshold_tokens;
+        let threshold =
+            resolve_compaction_threshold(&profile_cfg, provider.as_ref(), model_name).await;
         if threshold > 0
             && estimate_messages_tokens(&messages) >= threshold
             && let Some(split) =
@@ -2383,6 +2412,22 @@ pub async fn compact_session_now(
         summary: Some(new_summary),
         summary_through_message_id: Some(through_id),
     })
+}
+
+/// Estimated tokens of the session's active context (summary + messages
+/// since it) — the same estimate the compaction thresholds compare against.
+pub(crate) fn estimate_session_context_tokens(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    session: &SessionRecord,
+) -> Result<usize> {
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let records = store.list_messages(&session.id)?;
+    let active = slice_active_history(&records, session.summary_through_message_id.as_deref());
+    let history = active.iter().map(MessageRecord::to_chat_message).collect();
+    let messages = ContextBuilder::new(layout, &profile_cfg)
+        .build_messages_with_summary(session.summary.as_deref(), history)?;
+    Ok(estimate_messages_tokens(&messages))
 }
 
 pub(crate) fn slice_active_history<'a>(

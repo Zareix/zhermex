@@ -1,5 +1,5 @@
 import { ArrowUpIcon, StopIcon, WarningCircleIcon } from "@phosphor-icons/react"
-import { type FormEvent, type KeyboardEvent } from "react"
+import { type FormEvent, type KeyboardEvent, type ReactNode } from "react"
 
 import { ChatProfileSelector } from "@/components/ChatProfileSelector"
 import { ChatModelSelector } from "@/components/ModelSelector"
@@ -28,6 +28,8 @@ export interface PromptComposerProps {
   selectedModel?: string
   defaultModel?: string
   onSelectModel?: (modelId: string) => void
+  /** Extra control next to the send button (session info, …). */
+  info?: ReactNode
 }
 
 export function PromptComposer({
@@ -45,6 +47,7 @@ export function PromptComposer({
   selectedModel = "",
   defaultModel = "",
   onSelectModel,
+  info,
 }: PromptComposerProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -116,6 +119,7 @@ export function PromptComposer({
                 </InputGroupText>
               </div>
               <div className="ml-auto flex items-center gap-1.5">
+                {info}
                 {isRunning && onStop && (
                   <InputGroupButton
                     type="button"

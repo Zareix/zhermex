@@ -40,11 +40,11 @@ function buildModelOptions(
   const result = [...models]
   const existing = new Set(models.map((m) => m.id))
   if (defaultModel && !existing.has(defaultModel)) {
-    result.unshift({ id: defaultModel, name: null, owned_by: null })
+    result.unshift({ id: defaultModel, name: null, owned_by: null, context_window: null })
     existing.add(defaultModel)
   }
   if (currentValue && !existing.has(currentValue)) {
-    result.unshift({ id: currentValue, name: null, owned_by: null })
+    result.unshift({ id: currentValue, name: null, owned_by: null, context_window: null })
   }
   return result
 }

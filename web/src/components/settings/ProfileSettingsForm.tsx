@@ -32,7 +32,10 @@ interface ProfileFormValues {
   useVisionOverride: boolean
   visionProvider: string
   visionModelName: string
+  compactionMode: "tokens" | "percent"
   compactionThreshold: number
+  compactionPercent: string
+  contextWindow: string
   defaultNotifier: string
   onLongRunSecs: string
   onCronFailure: boolean
@@ -48,7 +51,10 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
     useVisionOverride: p.vision_model != null,
     visionProvider: p.vision_model?.provider ?? p.model.provider,
     visionModelName: p.vision_model?.name ?? p.model.name,
-    compactionThreshold: p.context.compaction_threshold_tokens,
+    compactionMode: p.context.compaction_percent != null ? "percent" : "tokens",
+    compactionThreshold: p.context.compaction_threshold_tokens ?? 100_000,
+    compactionPercent: p.context.compaction_percent != null ? String(p.context.compaction_percent) : "",
+    contextWindow: p.context.context_window_tokens != null ? String(p.context.context_window_tokens) : "",
     defaultNotifier: p.notifications.default_notifier ?? "__none__",
     onLongRunSecs:
       p.notifications.on_long_run_secs != null ? String(p.notifications.on_long_run_secs) : "",
@@ -85,7 +91,20 @@ function formValuesToProfile(v: ProfileFormValues, base: ProfileConfig): Profile
         }
       : null,
     context: {
-      compaction_threshold_tokens: Number(v.compactionThreshold) || 100000,
+      // Only the chosen mode is persisted: percent mode clears the fixed
+      // threshold, tokens mode clears the percent.
+      compaction_threshold_tokens:
+        v.compactionMode === "tokens" ? Number(v.compactionThreshold) || 100000 : null,
+      compaction_percent:
+        v.compactionMode === "percent" &&
+        v.compactionPercent.trim() !== "" &&
+        !Number.isNaN(Number(v.compactionPercent))
+          ? Number(v.compactionPercent)
+          : null,
+      context_window_tokens:
+        v.contextWindow.trim() !== "" && !Number.isNaN(Number(v.contextWindow))
+          ? Number(v.contextWindow)
+          : null,
     },
     notifications: {
       default_notifier: v.defaultNotifier === "__none__" ? null : v.defaultNotifier,
@@ -187,7 +206,7 @@ export function ProfileSettingsForm({
               </form.Subscribe>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2">
               <form.Field name="temperature">
                 {(field) => (
                   <Field>
@@ -223,23 +242,88 @@ export function ProfileSettingsForm({
                   </Field>
                 )}
               </form.Field>
+            </div>
 
-              <form.Field name="compactionThreshold">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Subscribe selector={(s) => s.values.compactionMode}>
+                {(mode) => (
+                  <Field>
+                    <FieldLabel>Limite de compaction</FieldLabel>
+                    <form.Field name="compactionMode">
+                      {(f) => (
+                        <div
+                          role="radiogroup"
+                          aria-label="Mode de limite de compaction"
+                          className="flex gap-1"
+                        >
+                          {(["tokens", "percent"] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              role="radio"
+                              aria-checked={f.state.value === m}
+                              onClick={() => f.handleChange(m)}
+                              className={`rounded-md border px-2 py-1 text-xs transition-colors ${
+                                f.state.value === m
+                                  ? "border-primary bg-primary/10 text-primary"
+                                  : "border-border bg-transparent text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              {m === "tokens" ? "Tokens fixes" : "% de la fenêtre"}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </form.Field>
+                    {mode === "percent" ? (
+                      <form.Field name="compactionPercent">
+                        {(field) => (
+                          <Input
+                            id="compact-percent"
+                            type="number"
+                            min="1"
+                            max="100"
+                            value={field.state.value}
+                            onBlur={field.handleBlur}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder="Ex. 80"
+                          />
+                        )}
+                      </form.Field>
+                    ) : (
+                      <form.Field name="compactionThreshold">
+                        {(field) => (
+                          <Input
+                            id="compact-tokens"
+                            type="number"
+                            min="10000"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(Number(e.target.value))}
+                          />
+                        )}
+                      </form.Field>
+                    )}
+                  </Field>
+                )}
+              </form.Subscribe>
+
+              <form.Field name="contextWindow">
                 {(field) => (
                   <Field>
-                    <FieldLabel htmlFor="compact-tokens">Compaction tokens</FieldLabel>
+                    <FieldLabel htmlFor="context-window">Context window</FieldLabel>
                     <Input
-                      id="compact-tokens"
+                      id="context-window"
                       type="number"
-                      min="10000"
+                      min="1000"
                       value={field.state.value}
-                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="Auto (provider)"
                     />
                   </Field>
                 )}
               </form.Field>
             </div>
-
             <Separator />
 
             <form.Field name="useVisionOverride">
