@@ -62,7 +62,7 @@ export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
     <nav
       ref={rootRef}
       aria-label="User messages"
-      className="absolute end-2 top-4 bottom-4 z-20 hidden w-40 flex-col justify-center gap-0.5 xl:flex"
+      className="absolute start-2 top-4 bottom-4 z-20 hidden flex-col justify-center gap-1.5 xl:flex"
     >
       {userMessages.map((msg) => {
         const text = msg.parts
@@ -76,18 +76,24 @@ export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
             type="button"
             onClick={() => scrollToMessage(msg.id, { align: "start", behavior: "smooth" })}
             aria-current={isCurrent ? "true" : undefined}
-            className={cn(
-              "group/rail relative flex min-h-6 w-full cursor-pointer flex-col justify-center rounded-md px-2 py-1 text-start text-xs transition-colors",
-              isCurrent
-                ? "text-foreground before:absolute before:inset-y-1 before:start-0 before:w-0.5 before:rounded-full before:bg-primary"
-                : "text-muted-foreground/70 hover:bg-muted/50 hover:text-muted-foreground",
-            )}
+            aria-label={`Aller au message : ${text.split("\n")[0]}`}
+            className="group/rail relative flex min-h-4 cursor-pointer items-center px-1"
           >
-            <span className="truncate leading-4">{text.split("\n")[0] || "(empty)"}</span>
-            <span className="text-[10px] opacity-70">{relativeTime(msg.created_at)}</span>
+            {/* Horizontal bar marker only; the full prompt lives in the hover popover */}
+            <span
+              className={cn(
+                "h-0.5 rounded-full transition-all",
+                isCurrent
+                  ? "w-7 bg-primary"
+                  : "w-4 bg-muted-foreground/40 group-hover/rail:bg-muted-foreground",
+              )}
+            />
             {/* Full prompt on hover, without leaving the current position */}
-            <span className="pointer-events-none absolute end-full top-0 me-2 hidden max-h-60 w-72 overflow-y-auto rounded-lg border border-border bg-popover p-2.5 text-xs whitespace-pre-wrap text-popover-foreground shadow-md group-hover/rail:block">
+            <span className="pointer-events-none absolute start-full top-1/2 ms-2 hidden max-h-60 w-72 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-popover p-2.5 text-xs whitespace-pre-wrap text-popover-foreground shadow-md group-hover/rail:block">
               {text}
+              <span className="mt-1 block text-[10px] text-muted-foreground">
+                {relativeTime(msg.created_at)}
+              </span>
             </span>
           </button>
         )
