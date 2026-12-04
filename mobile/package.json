@@ -10,7 +10,7 @@
     "nitro-ui-navigation": "0.3.0",
     "nitro-ui-renderer": "0.3.0",
     "prismjs": "^1.30.0",
-    "react": "19.3.0",
+    "react": "19.3.1",
     "remend": "^1.5.1",
     "app-clipboard": "workspace:*",
     "app-horizontalscroll": "workspace:*",
@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@types/prismjs": "^1.26.6",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "typescript": "7.0.2"
   }
 }
