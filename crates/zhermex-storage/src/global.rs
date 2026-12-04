@@ -588,6 +588,18 @@ impl GlobalStore {
             avatar: avatar.cloned(),
         })
     }
+
+    pub fn set_password_for_username(&self, username: &str, password: &str) -> Result<bool> {
+        let hash = hash_password(password)?;
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        let changed = conn
+            .execute(
+                "UPDATE users SET password_hash = ?1 WHERE username = ?2",
+                params![hash, username.trim()],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(changed > 0)
+    }
 }
 
 fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRecord> {
@@ -735,5 +747,24 @@ mod tests {
                 .create_profile(&user.id, "x3", "X", Some(&bad))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn set_password_updates_the_hash() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        store
+            .create_user_with_default_profile("u", "old-secret", UserRole::User, "default", "D")
+            .unwrap();
+
+        assert!(
+            !store
+                .set_password_for_username("nobody", "nope123")
+                .unwrap()
+        );
+        assert!(store.set_password_for_username("u", "new-secret").unwrap());
+
+        assert!(store.authenticate("u", "new-secret").is_ok());
+        assert!(store.authenticate("u", "old-secret").is_err());
     }
 }

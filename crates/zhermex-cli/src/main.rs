@@ -88,6 +88,12 @@ enum UserAction {
         #[arg(long)]
         profile_slug: Option<String>,
     },
+    /// Set a new password for an existing user
+    SetPassword {
+        username: String,
+        #[arg(long)]
+        password: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -194,6 +200,15 @@ async fn main() -> Result<()> {
                     profile.slug,
                     layout.root().display()
                 );
+            }
+            UserAction::SetPassword { username, password } => {
+                let store = GlobalStore::open(&home.global_db_path())?;
+                let updated = store.set_password_for_username(&username, &password)?;
+                if updated {
+                    println!("Password updated for user '{username}'");
+                } else {
+                    anyhow::bail!("user '{username}' not found");
+                }
             }
         },
         Commands::Profile { action } => match action {
