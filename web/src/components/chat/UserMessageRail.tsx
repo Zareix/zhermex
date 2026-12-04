@@ -88,10 +88,10 @@ export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
                   : "w-4 bg-muted-foreground/40 group-hover/rail:bg-muted-foreground",
               )}
             />
-            {/* Full prompt on hover, without leaving the current position */}
-            <span className="pointer-events-none absolute start-full top-1/2 ms-2 hidden max-h-60 w-72 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-popover p-2.5 text-xs whitespace-pre-wrap text-popover-foreground shadow-md group-hover/rail:block">
-              {text}
-              <span className="mt-1 block text-[10px] text-muted-foreground">
+            {/* Prompt on hover, single line with ellipsis */}
+            <span className="pointer-events-none absolute start-full top-1/2 ms-2 hidden max-w-72 -translate-y-1/2 items-center gap-2 rounded-lg border border-border bg-popover px-2.5 py-1.5 text-left text-xs shadow-md group-hover/rail:flex">
+              <span className="truncate text-popover-foreground">{text.split("\n")[0]}</span>
+              <span className="shrink-0 text-[10px] text-muted-foreground">
                 {relativeTime(msg.created_at)}
               </span>
             </span>
