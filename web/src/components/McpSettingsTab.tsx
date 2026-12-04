@@ -24,6 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import {
   ApiClientError,
   type ConfigResponse,
@@ -33,14 +34,19 @@ import {
   api,
 } from "@/lib/api"
 
+interface EnvRow {
+  key: string
+  value: string
+}
+
 interface McpRow {
   name: string
   transport: "stdio" | "streamable_http"
   command: string
   argsText: string
   url: string
-  headersText: string
-  envText: string
+  headerRows: EnvRow[]
+  envRows: EnvRow[]
   enabled: boolean
 }
 
@@ -53,23 +59,15 @@ const TRANSPORT_ITEMS: Record<"stdio" | "streamable_http", string> = {
   streamable_http: "Streamable HTTP (remote URL)",
 }
 
-function recordToLines(rec: Record<string, string>): string {
-  return Object.entries(rec)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n")
+function recordToRows(rec: Record<string, string>): EnvRow[] {
+  return Object.entries(rec).map(([key, value]) => ({ key, value }))
 }
 
-function linesToRecord(raw: string): Record<string, string> {
+function rowsToRecord(rows: EnvRow[]): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    const eq = trimmed.indexOf("=")
-    if (eq > 0) {
-      const k = trimmed.slice(0, eq).trim()
-      const v = trimmed.slice(eq + 1).trim()
-      if (k) out[k] = v
-    }
+  for (const { key, value } of rows) {
+    const clean = key.trim()
+    if (clean) out[clean] = value
   }
   return out
 }
@@ -82,8 +80,8 @@ function profileToMcpForm(profile: ProfileConfig): McpFormValues {
       command: cfg.command ?? "",
       argsText: cfg.args.join(" "),
       url: cfg.url ?? "",
-      headersText: recordToLines(cfg.headers),
-      envText: recordToLines(cfg.env),
+      headerRows: recordToRows(cfg.headers),
+      envRows: recordToRows(cfg.env),
       enabled: cfg.enabled,
     })),
   }
@@ -105,8 +103,8 @@ function mcpFormToProfile(values: McpFormValues, base: ProfileConfig): ProfileCo
               .filter(Boolean)
           : [],
       url: row.transport === "streamable_http" ? row.url.trim() || null : null,
-      headers: row.transport === "streamable_http" ? linesToRecord(row.headersText) : {},
-      env: row.transport === "stdio" ? linesToRecord(row.envText) : {},
+      headers: row.transport === "streamable_http" ? rowsToRecord(row.headerRows) : {},
+      env: row.transport === "stdio" ? rowsToRecord(row.envRows) : {},
       enabled: row.enabled,
     }
   }
@@ -206,8 +204,8 @@ export function McpSettingsTab({
                       command: "",
                       argsText: "",
                       url: "",
-                      headersText: "",
-                      envText: "",
+                      headerRows: [],
+                      envRows: [],
                       enabled: true,
                     })
                   }
@@ -367,22 +365,77 @@ export function McpSettingsTab({
                                       </Field>
                                     )}
                                   </form.Field>
-                                  <form.Field name={`servers[${idx}].headersText`}>
-                                    {(sub) => (
+                                  <form.Field name={`servers[${idx}].headerRows`} mode="array">
+                                    {(list) => (
                                       <Field>
-                                        <FieldLabel className="inline-flex items-center gap-1.5">
-                                          <span>Headers (optional)</span>
-                                          <FieldHint>
-                                            One <code>Key=Value</code> per line. Supports{" "}
-                                            <code>{"${ENV_VAR}"}</code>.
-                                          </FieldHint>
-                                        </FieldLabel>
-                                        <Input
-                                          value={sub.state.value}
-                                          onChange={(e) => sub.handleChange(e.target.value)}
-                                          placeholder="Authorization=Bearer ${MCP_TOKEN}"
-                                          className="font-mono"
-                                        />
+                                        <div className="flex items-center justify-between">
+                                          <FieldLabel className="inline-flex items-center gap-1.5">
+                                            <span>Headers (optional)</span>
+                                            <FieldHint>
+                                              Sent with every request. Supports{" "}
+                                              <code>{"${ENV_VAR}"}</code>.
+                                            </FieldHint>
+                                          </FieldLabel>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="xs"
+                                            onClick={() => list.pushValue({ key: "", value: "" })}
+                                          >
+                                            <PlusIcon className="size-3.5" />
+                                            <span>Add header</span>
+                                          </Button>
+                                        </div>
+                                        {list.state.value.length === 0 ? (
+                                          <p className="text-xs text-muted-foreground">
+                                            No custom headers.
+                                          </p>
+                                        ) : (
+                                          <div className="space-y-2">
+                                            {list.state.value.map((_, hIdx) => (
+                                              <div key={hIdx} className="flex items-start gap-2">
+                                                <form.Field
+                                                  name={`servers[${idx}].headerRows[${hIdx}].key`}
+                                                >
+                                                  {(sub) => (
+                                                    <Input
+                                                      value={sub.state.value}
+                                                      onChange={(e) =>
+                                                        sub.handleChange(e.target.value)
+                                                      }
+                                                      placeholder="KEY"
+                                                      className="font-mono"
+                                                    />
+                                                  )}
+                                                </form.Field>
+                                                <form.Field
+                                                  name={`servers[${idx}].headerRows[${hIdx}].value`}
+                                                >
+                                                  {(sub) => (
+                                                    <Textarea
+                                                      value={sub.state.value}
+                                                      onChange={(e) =>
+                                                        sub.handleChange(e.target.value)
+                                                      }
+                                                      rows={1}
+                                                      placeholder="value or ${ENV_VAR}"
+                                                      className="min-h-8 font-mono text-base md:text-xs"
+                                                    />
+                                                  )}
+                                                </form.Field>
+                                                <Button
+                                                  type="button"
+                                                  variant="ghost"
+                                                  size="icon-sm"
+                                                  aria-label="Remove header"
+                                                  onClick={() => list.removeValue(hIdx)}
+                                                >
+                                                  <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                                                </Button>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
                                       </Field>
                                     )}
                                   </form.Field>
@@ -420,22 +473,77 @@ export function McpSettingsTab({
                                       )}
                                     </form.Field>
                                   </div>
-                                  <form.Field name={`servers[${idx}].envText`}>
-                                    {(sub) => (
+                                  <form.Field name={`servers[${idx}].envRows`} mode="array">
+                                    {(list) => (
                                       <Field>
-                                        <FieldLabel className="inline-flex items-center gap-1.5">
-                                          <span>Env vars (optional)</span>
-                                          <FieldHint>
-                                            One <code>KEY=VALUE</code> per line. Supports{" "}
-                                            <code>{"${ENV_VAR}"}</code>.
-                                          </FieldHint>
-                                        </FieldLabel>
-                                        <Input
-                                          value={sub.state.value}
-                                          onChange={(e) => sub.handleChange(e.target.value)}
-                                          placeholder="API_KEY=${DONSETCH_API_KEY}"
-                                          className="font-mono"
-                                        />
+                                        <div className="flex items-center justify-between">
+                                          <FieldLabel className="inline-flex items-center gap-1.5">
+                                            <span>Env vars (optional)</span>
+                                            <FieldHint>
+                                              Passed to the server process. Supports{" "}
+                                              <code>{"${ENV_VAR}"}</code>.
+                                            </FieldHint>
+                                          </FieldLabel>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="xs"
+                                            onClick={() => list.pushValue({ key: "", value: "" })}
+                                          >
+                                            <PlusIcon className="size-3.5" />
+                                            <span>Add var</span>
+                                          </Button>
+                                        </div>
+                                        {list.state.value.length === 0 ? (
+                                          <p className="text-xs text-muted-foreground">
+                                            No custom environment variables.
+                                          </p>
+                                        ) : (
+                                          <div className="space-y-2">
+                                            {list.state.value.map((_, eIdx) => (
+                                              <div key={eIdx} className="flex items-start gap-2">
+                                                <form.Field
+                                                  name={`servers[${idx}].envRows[${eIdx}].key`}
+                                                >
+                                                  {(sub) => (
+                                                    <Input
+                                                      value={sub.state.value}
+                                                      onChange={(e) =>
+                                                        sub.handleChange(e.target.value)
+                                                      }
+                                                      placeholder="KEY"
+                                                      className="font-mono"
+                                                    />
+                                                  )}
+                                                </form.Field>
+                                                <form.Field
+                                                  name={`servers[${idx}].envRows[${eIdx}].value`}
+                                                >
+                                                  {(sub) => (
+                                                    <Textarea
+                                                      value={sub.state.value}
+                                                      onChange={(e) =>
+                                                        sub.handleChange(e.target.value)
+                                                      }
+                                                      rows={1}
+                                                      placeholder="value or ${ENV_VAR}"
+                                                      className="min-h-8 font-mono text-base md:text-xs"
+                                                    />
+                                                  )}
+                                                </form.Field>
+                                                <Button
+                                                  type="button"
+                                                  variant="ghost"
+                                                  size="icon-sm"
+                                                  aria-label="Remove variable"
+                                                  onClick={() => list.removeValue(eIdx)}
+                                                >
+                                                  <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                                                </Button>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
                                       </Field>
                                     )}
                                   </form.Field>

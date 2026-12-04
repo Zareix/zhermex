@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
 import { type ConfigResponse, type ProfileConfig } from "@/lib/api"
 
 export interface EnvRow {
@@ -417,7 +418,7 @@ export function ProfileSettingsForm({
                   ) : (
                     <div className="space-y-2">
                       {field.state.value.map((_, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
+                        <div key={idx} className="flex items-start gap-2">
                           <form.Field name={`envRows[${idx}].key`}>
                             {(sub) => (
                               <Input
@@ -430,11 +431,12 @@ export function ProfileSettingsForm({
                           </form.Field>
                           <form.Field name={`envRows[${idx}].value`}>
                             {(sub) => (
-                              <Input
+                              <Textarea
                                 value={sub.state.value}
                                 onChange={(e) => sub.handleChange(e.target.value)}
+                                rows={1}
                                 placeholder="value or ${ENV_VAR}"
-                                className="font-mono"
+                                className="min-h-8 font-mono text-base md:text-xs"
                               />
                             )}
                           </form.Field>
