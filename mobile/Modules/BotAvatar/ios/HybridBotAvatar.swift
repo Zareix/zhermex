@@ -105,6 +105,7 @@ final class HybridBotAvatar: HybridBotAvatarSpec {
   }
 
   private func rebuild() {
+    NSLog("[BotAvatar] rebuild type=%@ state=%@ size=%.0f", botType, state, size)
     let avatarType = BotAvatarType(rawValue: botType) ?? .clover
     let avatarState = BotAvatarState(rawValue: state) ?? .default
     // The iOS port predates the web's fabric shading; fall back to plastic.
@@ -142,6 +143,7 @@ final class HybridBotAvatar: HybridBotAvatarSpec {
   func removeChild(child: any HybridViewSpec) throws {}
 
   func setFrame(frame: Frame) throws {
+    NSLog("[BotAvatar] setFrame %.0fx%.0f @%.0f,%.0f", frame.width, frame.height, frame.x, frame.y)
     view.bounds.size = CGSize(width: frame.width, height: frame.height)
     view.center = CGPoint(
       x: frame.x + frame.width / 2,

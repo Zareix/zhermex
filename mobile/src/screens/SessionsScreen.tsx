@@ -131,6 +131,7 @@ function groupSessions(
   return rows
 }
 
+import { ThinkingOrbView } from 'app-thinkingorb'
 import { BotAvatarView } from 'app-botavatar'
 import { profileAvatarOf } from '../lib/profileAvatar'
 import type { ProfileAvatar } from '../api/types'
