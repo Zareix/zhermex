@@ -84,7 +84,25 @@ just fmt          # Formate le workspace Rust + web/ (oxfmt)
 
 ---
 
-## 6. Protocole de vérification (Obligatoire sur chaque feature)
+## 6. Bump de version (release)
+
+La version de l'app porte `X.Y.Z` et doit rester synchrone partout. Le workflow **Release** (`release.yml`) se déclenche sur push de **tag** (`vX.Y.Z`) et lit la version depuis le tag lui-même. `wiki/package.json` a sa propre version (0.x) — **ne pas le bumper**.
+
+À mettre à jour à chaque bump :
+
+| Fichier | Clé |
+| --- | --- |
+| `web/package.json` | `version` |
+| `desktop/package.json` | `version` (source de `app.getVersion()` → check compat desktop/serveur) |
+| `Cargo.toml` | `[workspace.package]` `version` |
+| `Cargo.lock` | les 6 crates `zhermex-*` (via `cargo metadata` pour valider) |
+| `mobile/ios/Zhermex.xcodeproj/project.pbxproj` | `MARKETING_VERSION` (2 occurrences, Debug + Release). Ne pas toucher à `CURRENT_PROJECT_VERSION` (build number) sans demande |
+
+Commit de bump séparé au format `chore(release): vX.Y.Z`, puis tag annoté `vX.Y.Z` et push de la branche + du tag (`git push origin vX.Y.Z`, jamais `--tags`).
+
+---
+
+## 7. Protocole de vérification (Obligatoire sur chaque feature)
 
 Avant de considérer une feature terminée :
 1. **Build & checks** : exécuter `just build-web && just fmt && just check && just test && just build-debug`.
