@@ -28,14 +28,16 @@ const RawBotAvatar = registerView('BotAvatar', () => new BotAvatar(), {
   state: (view, value) => {
     view.state = value ?? 'default'
   },
+  // Native bridge rejects null for String props; optional props just keep
+  // their current value (default avatars always send a color from the app).
   color: (view, value) => {
-    view.color = value
+    if (typeof value === 'string') view.color = value
   },
   shading: (view, value) => {
     view.shading = value ?? 'fabric'
   },
   face: (view, value) => {
-    view.face = value
+    if (typeof value === 'string') view.face = value
   },
   theme: (view, value) => {
     view.theme = value ?? 'auto'

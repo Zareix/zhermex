@@ -574,6 +574,15 @@ export function SessionsScreen() {
     return [tap]
   }, [openNewChat])
 
+  const profileChipTap = useMemo(() => {
+    const tap = new TapGestureRecognizer()
+    tap.onTap = () => {
+      void Keyboard.dismiss()
+      navigation.push('ProfileSwitcher')
+    }
+    return [tap]
+  }, [navigation])
+
   const dismissKeyboardTap = useMemo(() => {
     const tap = new TapGestureRecognizer()
     tap.gestureRecognizerShouldBegin = () => keyboardOpenRef.current
@@ -664,9 +673,32 @@ export function SessionsScreen() {
             <Text fontSize={28} fontWeight="bold" color={colors.text}>
               Chats
             </Text>
-            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 1 }}>
-              {filterActive ? `${profileLabel} · Crons hidden` : profileLabel}
-            </Text>
+            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+              <View
+                layout={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  alignSelf: 'flex-start',
+                }}
+                style={{ background: colors.surfaceMuted, cornerRadius: 12 }}
+                gestureRecognizers={profileChipTap}
+              >
+                <Text fontSize={12} fontWeight="medium" color={colors.text} numberOfLines={1}>
+                  {activeProfile?.display_name ?? 'Profile'}
+                </Text>
+                <Text fontSize={10} color={colors.textMuted}>
+                  ▾
+                </Text>
+              </View>
+              {filterActive && (
+                <Text fontSize={12} color={colors.textMuted}>
+                  Crons hidden
+                </Text>
+              )}
+            </View>
           </View>
 
           <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>

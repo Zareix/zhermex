@@ -1077,42 +1077,6 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
-      <View
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          paddingHorizontal: 16,
-          paddingTop: 6,
-          paddingBottom: 2,
-        }}
-      >
-        <View
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 10,
-            paddingVertical: 6,
-            flexShrink: 1,
-          }}
-          style={{ background: colors.surfaceMuted, cornerRadius: 16 }}
-          gestureRecognizers={profileChipTap}
-        >
-          <Text
-            fontSize={13}
-            fontWeight="medium"
-            color={colors.text}
-            numberOfLines={1}
-            layout={{ flexShrink: 1 }}
-          >
-            {activeProfile?.display_name ?? "Profile"}
-          </Text>
-          <Text fontSize={11} color={colors.textMuted}>
-            ▾
-          </Text>
-        </View>
-      </View>
-
       <List
         dataSource={dataSource}
         renderers={renderers}
@@ -1224,6 +1188,34 @@ export function ChatScreen({ route }: ChatScreenProps) {
               gap: 10,
             }}
           >
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                gap: 6,
+                flexShrink: 1,
+              }}
+              style={{
+                cornerRadius: 16,
+              }}
+              gestureRecognizers={profileChipTap}
+            >
+              <Text
+                fontSize={13}
+                fontWeight="medium"
+                color={colors.textMuted}
+                numberOfLines={1}
+                layout={{ flexShrink: 1 }}
+              >
+                {activeProfile?.display_name ?? "Profile"}
+              </Text>
+              <Text fontSize={11} color={colors.textMuted}>
+                ▾
+              </Text>
+            </View>
+
             <View
               layout={{
                 flexDirection: "row",
