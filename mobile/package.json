@@ -27,7 +27,6 @@
   "scripts": {
     "postinstall": "nitro-ui prepare || echo '[mobile] prepare skipped: no platform binaries for this OS/arch'",
     "nitro-ui": "nitro-ui",
-    "postnitro-ui": "node scripts/patch-nitroapp-ios17.mjs",
     "start": "nitro-ui start",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",

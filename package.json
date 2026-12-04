@@ -13,6 +13,7 @@
   ],
   "patchedDependencies": {
     "@shadcn/react@0.3.1": "patches/@shadcn%2Freact@0.3.1.patch",
-    "nitro-ui-renderer@0.3.0": "patches/nitro-ui-renderer@0.3.0.patch"
+    "nitro-ui-renderer@0.3.0": "patches/nitro-ui-renderer@0.3.0.patch",
+    "nitro-ui-cli@0.3.0": "patches/nitro-ui-cli@0.3.0.patch"
   }
 }

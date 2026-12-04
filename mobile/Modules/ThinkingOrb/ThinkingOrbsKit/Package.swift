@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ThinkingOrbsKit",
-    platforms: [.iOS(.v15), .macOS(.v12)],
+    platforms: [.iOS(.v17), .macOS(.v13)],
     products: [
         .library(name: "ThinkingOrbsKit", targets: ["ThinkingOrbsKit"])
     ],
