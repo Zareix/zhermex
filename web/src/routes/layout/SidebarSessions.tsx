@@ -162,6 +162,12 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
             sessions.map((session) => {
               const target = `/sessions/${session.id}`
               const isActive = pathname === target
+              // Seen = the user opened the thread since its last response;
+              // unseen threads keep their profile bot moving to draw the eye.
+              const openedAt = Date.parse(
+                localStorage.getItem(`zhermex:last-open:${session.id}`) ?? "",
+              )
+              const seen = !Number.isNaN(openedAt) && openedAt >= Date.parse(session.updated_at)
               return (
                 <SidebarMenuItem key={session.id} className="group/session min-w-0">
                   <SidebarMenuButton
@@ -193,6 +199,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                         }}
                         size={20}
                         state="sleeping"
+                        paused={seen}
                         className="rounded-full border-muted-foreground/60 ring-1"
                         aria-label={`Session cron · profil ${session.profile_slug ?? ""}`}
                       />
@@ -203,6 +210,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                           avatar: profileBySlug.get(session.profile_slug ?? "")?.avatar,
                         }}
                         size={20}
+                        paused={seen}
                         title={`Profil ${session.profile_slug ?? ""}`}
                       />
                     )}

@@ -47,6 +47,18 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     queryFn: () => api.getSessionQueue(sessionId),
   })
 
+  // The user has seen this thread up to its latest response: the sidebar keeps
+  // the profile bot animated only on sessions with unseen activity.
+  const viewedAt = detailQuery.data?.session.updated_at
+  useEffect(() => {
+    if (!viewedAt) return
+    try {
+      localStorage.setItem(`zhermex:last-open:${sessionId}`, viewedAt)
+    } catch {
+      // ignore storage errors
+    }
+  }, [sessionId, viewedAt])
+
   const configQuery = useQuery({
     queryKey: ["config"],
     queryFn: api.getConfig,
