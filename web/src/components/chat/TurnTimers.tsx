@@ -3,8 +3,8 @@ import { useEffect, useState } from "react"
 
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
 import { MessageFooter } from "@/components/ui/message"
-import { formatElapsedSince, formatTurnDuration } from "@/lib/duration"
 import { type ProfileRecord } from "@/lib/api"
+import { formatElapsedSince, formatTurnDuration } from "@/lib/duration"
 
 export interface TurnDuration {
   status: "completed" | "cancelled" | "failed"

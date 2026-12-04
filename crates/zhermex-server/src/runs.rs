@@ -13,8 +13,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 use zhermex_core::config::ProfileConfig;
 use zhermex_core::context::ContextBuilder;
-use zhermex_core::profile::ProfileLayout;
 use zhermex_core::events::{RunEventKind, SessionEvent};
+use zhermex_core::profile::ProfileLayout;
 use zhermex_core::traits::{
     ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification,
     TokenUsage, ToolContext, ToolOutput,

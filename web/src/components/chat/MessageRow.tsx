@@ -136,17 +136,17 @@ function CopyResponseAction({ text }: { text: string }) {
       size="icon-xs"
       className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100"
       aria-label="Copier la réponse"
-        title="Copier la réponse"
-        onClick={() => {
-          void navigator.clipboard.writeText(text)
-          setCopied(true)
-        }}
-      >
-        {copied ? (
-          <CheckIcon className="size-3.5 text-primary" weight="bold" />
-        ) : (
-          <CopyIcon className="size-3.5" />
-        )}
+      title="Copier la réponse"
+      onClick={() => {
+        void navigator.clipboard.writeText(text)
+        setCopied(true)
+      }}
+    >
+      {copied ? (
+        <CheckIcon className="size-3.5 text-primary" weight="bold" />
+      ) : (
+        <CopyIcon className="size-3.5" />
+      )}
     </Button>
   )
 }

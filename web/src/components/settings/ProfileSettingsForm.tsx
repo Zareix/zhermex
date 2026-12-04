@@ -53,8 +53,10 @@ function profileToFormValues(p: ProfileConfig): ProfileFormValues {
     visionModelName: p.vision_model?.name ?? p.model.name,
     compactionMode: p.context.compaction_percent != null ? "percent" : "tokens",
     compactionThreshold: p.context.compaction_threshold_tokens ?? 100_000,
-    compactionPercent: p.context.compaction_percent != null ? String(p.context.compaction_percent) : "",
-    contextWindow: p.context.context_window_tokens != null ? String(p.context.context_window_tokens) : "",
+    compactionPercent:
+      p.context.compaction_percent != null ? String(p.context.compaction_percent) : "",
+    contextWindow:
+      p.context.context_window_tokens != null ? String(p.context.context_window_tokens) : "",
     defaultNotifier: p.notifications.default_notifier ?? "__none__",
     onLongRunSecs:
       p.notifications.on_long_run_secs != null ? String(p.notifications.on_long_run_secs) : "",

@@ -66,7 +66,10 @@ function ContextRing({
 function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <span className="text-muted-foreground" title="Somme des tokens de chaque appel : l'historique est renvoyé en entier à chaque tour.">
+      <span
+        className="text-muted-foreground"
+        title="Somme des tokens de chaque appel : l'historique est renvoyé en entier à chaque tour."
+      >
         {label}
       </span>
       <span className="min-w-0 truncate text-right font-medium">{value}</span>

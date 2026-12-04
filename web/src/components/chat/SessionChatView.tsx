@@ -483,7 +483,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         info={
           <SessionInfoButton
             runs={runs ?? []}
-            contextTokens={detailQuery.data?.estimated_context_tokens}
+            contextTokens={detailQuery.data.estimated_context_tokens}
             thresholdTokens={configQuery.data?.profile.context.compaction_threshold_tokens ?? null}
             compactionPercent={configQuery.data?.profile.context.compaction_percent}
             windowOverride={configQuery.data?.profile.context.context_window_tokens}
