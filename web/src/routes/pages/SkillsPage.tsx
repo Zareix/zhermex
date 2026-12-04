@@ -237,7 +237,7 @@ export function SkillsPage() {
                           setDirty(false)
                           setSaved(false)
                         }}
-                        className={`w-full cursor-pointer rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                        className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
                           active
                             ? "border-primary/50 bg-accent text-accent-foreground"
                             : "border-border bg-card hover:bg-muted/50"

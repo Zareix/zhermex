@@ -177,7 +177,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                       if (!window.confirm(`Supprimer la session « ${session.title} » ?`)) return
                       deleteSessionMutation.mutate(session.id)
                     }}
-                    className={`absolute top-1/2 right-1 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-destructive ${
+                    className={`absolute top-1/2 right-1 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-destructive ${
                       isActive
                         ? "opacity-75 hover:opacity-100"
                         : "opacity-0 group-focus-within/session:opacity-100 group-hover/session:opacity-100"

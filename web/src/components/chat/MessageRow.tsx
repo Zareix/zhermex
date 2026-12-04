@@ -58,7 +58,7 @@ export const MessageRow = memo(function MessageRow({
               <BubbleContent
                 className={
                   isStickyUser && !expanded
-                    ? "line-clamp-3 cursor-pointer whitespace-pre-wrap"
+                    ? "line-clamp-3 whitespace-pre-wrap"
                     : "whitespace-pre-wrap"
                 }
                 onClick={isStickyUser ? () => setExpanded((e) => !e) : undefined}
