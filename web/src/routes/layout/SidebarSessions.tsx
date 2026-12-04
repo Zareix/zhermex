@@ -4,6 +4,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router"
 import { Orb } from "@yogesharc/thinking-orbs"
 import { useEffect, useState } from "react"
 
+import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
 import { SessionSearchDialog } from "@/components/SessionSearchDialog"
 import { Button } from "@/components/ui/button"
 import {
@@ -14,7 +15,13 @@ import {
   SidebarMenuItem,
   SidebarMenuSkeleton,
 } from "@/components/ui/sidebar"
-import { api, type RunActivity, type SessionListItem } from "@/lib/api"
+import {
+  api,
+  type RunActivity,
+  type SessionListItem,
+  getActiveProfileSlug,
+  setActiveProfileSlug,
+} from "@/lib/api"
 
 const RECENT_SESSIONS_LIMIT = 15
 const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
@@ -55,9 +62,16 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
   }
 
   const queryClient = useQueryClient()
+  // All profiles: the sidebar lists every session, differentiated by the
+  // owning profile's bot avatar.
+  const profilesQuery = useQuery({
+    queryKey: ["profiles"],
+    queryFn: api.listProfiles,
+    staleTime: 60_000,
+  })
   const sessionsQuery = useQuery({
     queryKey: ["sessions", RECENT_SESSIONS_LIMIT, showCronSessions],
-    queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions),
+    queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions, true),
   })
 
   // Live run-activity updates over SSE; no polling. The server sends an
@@ -97,6 +111,18 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
   })
 
   const sessions = sessionsQuery.data ?? []
+  const profileBySlug = new Map(
+    (profilesQuery.data ?? []).map((profile) => [profile.slug, profile]),
+  )
+
+  /** Open a session: activate its owning profile first if it differs. */
+  const openSession = (session: SessionListItem) => {
+    const slug = session.profile_slug
+    if (slug && slug !== getActiveProfileSlug()) {
+      setActiveProfileSlug(slug)
+      void queryClient.invalidateQueries()
+    }
+  }
 
   return (
     <>
@@ -145,7 +171,10 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                       <Link
                         to="/sessions/$sessionId"
                         params={{ sessionId: session.id }}
-                        onClick={onSelect}
+                        onClick={() => {
+                          openSession(session)
+                          onSelect()
+                        }}
                       />
                     }
                   >
@@ -157,12 +186,25 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                         size={24}
                       />
                     ) : session.source === "cron" ? (
-                      <span
-                        title="Session cron"
-                        className="size-1 shrink-0 rounded-full border border-muted-foreground/60"
+                      <ProfileBotAvatar
+                        profile={{
+                          slug: session.profile_slug ?? "",
+                          avatar: profileBySlug.get(session.profile_slug ?? "")?.avatar,
+                        }}
+                        size={20}
+                        state="sleeping"
+                        className="rounded-full border-muted-foreground/60 ring-1"
+                        aria-label={`Session cron · profil ${session.profile_slug ?? ""}`}
                       />
                     ) : (
-                      <span className="size-1 shrink-0 rounded-full bg-muted-foreground/40" />
+                      <ProfileBotAvatar
+                        profile={{
+                          slug: session.profile_slug ?? "",
+                          avatar: profileBySlug.get(session.profile_slug ?? "")?.avatar,
+                        }}
+                        size={20}
+                        title={`Profil ${session.profile_slug ?? ""}`}
+                      />
                     )}
                     <span className="min-w-0 flex-1 truncate">{session.title}</span>
                   </SidebarMenuButton>

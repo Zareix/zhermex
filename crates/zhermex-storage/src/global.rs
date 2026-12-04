@@ -51,6 +51,83 @@ pub struct ProfileRecord {
     pub display_name: String,
     pub enabled: bool,
     pub created_at: String,
+    /// Visual identity rendered by the `bot-avatars` package on the frontend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<ProfileAvatar>,
+}
+
+/// The 18 `bot-avatars` body types (mirrors the package's catalogue).
+pub const BOT_AVATAR_TYPES: [&str; 18] = [
+    "clover", "flower", "triangle", "square", "blob", "ghost", "circle", "drop", "star", "droid",
+    "mech", "alien", "hexagon", "cat", "cloud", "pill", "pebble", "puddle",
+];
+
+/// Visual identity of a profile, stored as JSON in `profiles.avatar_json`.
+/// Frontend renders it with the `bot-avatars` package.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ProfileAvatar {
+    /// One of the 18 bot-avatars body types (default "clover").
+    #[serde(default = "default_bot_avatar_type")]
+    pub bot: String,
+    /// Optional body colour override (`#rrggbb`).
+    pub color: Option<String>,
+    /// fabric | plastic | crisp | smooth | flat (default fabric).
+    pub shading: Option<String>,
+    /// none | beret | beanie | party | crown (default none).
+    pub hat: Option<String>,
+    /// none | round | square | shades (default none).
+    pub glasses: Option<String>,
+    pub headphones: Option<bool>,
+    pub bow_tie: Option<bool>,
+    /// eyes | mouth (default eyes).
+    pub face: Option<String>,
+}
+
+fn default_bot_avatar_type() -> String {
+    "clover".to_string()
+}
+
+fn is_hex_color(s: &str) -> bool {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    (3..=8).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+impl ProfileAvatar {
+    pub fn validate(&self) -> Result<()> {
+        if !BOT_AVATAR_TYPES.contains(&self.bot.as_str()) {
+            return Err(ZhermexError::Validation(format!(
+                "unknown bot avatar type '{}' (expected one of: {})",
+                self.bot,
+                BOT_AVATAR_TYPES.join(", ")
+            )));
+        }
+        const SHADINGS: [&str; 5] = ["fabric", "plastic", "crisp", "smooth", "flat"];
+        const HATS: [&str; 5] = ["none", "beret", "beanie", "party", "crown"];
+        const GLASSES: [&str; 4] = ["none", "round", "square", "shades"];
+        const FACES: [&str; 2] = ["eyes", "mouth"];
+        for (value, allowed, what) in [
+            (self.shading.as_deref(), &SHADINGS[..], "shading"),
+            (self.hat.as_deref(), &HATS[..], "hat"),
+            (self.glasses.as_deref(), &GLASSES[..], "glasses"),
+            (self.face.as_deref(), &FACES[..], "face"),
+        ] {
+            if let Some(value) = value
+                && !allowed.contains(&value)
+            {
+                return Err(ZhermexError::Validation(format!(
+                    "unknown avatar {what} '{value}'"
+                )));
+            }
+        }
+        if let Some(color) = &self.color
+            && !is_hex_color(color)
+        {
+            return Err(ZhermexError::Validation(
+                "avatar color must be a hex colour like #ff5c8a".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -109,7 +186,8 @@ impl GlobalStore {
                 slug TEXT NOT NULL UNIQUE,
                 display_name TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                avatar_json TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_profiles_owner ON profiles(owner_user_id);
@@ -128,6 +206,19 @@ impl GlobalStore {
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("global.db migration failed: {e}")))?;
+
+        // Additive migration for databases created before profile avatars.
+        let has_avatar_json: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('profiles') WHERE name = 'avatar_json'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if has_avatar_json == 0 {
+            conn.execute_batch("ALTER TABLE profiles ADD COLUMN avatar_json TEXT")
+                .map_err(|e| ZhermexError::Storage(format!("global.db migration failed: {e}")))?;
+        }
         Ok(())
     }
 
@@ -201,6 +292,7 @@ impl GlobalStore {
             display_name: profile_display_name.to_string(),
             enabled: true,
             created_at: now,
+            avatar: None,
         };
         Ok((user, profile))
     }
@@ -411,23 +503,13 @@ impl GlobalStore {
         let conn = self.conn.lock().expect("global db mutex poisoned");
         let mut stmt = conn
             .prepare(
-                "SELECT id, owner_user_id, slug, display_name, enabled, created_at
+                "SELECT id, owner_user_id, slug, display_name, enabled, created_at, avatar_json
                  FROM profiles WHERE owner_user_id = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let rows = stmt
-            .query_map(params![user_id], |row| {
-                let enabled_int: i64 = row.get(4)?;
-                Ok(ProfileRecord {
-                    id: row.get(0)?,
-                    owner_user_id: row.get(1)?,
-                    slug: row.get(2)?,
-                    display_name: row.get(3)?,
-                    enabled: enabled_int != 0,
-                    created_at: row.get(5)?,
-                })
-            })
+            .query_map(params![user_id], profile_from_row)
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let mut out = Vec::new();
@@ -441,23 +523,13 @@ impl GlobalStore {
         let conn = self.conn.lock().expect("global db mutex poisoned");
         let mut stmt = conn
             .prepare(
-                "SELECT id, owner_user_id, slug, display_name, enabled, created_at
+                "SELECT id, owner_user_id, slug, display_name, enabled, created_at, avatar_json
                  FROM profiles ORDER BY created_at ASC",
             )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let rows = stmt
-            .query_map([], |row| {
-                let enabled_int: i64 = row.get(4)?;
-                Ok(ProfileRecord {
-                    id: row.get(0)?,
-                    owner_user_id: row.get(1)?,
-                    slug: row.get(2)?,
-                    display_name: row.get(3)?,
-                    enabled: enabled_int != 0,
-                    created_at: row.get(5)?,
-                })
-            })
+            .query_map([], profile_from_row)
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let mut out = Vec::new();
@@ -474,21 +546,11 @@ impl GlobalStore {
     ) -> Result<Option<ProfileRecord>> {
         let conn = self.conn.lock().expect("global db mutex poisoned");
         conn.query_row(
-            "SELECT id, owner_user_id, slug, display_name, enabled, created_at
+            "SELECT id, owner_user_id, slug, display_name, enabled, created_at, avatar_json
              FROM profiles
              WHERE owner_user_id = ?1 AND (id = ?2 OR slug = ?2)",
             params![user_id, id_or_slug],
-            |row| {
-                let enabled_int: i64 = row.get(4)?;
-                Ok(ProfileRecord {
-                    id: row.get(0)?,
-                    owner_user_id: row.get(1)?,
-                    slug: row.get(2)?,
-                    display_name: row.get(3)?,
-                    enabled: enabled_int != 0,
-                    created_at: row.get(5)?,
-                })
-            },
+            profile_from_row,
         )
         .optional()
         .map_err(|e| ZhermexError::Storage(e.to_string()))
@@ -499,15 +561,20 @@ impl GlobalStore {
         owner_user_id: &str,
         slug: &str,
         display_name: &str,
+        avatar: Option<&ProfileAvatar>,
     ) -> Result<ProfileRecord> {
         validate_slug(slug)?;
+        if let Some(avatar) = avatar {
+            avatar.validate()?;
+        }
         let id = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
+        let avatar_json = avatar.and_then(|a| serde_json::to_string(a).ok());
         let conn = self.conn.lock().expect("global db mutex poisoned");
         conn.execute(
-            "INSERT INTO profiles (id, owner_user_id, slug, display_name, enabled, created_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
-            params![id, owner_user_id, slug, display_name, now],
+            "INSERT INTO profiles (id, owner_user_id, slug, display_name, enabled, created_at, avatar_json)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)",
+            params![id, owner_user_id, slug, display_name, now, avatar_json],
         )
         .map_err(|e| map_unique_err(e, "profile slug already exists"))?;
 
@@ -518,8 +585,23 @@ impl GlobalStore {
             display_name: display_name.to_string(),
             enabled: true,
             created_at: now,
+            avatar: avatar.cloned(),
         })
     }
+}
+
+fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRecord> {
+    let enabled_int: i64 = row.get(4)?;
+    let avatar_json: Option<String> = row.get(6)?;
+    Ok(ProfileRecord {
+        id: row.get(0)?,
+        owner_user_id: row.get(1)?,
+        slug: row.get(2)?,
+        display_name: row.get(3)?,
+        enabled: enabled_int != 0,
+        created_at: row.get(5)?,
+        avatar: avatar_json.and_then(|json| serde_json::from_str(&json).ok()),
+    })
 }
 
 fn map_unique_err(err: rusqlite::Error, conflict_msg: &str) -> ZhermexError {
@@ -590,5 +672,68 @@ mod tests {
         // Revocation
         assert!(store.revoke_auth_session_by_token(&raw).unwrap());
         assert!(store.validate_auth_session(&raw).unwrap().is_none());
+    }
+
+    #[test]
+    fn profile_avatar_roundtrip_and_validation() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        let (user, _) = store
+            .create_user_with_default_profile(
+                "u",
+                "secret123",
+                UserRole::User,
+                "default",
+                "Default",
+            )
+            .unwrap();
+
+        let avatar = ProfileAvatar {
+            bot: "cat".to_string(),
+            color: Some("#ff5c8a".to_string()),
+            shading: Some("plastic".to_string()),
+            hat: Some("beret".to_string()),
+            glasses: Some("shades".to_string()),
+            headphones: Some(true),
+            bow_tie: Some(true),
+            face: Some("mouth".to_string()),
+        };
+        let profile = store
+            .create_profile(&user.id, "work", "Work", Some(&avatar))
+            .unwrap();
+        assert_eq!(profile.avatar.as_ref(), Some(&avatar));
+
+        // Read back through the row mapping.
+        let listed = store.list_profiles_for_user(&user.id).unwrap();
+        let stored = listed.iter().find(|p| p.slug == "work").unwrap();
+        assert_eq!(stored.avatar.as_ref(), Some(&avatar));
+        assert!(
+            store.list_profiles_for_user(&user.id).unwrap()[0]
+                .avatar
+                .is_none()
+        );
+
+        // Invalid values are rejected.
+        let mut bad = avatar.clone();
+        bad.bot = "not-a-bot".to_string();
+        assert!(
+            store
+                .create_profile(&user.id, "x1", "X", Some(&bad))
+                .is_err()
+        );
+        let mut bad = avatar.clone();
+        bad.color = Some("red".to_string());
+        assert!(
+            store
+                .create_profile(&user.id, "x2", "X", Some(&bad))
+                .is_err()
+        );
+        let mut bad = avatar;
+        bad.hat = Some("top-hat".to_string());
+        assert!(
+            store
+                .create_profile(&user.id, "x3", "X", Some(&bad))
+                .is_err()
+        );
     }
 }

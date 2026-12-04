@@ -3,6 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 
+import {
+  BotAvatarPicker,
+  ProfileBotAvatar,
+  defaultProfileAvatar,
+} from "@/components/ProfileBotAvatar"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,6 +31,7 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
 import { ApiClientError, api, setActiveProfileSlug } from "@/lib/api"
+import type { ProfileAvatar } from "@/lib/api"
 
 export function ProfileSwitcher({
   username,
@@ -41,6 +47,8 @@ export function ProfileSwitcher({
   const [createOpen, setCreateOpen] = useState(false)
   const [slug, setSlug] = useState("")
   const [displayName, setDisplayName] = useState("")
+  // null = auto: a deterministic bot derived from the slug.
+  const [avatar, setAvatar] = useState<ProfileAvatar | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const profilesQuery = useQuery({
@@ -62,11 +70,13 @@ export function ProfileSwitcher({
       api.createProfile({
         slug: slug.trim().toLowerCase(),
         display_name: displayName.trim() || slug.trim(),
+        avatar: avatar ?? undefined,
       }),
     onSuccess: async (created) => {
       setError(null)
       setSlug("")
       setDisplayName("")
+      setAvatar(null)
       setCreateOpen(false)
       await switchToProfile(created.slug)
     },
@@ -112,6 +122,7 @@ export function ProfileSwitcher({
                 const isActive = p.slug === activeProfileSlug
                 return (
                   <DropdownMenuItem key={p.id} onClick={() => void switchToProfile(p.slug)}>
+                    <ProfileBotAvatar profile={p} size={24} />
                     <div className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate font-medium">{p.display_name}</span>
                       <span className="truncate font-mono text-[11px] text-muted-foreground">
@@ -181,6 +192,24 @@ export function ProfileSwitcher({
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Work Assistant"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label>Avatar</Label>
+                  {avatar && (
+                    <button
+                      type="button"
+                      className="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                      onClick={() => setAvatar(null)}
+                    >
+                      Auto (déterminé par le slug)
+                    </button>
+                  )}
+                </div>
+                <BotAvatarPicker
+                  value={avatar ?? defaultProfileAvatar(slug.trim().toLowerCase() || "profile")}
+                  onChange={setAvatar}
                 />
               </div>
             </ResponsiveDialogBody>

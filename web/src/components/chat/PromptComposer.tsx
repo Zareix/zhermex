@@ -1,6 +1,7 @@
 import { ArrowUpIcon, StopIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { type FormEvent, type KeyboardEvent } from "react"
 
+import { ChatProfileSelector } from "@/components/ChatProfileSelector"
 import { ChatModelSelector } from "@/components/ModelSelector"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
@@ -90,6 +91,7 @@ export function PromptComposer({
             />
             <InputGroupAddon align="block-end" className="justify-between gap-2 pt-1 pb-2">
               <div className="flex min-w-0 items-center gap-2">
+                <ChatProfileSelector />
                 {onSelectModel && (selectedModel || defaultModel) && (
                   <ChatModelSelector
                     provider={provider}

@@ -11,6 +11,17 @@ export interface UserRecord {
   created_at: string
 }
 
+export interface ProfileAvatar {
+  bot: string
+  color?: string
+  shading?: "fabric" | "plastic" | "crisp" | "smooth" | "flat"
+  hat?: "none" | "beret" | "beanie" | "party" | "crown"
+  glasses?: "none" | "round" | "square" | "shades"
+  headphones?: boolean
+  bow_tie?: boolean
+  face?: "eyes" | "mouth"
+}
+
 export interface ProfileRecord {
   id: string
   owner_user_id: string
@@ -18,6 +29,7 @@ export interface ProfileRecord {
   display_name: string
   enabled: boolean
   created_at: string
+  avatar?: ProfileAvatar | null
 }
 
 export interface AuthTokenRecord {
@@ -65,6 +77,8 @@ export type RunActivity = "thinking" | "searching" | "working" | "responding" | 
 export interface SessionListItem extends SessionRecord {
   is_running: boolean
   activity?: RunActivity | null
+  /** Owning profile, when listed across profiles. */
+  profile_slug?: string
 }
 
 export interface SessionSearchResult {
@@ -653,7 +667,7 @@ export const api = {
     }),
   revokeToken: (id: string) => request<void>(`/auth/tokens/${id}`, { method: "DELETE" }),
   listProfiles: () => request<ProfileRecord[]>("/profiles"),
-  createProfile: (body: { slug: string; display_name: string }) =>
+  createProfile: (body: { slug: string; display_name: string; avatar?: ProfileAvatar }) =>
     request<ProfileRecord>("/profiles", {
       method: "POST",
       body: JSON.stringify(body),
@@ -662,8 +676,10 @@ export const api = {
     request<CompactSessionResponse>(`/sessions/${encodeURIComponent(id)}/compact`, {
       method: "POST",
     }),
-  listSessions: (limit = 15, includeCrons = true) =>
-    request<SessionListItem[]>(`/sessions?limit=${limit}&include_crons=${includeCrons}`),
+  listSessions: (limit = 15, includeCrons = true, allProfiles = false) =>
+    request<SessionListItem[]>(
+      `/sessions?limit=${limit}&include_crons=${includeCrons}&all_profiles=${allProfiles}`,
+    ),
   searchSessions: (q: string, limit = 20) =>
     request<SessionSearchResult[]>(`/sessions/search?q=${encodeURIComponent(q)}&limit=${limit}`),
   createSession: (title?: string, modelOverride?: string) =>

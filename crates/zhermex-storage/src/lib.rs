@@ -12,7 +12,9 @@ pub use crons::{
     CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord, CronRunRecord,
     UpdateCronInput, compute_next_run,
 };
-pub use global::{AuthTokenRecord, GlobalStore, ProfileRecord, UserRecord, UserRole};
+pub use global::{
+    AuthTokenRecord, GlobalStore, ProfileAvatar, ProfileRecord, UserRecord, UserRole,
+};
 pub use state::{
     MessageRecord, ProfileStore, QueuedMessageRecord, RunRecord, SessionRecord, SessionSearchHit,
 };

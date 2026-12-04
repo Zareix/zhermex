@@ -216,6 +216,7 @@ impl ProfileStore {
             summary_through_message_id: None,
             created_at: now.clone(),
             updated_at: now,
+            profile_slug: None,
         })
     }
 

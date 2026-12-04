@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::Path as FsPath;
 use std::time::Duration;
@@ -29,8 +29,8 @@ use zhermex_providers::OpenAiCompatProvider;
 use zhermex_storage::{
     AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
     CronRunRecord, DailyUsagePoint, McpServerUsageStat, MessageRecord, ModelUsageStat,
-    ProfileRecord, QueuedMessageRecord, RunRecord, SessionRecord, SourceBucket, SourceSplitStats,
-    ToolUsageStat, UpdateCronInput, UsageTotals, UserRecord, UserRole,
+    ProfileAvatar, ProfileRecord, QueuedMessageRecord, RunRecord, SessionRecord, SourceBucket,
+    SourceSplitStats, ToolUsageStat, UpdateCronInput, UsageTotals, UserRecord, UserRole,
 };
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
@@ -651,6 +651,8 @@ async fn list_profiles(
 pub struct CreateProfileRequest {
     pub slug: String,
     pub display_name: String,
+    #[serde(default)]
+    pub avatar: Option<ProfileAvatar>,
 }
 
 #[utoipa::path(
@@ -674,10 +676,12 @@ async fn create_profile(
         )));
     }
 
-    let profile =
-        state
-            .global_store
-            .create_profile(&auth.user.id, req.slug.trim(), display_name)?;
+    let profile = state.global_store.create_profile(
+        &auth.user.id,
+        req.slug.trim(),
+        display_name,
+        req.avatar.as_ref(),
+    )?;
     state.profile_store(&profile.slug).await?;
 
     Ok((StatusCode::CREATED, Json(profile)))
@@ -687,6 +691,9 @@ async fn create_profile(
 pub struct ListSessionsQuery {
     pub limit: Option<i64>,
     pub include_crons: Option<bool>,
+    /// List sessions of every profile of the user, each tagged with its
+    /// `profile_slug`, instead of only the active profile.
+    pub all_profiles: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -696,6 +703,9 @@ pub struct SessionListItem {
     pub is_running: bool,
     /// What the agent is currently doing, when the session has an active run.
     pub activity: Option<crate::runs::RunActivity>,
+    /// Owning profile, when listed across profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_slug: Option<String>,
 }
 
 #[utoipa::path(
@@ -703,7 +713,8 @@ pub struct SessionListItem {
     path = "/api/v1/sessions",
     params(
         ("limit" = Option<i64>, Query, description = "Max sessions to return (default 20)"),
-        ("include_crons" = Option<bool>, Query, description = "Include cron-triggered sessions (default true)")
+        ("include_crons" = Option<bool>, Query, description = "Include cron-triggered sessions (default true)"),
+        ("all_profiles" = Option<bool>, Query, description = "List sessions of every profile, each tagged with profile_slug (default false)")
     ),
     responses((status = 200, body = Vec<SessionListItem>))
 )]
@@ -714,29 +725,37 @@ async fn list_sessions(
 ) -> Result<Json<Vec<SessionListItem>>, ApiError> {
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let include_crons = query.include_crons.unwrap_or(true);
-    let slug = &auth.active_profile.slug;
-    let store = state.profile_store(slug).await?;
-    let sessions = store.list_sessions(limit, include_crons)?;
-    let active_ids: HashSet<String> = state
-        .run_manager
-        .active_session_ids(slug)
-        .await
-        .into_iter()
-        .collect();
-    let activities = state.run_manager.active_session_activities(slug).await;
 
-    let items = sessions
-        .into_iter()
-        .map(|session| {
-            let is_running = active_ids.contains(&session.id);
-            let activity = activities.get(&session.id).copied();
-            SessionListItem {
+    let mut items: Vec<SessionListItem> = Vec::new();
+    let profiles = if query.all_profiles.unwrap_or(false) {
+        state.global_store.list_profiles_for_user(&auth.user.id)?
+    } else {
+        vec![auth.active_profile.clone()]
+    };
+    for profile in profiles {
+        if !profile.enabled {
+            continue;
+        }
+        let slug = &profile.slug;
+        let store = state.profile_store(slug).await?;
+        let active_ids: HashSet<String> = state
+            .run_manager
+            .active_session_ids(slug)
+            .await
+            .into_iter()
+            .collect();
+        let activities = state.run_manager.active_session_activities(slug).await;
+        for session in store.list_sessions(limit, include_crons)? {
+            items.push(SessionListItem {
+                profile_slug: (query.all_profiles.unwrap_or(false)).then(|| slug.clone()),
+                is_running: active_ids.contains(&session.id),
+                activity: activities.get(&session.id).copied(),
                 session,
-                is_running,
-                activity,
-            }
-        })
-        .collect();
+            });
+        }
+    }
+    items.sort_by(|a, b| b.session.updated_at.cmp(&a.session.updated_at));
+    items.truncate(limit as usize);
     Ok(Json(items))
 }
 
@@ -791,6 +810,22 @@ pub struct SessionDetailResponse {
     pub latest_seq: i64,
 }
 
+/// Which of the user's profiles owns a session (sessions live in one state.db
+/// per profile; used as a fallback for cross-profile access).
+async fn find_session_profile(
+    state: &AppState,
+    user_id: &str,
+    session_id: &str,
+) -> Result<Option<ProfileRecord>, ZhermexError> {
+    for profile in state.global_store.list_profiles_for_user(user_id)? {
+        let store = state.profile_store(&profile.slug).await?;
+        if store.get_session(session_id)?.is_some() {
+            return Ok(Some(profile));
+        }
+    }
+    Ok(None)
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/sessions/{id}",
@@ -803,6 +838,15 @@ async fn get_session(
     Path(id): Path<String>,
 ) -> Result<Json<SessionDetailResponse>, ApiError> {
     let store = state.profile_store(&auth.active_profile.slug).await?;
+    let store = match store.get_session(&id)? {
+        Some(_) => store,
+        // Not in the active profile: fall back to the user's other profiles
+        // (deep links to a session of another profile).
+        None => match find_session_profile(&state, &auth.user.id, &id).await? {
+            Some(profile) => state.profile_store(&profile.slug).await?,
+            None => store,
+        },
+    };
     let session = store
         .get_session(&id)?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
@@ -877,7 +921,22 @@ async fn delete_session(
     let slug = &auth.active_profile.slug;
     state.run_manager.cancel_session(slug, &id).await;
     let store = state.profile_store(slug).await?;
-    if !store.delete_session(&id)? {
+    let mut deleted = store.delete_session(&id)?;
+    // Not in the active profile: try the user's other profiles (all-sessions sidebar).
+    if !deleted {
+        for profile in state.global_store.list_profiles_for_user(&auth.user.id)? {
+            if profile.slug == *slug {
+                continue;
+            }
+            state.run_manager.cancel_session(&profile.slug, &id).await;
+            let profile_store = state.profile_store(&profile.slug).await?;
+            if profile_store.delete_session(&id)? {
+                deleted = true;
+                break;
+            }
+        }
+    }
+    if !deleted {
         return Err(ApiError(ZhermexError::NotFound(format!(
             "session '{id}' not found"
         ))));
@@ -1299,14 +1358,48 @@ fn serialize_sse(ev: &SessionEvent) -> Option<Event> {
 async fn stream_activities(
     State(state): State<AppState>,
     auth: AuthContext,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let slug = auth.active_profile.slug;
-    let mut rx = state.run_manager.subscribe_activities(&slug).await;
-    // Initial snapshot of every active session so a freshly connected client
-    // converges immediately; later updates arrive through the channel.
-    let initial = state.run_manager.active_session_activities(&slug).await;
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    // All sessions are listed across profiles in the sidebar, so stream the
+    // activity of every profile of the user, merged into one channel.
+    let profiles = state.global_store.list_profiles_for_user(&auth.user.id)?;
+    let mut initial = HashMap::new();
+    let mut receivers = Vec::new();
+    for profile in profiles {
+        if !profile.enabled {
+            continue;
+        }
+        initial.extend(
+            state
+                .run_manager
+                .active_session_activities(&profile.slug)
+                .await,
+        );
+        receivers.push(state.run_manager.subscribe_activities(&profile.slug).await);
+    }
+
+    let (tx, mut merged) = tokio::sync::mpsc::unbounded_channel();
+    for rx in receivers {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut rx = rx;
+            loop {
+                match rx.recv().await {
+                    Ok(snapshot) => {
+                        if tx.send(snapshot).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+    drop(tx);
 
     let stream = async_stream::stream! {
+        // Initial snapshot of every active session so a freshly connected client
+        // converges immediately; later updates arrive through the merged channel.
         for (session_id, activity) in initial {
             yield Ok(serialize_activity(&crate::runs::SessionActivity {
                 session_id,
@@ -1314,20 +1407,16 @@ async fn stream_activities(
                 activity: Some(activity),
             }));
         }
-        loop {
-            match rx.recv().await {
-                Ok(snapshot) => yield Ok(serialize_activity(&snapshot)),
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
-            }
+        while let Some(snapshot) = merged.recv().await {
+            yield Ok(serialize_activity(&snapshot));
         }
     };
 
-    Sse::new(stream).keep_alive(
+    Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("ping"),
-    )
+    ))
 }
 
 fn serialize_activity(a: &crate::runs::SessionActivity) -> Event {

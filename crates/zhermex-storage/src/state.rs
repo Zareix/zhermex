@@ -22,6 +22,10 @@ pub struct SessionRecord {
     pub summary_through_message_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Profile owning the session. Never stored in the per-profile state.db;
+    /// set by the API layer when listing sessions across profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_slug: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -353,6 +357,7 @@ impl ProfileStore {
             summary_through_message_id: None,
             created_at: now.clone(),
             updated_at: now,
+            profile_slug: None,
         })
     }
 
@@ -1206,6 +1211,7 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         summary_through_message_id: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        profile_slug: None,
     })
 }
 

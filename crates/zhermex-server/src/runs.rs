@@ -2585,6 +2585,7 @@ mod tests {
             summary_through_message_id: None,
             created_at: String::new(),
             updated_at: String::new(),
+            profile_slug: None,
         }
     }
 

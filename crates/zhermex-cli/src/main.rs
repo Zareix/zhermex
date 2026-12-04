@@ -222,7 +222,7 @@ async fn main() -> Result<()> {
                     bail!("user '{user}' not found");
                 };
                 let display_name = name.unwrap_or_else(|| slug.clone());
-                let profile = store.create_profile(&u.id, &slug, &display_name)?;
+                let profile = store.create_profile(&u.id, &slug, &display_name, None)?;
                 let layout = home.profile(&profile.slug)?;
                 layout.ensure_initialized()?;
                 let _ = ProfileStore::open(&layout.state_db_path())?;
