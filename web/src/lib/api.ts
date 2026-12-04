@@ -133,6 +133,8 @@ export interface RunRecord {
 
 export interface SessionDetailResponse {
   session: SessionRecord
+  /** Owning profile. Older servers omit it. */
+  profile_slug?: string
   messages: MessageRecord[]
   active_run: RunRecord | null
   /** Every run (turn) of the session, oldest first. Older servers omit it. */

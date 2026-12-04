@@ -5,7 +5,7 @@ import {
   PlusIcon,
   UserCircleIcon,
 } from "@phosphor-icons/react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 
@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/responsive-dialog"
 import { ApiClientError, api, setActiveProfileSlug } from "@/lib/api"
 import type { ProfileAvatar, ProfileRecord } from "@/lib/api"
+import { useProfiles } from "@/lib/useProfiles"
 
 type ProfileDialogState = { mode: "create" } | { mode: "edit"; profile: ProfileRecord }
 
@@ -63,11 +64,7 @@ export function ProfileSwitcher({
   const [avatarTouched, setAvatarTouched] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const profilesQuery = useQuery({
-    queryKey: ["profiles"],
-    queryFn: api.listProfiles,
-    staleTime: 60_000,
-  })
+  const profilesQuery = useProfiles()
 
   const switchToProfile = async (nextSlug: string) => {
     if (nextSlug === activeProfileSlug) return

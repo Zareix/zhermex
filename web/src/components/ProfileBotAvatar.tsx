@@ -45,6 +45,7 @@ export function ProfileBotAvatar({
   state = "default",
   title,
   className,
+  ref,
 }: {
   profile: Pick<ProfileRecord, "slug" | "avatar">
   size?: number
@@ -52,14 +53,22 @@ export function ProfileBotAvatar({
   state?: ComponentProps<typeof BotAvatar>["state"]
   title?: string
   className?: string
+  /** React 19: forwarded to the underlying canvas (favicon capture, etc.). */
+  ref?: ComponentProps<typeof BotAvatar>["ref"]
 }) {
   return (
     <BotAvatar
+      ref={ref}
       {...avatarProps(profileAvatarOf(profile))}
       state={state}
       size={size}
       paused={paused}
       interactive={false}
+      // Saut sans tour complet, et plus de saut spontané en idle : le spin
+      // et le hop toutes les ~8 s font trop d'agitation pour un avatar
+      // de 20 px dans la sidebar.
+      jumpSpin={0}
+      jumpEvery={0}
       title={title}
       className={cn("shrink-0", className)}
     />

@@ -1,5 +1,5 @@
 import { CaretDownIcon, CheckIcon } from "@phosphor-icons/react"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
@@ -12,7 +12,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
-import { api, setActiveProfileSlug } from "@/lib/api"
+import { setActiveProfileSlug } from "@/lib/api"
+import { useAuthStatus, useProfiles } from "@/lib/useProfiles"
 
 /**
  * Profile selector for the chat input, next to the model selector. Selecting a
@@ -25,12 +26,8 @@ export function ChatProfileSelector() {
 
   // Same keys as AppShell / ProfileSwitcher: reactive to profile switches and
   // invalidated by them.
-  const authQuery = useQuery({ queryKey: ["auth-status"], queryFn: api.authStatus })
-  const profilesQuery = useQuery({
-    queryKey: ["profiles"],
-    queryFn: api.listProfiles,
-    staleTime: 60_000,
-  })
+  const authQuery = useAuthStatus()
+  const profilesQuery = useProfiles()
 
   const activeSlug = authQuery.data?.active_profile?.slug
   const profiles = profilesQuery.data ?? []
@@ -58,7 +55,6 @@ export function ChatProfileSelector() {
           />
         }
       >
-        <ProfileBotAvatar profile={{ slug: activeSlug, avatar: active?.avatar }} size={18} />
         <span className="hidden truncate sm:inline">{active?.display_name ?? activeSlug}</span>
         <CaretDownIcon className="size-3.5 shrink-0 opacity-70" />
       </DropdownMenuTrigger>

@@ -6,7 +6,7 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
-import { type MessageRecord } from "@/lib/api"
+import { type MessageRecord, type ProfileRecord } from "@/lib/api"
 
 import { ReasoningTrace } from "./ReasoningTrace"
 import { ToolCallTrace } from "./ToolCallTrace"
@@ -17,11 +17,15 @@ export const MessageRow = memo(function MessageRow({
   toolResultMap,
   isStickyUser = false,
   turnDuration,
+  turnProfile,
+  turnPaused = true,
 }: {
   message: MessageRecord
   toolResultMap: Map<string, { content: string; is_error: boolean }>
   isStickyUser?: boolean
   turnDuration?: TurnDuration
+  turnProfile?: Pick<ProfileRecord, "slug" | "avatar">
+  turnPaused?: boolean
 }) {
   // Sticky user messages are clamped to a few lines until clicked: no internal
   // scrollbar, no hard size limit, and the sticky header stays unobtrusive.
@@ -99,8 +103,18 @@ export const MessageRow = memo(function MessageRow({
               </BubbleContent>
             </Bubble>
           )}
-          {text && <CopyResponseAction text={text} />}
-          {turnDuration && <TurnDurationFooter duration={turnDuration} />}
+          {(text || turnDuration) && (
+            <MessageFooter className="gap-1 tabular-nums">
+              {turnDuration && (
+                <TurnDurationFooter
+                  duration={turnDuration}
+                  profile={turnProfile}
+                  paused={turnPaused}
+                />
+              )}
+              {text && <CopyResponseAction text={text} />}
+            </MessageFooter>
+          )}
         </MessageContent>
       </Message>
     </MessageScrollerItem>
@@ -117,11 +131,11 @@ function CopyResponseAction({ text }: { text: string }) {
   }, [copied])
 
   return (
-    <MessageFooter className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100">
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Copier la réponse"
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100"
+      aria-label="Copier la réponse"
         title="Copier la réponse"
         onClick={() => {
           void navigator.clipboard.writeText(text)
@@ -133,7 +147,6 @@ function CopyResponseAction({ text }: { text: string }) {
         ) : (
           <CopyIcon className="size-3.5" />
         )}
-      </Button>
-    </MessageFooter>
+    </Button>
   )
 }

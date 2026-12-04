@@ -860,6 +860,8 @@ async fn create_session(
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SessionDetailResponse {
     pub session: SessionRecord,
+    /// Owning profile (the active one, or the fallback found cross-profile).
+    pub profile_slug: String,
     pub messages: Vec<MessageRecord>,
     pub active_run: Option<RunRecord>,
     /// Every run (turn) of the session, oldest first. Clients map
@@ -897,13 +899,16 @@ async fn get_session(
     Path(id): Path<String>,
 ) -> Result<Json<SessionDetailResponse>, ApiError> {
     let store = state.profile_store(&auth.active_profile.slug).await?;
-    let store = match store.get_session(&id)? {
-        Some(_) => store,
+    let (store, profile_slug) = match store.get_session(&id)? {
+        Some(_) => (store, auth.active_profile.slug.clone()),
         // Not in the active profile: fall back to the user's other profiles
         // (deep links to a session of another profile).
         None => match find_session_profile(&state, &auth.user.id, &id).await? {
-            Some(profile) => state.profile_store(&profile.slug).await?,
-            None => store,
+            Some(profile) => {
+                let slug = profile.slug;
+                (state.profile_store(&slug).await?, slug)
+            }
+            None => (store, auth.active_profile.slug.clone()),
         },
     };
     let session = store
@@ -916,6 +921,7 @@ async fn get_session(
 
     Ok(Json(SessionDetailResponse {
         session,
+        profile_slug,
         messages,
         active_run,
         runs,

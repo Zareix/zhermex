@@ -28,3 +28,5 @@ wiki/out
 .vscode/
 desktop/release
 desktop/dist
+
+.t3-artifacts

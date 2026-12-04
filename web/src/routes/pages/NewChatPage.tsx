@@ -3,8 +3,10 @@ import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 
 import { PromptComposer } from "@/components/chat/PromptComposer"
+import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ApiClientError, api } from "@/lib/api"
+import { useActiveProfile } from "@/lib/useProfiles"
 
 export function NewChatPage() {
   const queryClient = useQueryClient()
@@ -22,6 +24,10 @@ export function NewChatPage() {
   const defaultProvider = configQuery.data?.profile.model.provider ?? ""
   const defaultModel = configQuery.data?.profile.model.name ?? ""
   const selectedModel = overrideModel ?? defaultModel
+
+  // Same keys as ChatProfileSelector / ProfileSwitcher: the empty chat greets
+  // with the active profile's bot.
+  const activeProfile = useActiveProfile()
 
   const startMutation = useMutation({
     mutationFn: async (prompt: string) => {
@@ -60,6 +66,14 @@ export function NewChatPage() {
       <div className="flex min-h-0 flex-1 items-center justify-center px-4">
         <Empty className="border-0">
           <EmptyHeader>
+            {activeProfile && (
+              <ProfileBotAvatar
+                profile={activeProfile}
+                size={72}
+                title={`Profil ${activeProfile.slug}`}
+                className="mb-2"
+              />
+            )}
             <EmptyTitle className="font-display text-4xl font-semibold tracking-wide">
               Zhermex
             </EmptyTitle>

@@ -24,6 +24,8 @@ import {
 
 const RECENT_SESSIONS_LIMIT = 15
 const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
+// Les bots des vieux threads (24 h sans activité) restent figés, vus ou non.
+const STALE_SESSION_MS = 24 * 60 * 60 * 1000
 
 function readShowCronSessions(): boolean {
   try {
@@ -158,6 +160,8 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                 localStorage.getItem(`zhermex:last-open:${session.id}`) ?? "",
               )
               const seen = !Number.isNaN(openedAt) && openedAt >= Date.parse(session.updated_at)
+              const stale = Date.now() - Date.parse(session.updated_at) > STALE_SESSION_MS
+              const frozen = seen || stale
               return (
                 <SidebarMenuItem key={session.id} className="group/session min-w-0">
                   <SidebarMenuButton
@@ -193,7 +197,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                         }}
                         size={20}
                         state="sleeping"
-                        paused={seen}
+                        paused={frozen}
                         className="rounded-full border-muted-foreground/60 ring-1"
                         aria-label={`Session cron · profil ${session.profile_slug ?? ""}`}
                       />
@@ -204,7 +208,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                           avatar: profileBySlug.get(session.profile_slug ?? "")?.avatar,
                         }}
                         size={20}
-                        paused={seen}
+                        paused={frozen}
                         title={`Profil ${session.profile_slug ?? ""}`}
                       />
                     )}

@@ -30,6 +30,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
 import { ApiClientError, api } from "@/lib/api"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
+import { useProfiles } from "@/lib/useProfiles"
 
 function SessionChatInner({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient()
@@ -69,6 +70,9 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
 
   const defaultProvider = configQuery.data?.profile.model.provider ?? ""
   const defaultModel = configQuery.data?.profile.model.name ?? ""
+
+  // The turn-duration footer signs the reply with the session owner's bot.
+  const profilesQuery = useProfiles()
 
   const updateModelMutation = useMutation({
     mutationFn: (nextModel: string) =>
@@ -293,6 +297,15 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     return null
   }, [messages])
 
+  const lastAssistantMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") {
+        return messages[i].id
+      }
+    }
+    return null
+  }, [messages])
+
   if (detailQuery.isLoading) {
     return (
       <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
@@ -314,6 +327,10 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   }
 
   const { session } = detailQuery.data
+  // The turn-duration footer signs the reply with the session owner's bot.
+  const turnProfile = (profilesQuery.data ?? []).find(
+    (p) => p.slug === detailQuery.data!.profile_slug,
+  )
   const effectiveRunId = stream.activeRunId ?? detailQuery.data.active_run?.id ?? null
   const isRunning = stream.isRunning || Boolean(detailQuery.data.active_run)
   const displayError = sendError ?? stream.error
@@ -364,6 +381,8 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                   toolResultMap={toolResultMap}
                   isStickyUser={msg.id === lastUserMessageId}
                   turnDuration={turnDurationByMessageId.get(msg.id)}
+                  turnProfile={turnProfile}
+                  turnPaused={msg.id !== lastAssistantMessageId}
                 />
               ))
             )}
@@ -405,6 +424,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                       startedAt={
                         stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null
                       }
+                      profile={turnProfile}
                     />
                   </MessageContent>
                 </Message>

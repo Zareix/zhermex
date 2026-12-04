@@ -5,6 +5,7 @@ import type * as React from "react"
 
 import { AuthGate } from "@/components/AuthGate"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { ProfileFavicon } from "@/components/ProfileFavicon"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { api, setActiveProfileSlug } from "@/lib/api"
 import { isDesktopApp } from "@/lib/desktop"
@@ -125,6 +126,7 @@ export function AppShell() {
 
   return (
     <SidebarProvider className="h-dvh overflow-hidden">
+      <ProfileFavicon />
       {desktop && (
         // macOS hiddenInset: thin full-width drag strip replacing the removed title bar.
         <div

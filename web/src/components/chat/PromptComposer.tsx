@@ -11,6 +11,7 @@ import {
   InputGroupText,
   InputGroupTextarea,
 } from "@/components/ui/input-group"
+import { Kbd } from "@/components/ui/kbd"
 
 export interface PromptComposerProps {
   value: string
@@ -60,9 +61,7 @@ export function PromptComposer({
     }
   }
 
-  const queueHint = onQueue
-    ? "Enter to send · Cmd/Ctrl+Enter to queue"
-    : "Enter to send · Shift+Enter for newline"
+  const isMac = navigator.platform.startsWith("Mac")
 
   return (
     <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-6 md:pb-5">
@@ -101,8 +100,19 @@ export function PromptComposer({
                     disabled={isRunning}
                   />
                 )}
-                <InputGroupText className="hidden text-[11px] sm:inline">
-                  {queueHint}
+                <InputGroupText className="hidden items-center gap-1 sm:inline">
+                  <Kbd>Enter</Kbd> to send{" "}
+                  {onQueue ? (
+                    <>
+                      · <Kbd>{isMac ? "Cmd" : "Ctrl"}</Kbd>
+                      <Kbd>Enter</Kbd> to queue
+                    </>
+                  ) : (
+                    <>
+                      · <Kbd>Shift</Kbd>
+                      <Kbd>Enter</Kbd> for newline
+                    </>
+                  )}
                 </InputGroupText>
               </div>
               <div className="ml-auto flex items-center gap-1.5">
