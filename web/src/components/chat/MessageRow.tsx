@@ -15,14 +15,11 @@ export const MessageRow = memo(function MessageRow({
   toolResultMap,
   isStickyUser = false,
   turnDuration,
-  animateTools = false,
 }: {
   message: MessageRecord
   toolResultMap: Map<string, { content: string; is_error: boolean }>
   isStickyUser?: boolean
   turnDuration?: TurnDuration
-  /** True when this message just replaced the live streaming block: animate tool icons. */
-  animateTools?: boolean
 }) {
   // Sticky user messages are clamped to a few lines until clicked: no internal
   // scrollbar, no hard size limit, and the sticky header stays unobtrusive.
@@ -90,7 +87,6 @@ export const MessageRow = memo(function MessageRow({
                 args={tc.arguments}
                 output={res?.content}
                 status={res ? (res.is_error ? "error" : "done") : "running"}
-                animate={animateTools}
               />
             )
           })}

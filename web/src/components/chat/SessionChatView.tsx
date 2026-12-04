@@ -363,7 +363,6 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                   toolResultMap={toolResultMap}
                   isStickyUser={msg.id === lastUserMessageId}
                   turnDuration={turnDurationByMessageId.get(msg.id)}
-                  animateTools={msg.id === stream.lastCommittedId}
                 />
               ))
             )}

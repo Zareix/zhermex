@@ -13,7 +13,7 @@ import {
   TerminalIcon,
   WrenchIcon,
 } from "@phosphor-icons/react"
-import { useMemo, useRef } from "react"
+import { useMemo } from "react"
 import { ThinkingOrb, type OrbState } from "thinking-orbs"
 
 import { HighlightedCodeBlock } from "@/components/MarkdownMessage"
@@ -158,14 +158,11 @@ export function ToolCallTrace({
   args,
   output,
   status,
-  animate,
 }: {
   name: string
   args: unknown
   output?: string
   status?: "running" | "done" | "error"
-  /** True when this row replaces the live streaming block (just-committed turn). */
-  animate?: boolean
 }) {
   const formattedArgs = useMemo(() => {
     try {
@@ -174,14 +171,6 @@ export function ToolCallTrace({
       return "[unserializable args]"
     }
   }, [args])
-
-  // Animate the icon swap only on a live running->finished transition or when
-  // the row replaces the live streaming block (fresh instance from the commit),
-  // not when rendering finished tool calls straight from history.
-  const wasRunningRef = useRef(false)
-  const justFinished = wasRunningRef.current && status !== "running"
-  wasRunningRef.current = status === "running"
-  const animated = (justFinished || animate === true) && status !== "running"
 
   const traceStatus = status === "running" ? "running" : status === "error" ? "error" : undefined
 
@@ -194,11 +183,7 @@ export function ToolCallTrace({
               {status === "running" ? (
                 <ThinkingOrb state={orbStateFor(name)} size={20} />
               ) : (
-                <span
-                  className={animated ? "animate-in duration-300 zoom-in-50 fade-in" : undefined}
-                >
-                  {toolIconFor(name)}
-                </span>
+                toolIconFor(name)
               )}
             </TraceIcon>
             <TraceTitle>{summarizeToolCall(name, args)}</TraceTitle>
