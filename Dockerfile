@@ -18,6 +18,8 @@ COPY --link mobile/Modules/DeepLink/package.json mobile/Modules/DeepLink/package
 COPY --link mobile/Modules/HorizontalScroll/package.json mobile/Modules/HorizontalScroll/package.json
 COPY --link mobile/Modules/Keychain/package.json mobile/Modules/Keychain/package.json
 COPY --link mobile/Modules/SelectableText/package.json mobile/Modules/SelectableText/package.json
+COPY --link mobile/Modules/ThinkingOrb/package.json mobile/Modules/ThinkingOrb/package.json
+COPY --link mobile/Modules/BotAvatar/package.json mobile/Modules/BotAvatar/package.json
 
 RUN --mount=type=cache,id=bun-cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile
