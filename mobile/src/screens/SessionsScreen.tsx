@@ -410,7 +410,10 @@ export function SessionsScreen() {
         if (requestId !== listRequestRef.current) return
         setError(formatNetworkError(err))
       } finally {
-        if (!silent && requestId === listRequestRef.current) setRefreshing(false)
+        // A silent refresh (focus listener / polling) shares listRequestRef: it
+        // must still clear the spinner if it is the latest request, otherwise
+        // `refreshing` stays true forever and pull-to-refresh stops responding.
+        if (requestId === listRequestRef.current) setRefreshing(false)
       }
     },
     [dataSource, includeCrons, profileLabel],
