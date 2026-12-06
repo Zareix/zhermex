@@ -78,6 +78,7 @@ use crate::state::AppState;
         delete_session,
         send_message,
         steer_session,
+        retry_session,
         get_session_queue,
         update_session_queue,
         delete_session_queue,
@@ -220,6 +221,7 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/sessions/{id}/messages", post(send_message))
         .route("/sessions/{id}/steer", post(steer_session))
+        .route("/sessions/{id}/retry", post(retry_session))
         .route(
             "/sessions/{id}/queue",
             get(get_session_queue).post(drain_session_queue),
@@ -1205,6 +1207,49 @@ async fn steer_session(
     Ok((
         StatusCode::ACCEPTED,
         Json(SteerResponse { run_id, message_id }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/sessions/{id}/retry",
+    params(("id" = String, Path, description = "Session ID")),
+    responses(
+        (status = 202, body = SendMessageResponse),
+        (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)
+    )
+)]
+/// Starts a new run on the session's last user message without inserting a
+/// new one (retry after a failed run).
+async fn retry_session(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    let slug = auth.active_profile.slug.clone();
+    let (run, msg) = state
+        .run_manager
+        .retry_session(
+            state.clone(),
+            slug,
+            id,
+            RunTraceContext {
+                request_id: auth.request_id,
+                user_id: Some(auth.user.id),
+            },
+        )
+        .await?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SendMessageResponse {
+            run_id: run.id,
+            message_id: msg.id,
+            queued: None,
+            position: None,
+        }),
     ))
 }
 

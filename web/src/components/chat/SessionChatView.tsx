@@ -13,7 +13,7 @@ import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
 import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
 import { UserMessageRail } from "@/components/chat/UserMessageRail"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription } from "@/components/ui/empty"
@@ -191,6 +191,19 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     },
   })
 
+  const retryMutation = useMutation({
+    mutationFn: () => api.retrySession(sessionId),
+    onSuccess: () => {
+      setSendError(null)
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+      queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      requestAnimationFrame(() => scrollToEnd({ behavior: "smooth" }))
+    },
+    onError: (err) => {
+      setSendError(err instanceof ApiClientError ? err.message : "Failed to retry")
+    },
+  })
+
   const queueMutation = useMutation({
     mutationFn: (content: string) => api.sendMessage(sessionId, content, { queue: true }),
     onSuccess: () => {
@@ -334,15 +347,14 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   )
   const effectiveRunId = stream.activeRunId ?? detailQuery.data.active_run?.id ?? null
   const isRunning = stream.isRunning || Boolean(detailQuery.data.active_run)
-  const displayError = sendError ?? stream.error
+  // Run failures render in the thread (persisted failedRun banner); the
+  // composer alert stays for send/steer failures only, to avoid duplicates.
+  const displayError = sendError
 
-  // A run stopped by the tool-iteration cap can resume from the (consistent)
-  // history: offer a one-click "continue" that sends a resume message.
-  const capError = "Tool iteration limit reached"
-  const canContinue =
-    !isRunning &&
-    runs?.at(-1)?.status === "failed" &&
-    (runs.at(-1)?.error?.includes(capError) ?? false)
+  // A failed run (provider error, tool cap, …) is persisted in `runs` (column
+  // `runs.error` + `run_failed` event), so the banner survives reloads; offer
+  // retry (re-send the last user prompt as-is) or resume actions.
+  const failedRun = !isRunning && runs?.at(-1)?.status === "failed" ? runs.at(-1) : null
 
   const submit = () => {
     const trimmed = draft.trim()
@@ -386,6 +398,41 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                   turnPaused={msg.id !== lastAssistantMessageId}
                 />
               ))
+            )}
+
+            {failedRun && (
+              <MessageScrollerItem messageId={`failed-${failedRun.id}`}>
+                <Alert variant="destructive" className="mx-auto max-w-2xl">
+                  <WarningCircleIcon className="size-4" />
+                  <AlertTitle>Le tour a échoué</AlertTitle>
+                  <AlertDescription className="break-all">
+                    {failedRun.error ?? "Erreur inconnue"}
+                  </AlertDescription>
+                  <div className="col-span-full mt-1 flex gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7"
+                      disabled={retryMutation.isPending || sendMutation.isPending}
+                      onClick={() => retryMutation.mutate()}
+                    >
+                      <ArrowClockwiseIcon weight="duotone" className="size-4" />
+                      Réessayer
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7"
+                      disabled={sendMutation.isPending || retryMutation.isPending}
+                      onClick={() =>
+                        sendMutation.mutate("Continue the task from where you left off.")
+                      }
+                    >
+                      Reprendre
+                    </Button>
+                  </div>
+                </Alert>
+              </MessageScrollerItem>
             )}
 
             {isRunning && !liveTurnRendered && (
@@ -448,22 +495,6 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         onError={(msg) => setSendError(msg)}
         onDrained={() => setSendError(null)}
       />
-
-      {canContinue && (
-        <div className="px-4 md:px-6">
-          <div className="mx-auto mb-1 flex w-full max-w-3xl justify-center">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={sendMutation.isPending}
-              onClick={() => sendMutation.mutate("Continue the task from where you left off.")}
-            >
-              <ArrowClockwiseIcon weight="duotone" />
-              Continuer
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* Error + Composer */}
       <PromptComposer

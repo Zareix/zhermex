@@ -350,6 +350,62 @@ impl RunManager {
         ))
     }
 
+    /// Restarts a run on the session's existing last user message without
+    /// inserting a new one (retry after a failed run): the run loop rebuilds
+    /// history from SQLite, so the failed prompt is re-sent as-is.
+    pub async fn retry_session(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        session_id: String,
+        trace_ctx: RunTraceContext,
+    ) -> Result<(RunRecord, MessageRecord)> {
+        let key = (profile_slug.clone(), session_id.clone());
+        // Same reservation pattern as `start_user_message_run_traced`.
+        {
+            let mut active_sessions = self.active_sessions.write().await;
+            if active_sessions.contains_key(&key) {
+                return Err(ZhermexError::Conflict(
+                    "a run is already in progress for this session".to_string(),
+                ));
+            }
+            active_sessions.insert(key.clone(), String::new());
+            self.activities
+                .write()
+                .await
+                .insert(key.clone(), RunActivity::Thinking);
+            drop(active_sessions);
+            self.publish_activity(
+                &profile_slug,
+                &session_id,
+                true,
+                Some(RunActivity::Thinking),
+            )
+            .await;
+        }
+
+        let result = self
+            .prepare_and_spawn_run(
+                state,
+                profile_slug,
+                session_id,
+                None,
+                trace_ctx,
+                key.clone(),
+            )
+            .await;
+        if result.is_err() {
+            let mut active_sessions = self.active_sessions.write().await;
+            if active_sessions.get(&key).is_some_and(String::is_empty) {
+                active_sessions.remove(&key);
+                self.activities.write().await.remove(&key);
+                drop(active_sessions);
+                self.publish_activity(&key.0, &key.1, false, None).await;
+            }
+        }
+        result
+    }
+
     pub async fn start_user_message_run(
         &self,
         state: AppState,
@@ -380,7 +436,6 @@ impl RunManager {
                 "message content must not be empty".to_string(),
             ));
         }
-
         let key = (profile_slug.clone(), session_id.clone());
         // Reserve the session before any write so two concurrent submissions
         // cannot both persist a message (the loser would leave an orphan).
@@ -411,7 +466,7 @@ impl RunManager {
                 state,
                 profile_slug,
                 session_id,
-                parts,
+                Some(parts),
                 trace_ctx,
                 key.clone(),
             )
@@ -434,7 +489,9 @@ impl RunManager {
         state: AppState,
         profile_slug: String,
         session_id: String,
-        parts: Vec<ContentPart>,
+        // `None` = retry: no new user message, the run re-sends the last
+        // persisted user prompt as-is.
+        parts: Option<Vec<ContentPart>>,
         trace_ctx: RunTraceContext,
         key: SessionKey,
     ) -> Result<(RunRecord, MessageRecord)> {
@@ -444,14 +501,26 @@ impl RunManager {
             .ok_or_else(|| ZhermexError::NotFound(format!("session '{session_id}' not found")))?;
 
         let is_first_message = store.count_messages(&session_id)? == 0;
-        let user_msg = store.insert_message(&session_id, None, MessageRole::User, &parts, None)?;
-
-        let first_text = parts.iter().find_map(|p| match p {
-            ContentPart::Text { text } => {
-                let t = text.trim();
-                (!t.is_empty()).then(|| t.to_string())
+        let user_msg = match &parts {
+            Some(parts) => {
+                store.insert_message(&session_id, None, MessageRole::User, parts, None)?
             }
-            _ => None,
+            None => store
+                .list_messages(&session_id)?
+                .into_iter()
+                .rev()
+                .find(|m| m.role == MessageRole::User)
+                .ok_or_else(|| ZhermexError::Validation("no user message to retry".to_string()))?,
+        };
+
+        let first_text = parts.as_ref().and_then(|parts| {
+            parts.iter().find_map(|p| match p {
+                ContentPart::Text { text } => {
+                    let t = text.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                }
+                _ => None,
+            })
         });
 
         let mut session_title = session.title.clone();
@@ -2860,6 +2929,77 @@ mod steer_tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ZhermexError::Conflict(_)));
+    }
+
+    #[tokio::test]
+    async fn retry_reruns_last_user_message_without_inserting_a_new_one() {
+        let env = setup().await;
+        let msg = env
+            .store
+            .insert_message(
+                &env.session_id,
+                None,
+                MessageRole::User,
+                &vec![ContentPart::Text {
+                    text: "hello".to_string(),
+                }],
+                None,
+            )
+            .unwrap();
+
+        let (run, retried) = env
+            .state
+            .run_manager
+            .retry_session(
+                env.state.clone(),
+                "default".to_string(),
+                env.session_id.clone(),
+                RunTraceContext::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.id, msg.id, "retry must reuse the last user message");
+        assert_eq!(run.session_id, env.session_id);
+
+        let user_messages = env
+            .store
+            .list_messages(&env.session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == MessageRole::User)
+            .count();
+        assert_eq!(user_messages, 1, "retry must not insert a duplicate message");
+
+        // Clean up the spawned run (test provider hangs on its first call).
+        env.state
+            .run_manager
+            .cancel_session("default", &env.session_id)
+            .await;
+        wait_until(std::time::Duration::from_secs(10), || async {
+            !env.state
+                .run_manager
+                .is_session_running("default", &env.session_id)
+                .await
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_without_user_message_is_rejected() {
+        let env = setup().await;
+        let err = env
+            .state
+            .run_manager
+            .retry_session(
+                env.state.clone(),
+                "default".to_string(),
+                env.session_id.clone(),
+                RunTraceContext::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ZhermexError::Validation(_)));
     }
 
     #[tokio::test]

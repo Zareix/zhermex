@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::StatusCode;
+use reqwest::header::{
+    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zhermex_core::config::{ProviderConfig, interpolate_env};
@@ -125,6 +128,75 @@ impl OpenAiCompatProvider {
 
         Ok(headers)
     }
+
+    /// Send the chat request with retry on transient failures (network error,
+    /// 408/429/5xx). Only retries the pre-stream phase: once SSE bytes are
+    /// flowing, a reconnect would duplicate already-emitted output.
+    async fn send_chat_with_retry(
+        &self,
+        headers: &HeaderMap,
+        payload: &Value,
+        model: &str,
+    ) -> Result<reqwest::Response> {
+        const MAX_ATTEMPTS: u32 = 3;
+        const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+        let mut attempt: u32 = 0;
+        loop {
+            attempt += 1;
+            let result = self
+                .client
+                .post(&self.endpoint)
+                .headers(headers.clone())
+                .json(payload)
+                .send()
+                .await;
+
+            match result {
+                Ok(response) => {
+                    let status = response.status();
+                    if status.is_success() {
+                        return Ok(response);
+                    }
+                    if !is_retryable_status(status) || attempt >= MAX_ATTEMPTS {
+                        return Err(classify_provider_http_error(status, response).await);
+                    }
+
+                    let retry_after = response
+                        .headers()
+                        .get(RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .map(|s| Duration::from_secs(s.min(MAX_BACKOFF.as_secs())));
+                    let wait = retry_after.unwrap_or_else(|| {
+                        Duration::from_secs(2u64.pow(attempt - 1).min(MAX_BACKOFF.as_secs()))
+                    });
+                    tracing::warn!(
+                        endpoint = %self.endpoint,
+                        model,
+                        status = status.as_u16(),
+                        attempt,
+                        retry_in_secs = wait.as_secs(),
+                        "LLM request failed with retryable status, retrying"
+                    );
+                    tokio::time::sleep(wait).await;
+                }
+                Err(e) if attempt < MAX_ATTEMPTS => {
+                    tracing::warn!(
+                        endpoint = %self.endpoint,
+                        model,
+                        error = %e,
+                        attempt,
+                        "LLM HTTP request failed, retrying"
+                    );
+                    tokio::time::sleep(Duration::from_secs(2u64.pow(attempt - 1))).await;
+                }
+                Err(e) => {
+                    return Err(ZhermexError::Provider(format!("HTTP request failed: {e}")));
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -143,37 +215,8 @@ impl LlmProvider for OpenAiCompatProvider {
         );
 
         let response = self
-            .client
-            .post(&self.endpoint)
-            .headers(headers)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                tracing::warn!(
-                    endpoint = %self.endpoint,
-                    model = %req.model,
-                    error = %e,
-                    "LLM HTTP request failed"
-                );
-                ZhermexError::Provider(format!("HTTP request failed: {e}"))
-            })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            tracing::warn!(
-                endpoint = %self.endpoint,
-                model = %req.model,
-                status = status.as_u16(),
-                "LLM provider returned non-success HTTP status"
-            );
-            return Err(ZhermexError::Provider(format!(
-                "provider returned HTTP {}: {}",
-                status.as_u16(),
-                body.chars().take(600).collect::<String>()
-            )));
-        }
+            .send_chat_with_retry(&headers, &payload, &req.model)
+            .await?;
 
         let sse_stream = response.bytes_stream().eventsource();
         let mapped = sse_stream.flat_map(|event_res| {
@@ -503,6 +546,77 @@ struct SseUsage {
     total_tokens: Option<u64>,
 }
 
+/// Transient HTTP statuses worth retrying: timeout, rate limit and server errors.
+fn is_retryable_status(status: StatusCode) -> bool {
+    status == StatusCode::REQUEST_TIMEOUT
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+}
+
+/// Extract a human-readable message from a provider error body:
+/// OpenAI-style `{"error": {"message": ...}}` (nested or string), flat
+/// `{"message": ...}`, or raw text as fallback.
+fn extract_provider_error_message(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body.trim()) {
+        let msg = v
+            .get("error")
+            .and_then(|e| {
+                e.get("message")
+                    .and_then(|m| m.as_str().map(ToOwned::to_owned))
+                    .or_else(|| e.as_str().map(ToOwned::to_owned))
+            })
+            .or_else(|| {
+                v.get("message")
+                    .and_then(|m| m.as_str().map(ToOwned::to_owned))
+            });
+        if let Some(msg) = msg {
+            return msg;
+        }
+    }
+    body.trim().to_string()
+}
+
+/// Distinguish a hard usage/quota exhaustion (retrying within seconds cannot
+/// recover) from a transient per-minute rate limit.
+fn is_usage_limit_exhausted(message: &str) -> bool {
+    let m = message.to_lowercase();
+    [
+        "usage limit",
+        "rate limit exceeded",
+        "quota",
+        "credit",
+        "billing",
+        "insufficient",
+        "exceeded your",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
+}
+
+/// Build the final provider error from a non-retryable (or exhausted) HTTP response.
+async fn classify_provider_http_error(
+    status: StatusCode,
+    response: reqwest::Response,
+) -> ZhermexError {
+    let body = response.text().await.unwrap_or_default();
+    let message = extract_provider_error_message(&body);
+    let message: String = message.chars().take(600).collect();
+
+    if status == StatusCode::TOO_MANY_REQUESTS && is_usage_limit_exhausted(&message) {
+        tracing::warn!(status = status.as_u16(), "provider usage limit reached");
+        return ZhermexError::Provider(format!("usage limit reached (HTTP 429): {message}"));
+    }
+
+    tracing::warn!(
+        status = status.as_u16(),
+        "LLM provider returned non-success HTTP status"
+    );
+    ZhermexError::Provider(format!(
+        "provider returned HTTP {}: {message}",
+        status.as_u16()
+    ))
+}
+
 pub(crate) fn parse_sse_chunk(data: &str) -> Vec<Result<LlmEvent>> {
     let chunk: SseChunk = match serde_json::from_str(data) {
         Ok(c) => c,
@@ -571,6 +685,50 @@ pub(crate) fn parse_sse_chunk(data: &str) -> Vec<Result<LlmEvent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_error_message_from_provider_flavors() {
+        assert_eq!(
+            extract_provider_error_message(
+                r#"{"error":{"message":"Rate limit reached for model","type":"rate_limit_error"}}"#
+            ),
+            "Rate limit reached for model"
+        );
+        assert_eq!(
+            extract_provider_error_message(r#"{"error":"upstream overloaded"}"#),
+            "upstream overloaded"
+        );
+        assert_eq!(
+            extract_provider_error_message(r#"{"message":"usage limit reached"}"#),
+            "usage limit reached"
+        );
+        assert_eq!(
+            extract_provider_error_message("plain gateway error"),
+            "plain gateway error"
+        );
+    }
+
+    #[test]
+    fn distinguishes_quota_exhaustion_from_transient_rate_limit() {
+        assert!(is_usage_limit_exhausted(
+            "You have exceeded your usage limit for this model"
+        ));
+        assert!(is_usage_limit_exhausted("insufficient credits"));
+        assert!(is_usage_limit_exhausted("monthly quota exhausted"));
+        assert!(!is_usage_limit_exhausted(
+            "rate limit reached, please retry shortly"
+        ));
+    }
+
+    #[test]
+    fn retryable_statuses_cover_timeout_rate_limit_and_server_errors() {
+        assert!(is_retryable_status(StatusCode::TOO_MANY_REQUESTS));
+        assert!(is_retryable_status(StatusCode::REQUEST_TIMEOUT));
+        assert!(is_retryable_status(StatusCode::BAD_GATEWAY));
+        assert!(is_retryable_status(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(!is_retryable_status(StatusCode::UNAUTHORIZED));
+        assert!(!is_retryable_status(StatusCode::BAD_REQUEST));
+    }
 
     #[test]
     fn parses_reasoning_text_tool_calls_and_usage_chunks() {

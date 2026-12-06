@@ -723,6 +723,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ content }),
     }),
+  retrySession: (sessionId: string) =>
+    request<SendMessageResponse>(`/sessions/${sessionId}/retry`, { method: "POST" }),
   getSessionQueue: (sessionId: string) =>
     request<QueuedMessageRecord[]>(`/sessions/${sessionId}/queue`),
   deleteQueuedMessage: (sessionId: string, messageId: string) =>
