@@ -918,7 +918,9 @@ async fn execute_run(
     // iteration: the run ends before the model's intent is satisfied.
     let mut tool_cap_hit = false;
 
-    for iteration in 0..MAX_TOOL_ITERATIONS {
+    // Current tool-iteration limit (reloaded each turn from the profile config).
+    let mut tool_iteration_limit = MAX_TOOL_ITERATIONS;
+    for iteration in 0.. {
         if cancel.is_cancelled() {
             cancelled = true;
             break;
@@ -937,6 +939,14 @@ async fn execute_run(
         // Reload profile config each turn so agent config_patch / memory / skill changes take effect immediately
         let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())
             .unwrap_or_else(|_| initial_profile_cfg.clone());
+        tool_iteration_limit = profile_cfg
+            .tools
+            .max_tool_iterations
+            .unwrap_or(MAX_TOOL_ITERATIONS)
+            .max(1);
+        if iteration >= tool_iteration_limit {
+            break;
+        }
         let capture_content = state.config.read().await.observability.otlp.capture_content;
         let provider = resolve_provider(state, &profile_cfg).await?;
         let cron_state = state.clone();
@@ -1375,7 +1385,7 @@ async fn execute_run(
             continue;
         }
 
-        if !cancelled && !resolved_tool_calls.is_empty() && iteration + 1 == MAX_TOOL_ITERATIONS {
+        if !cancelled && !resolved_tool_calls.is_empty() && iteration + 1 == tool_iteration_limit {
             tool_cap_hit = true;
         }
 
@@ -1594,7 +1604,7 @@ async fn execute_run(
         })
     } else if tool_cap_hit {
         let error = format!(
-            "Tool iteration limit reached ({MAX_TOOL_ITERATIONS}): the model was still requesting tool calls when the run stopped."
+            "Tool iteration limit reached ({tool_iteration_limit}): the model was still requesting tool calls when the run stopped."
         );
         store.finish_run_with_metrics(
             run_id,

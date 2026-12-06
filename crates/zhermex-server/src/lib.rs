@@ -582,6 +582,139 @@ mod tests {
         );
     }
 
+    struct MockAlwaysToolCallsProvider {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl LlmProvider for MockAlwaysToolCallsProvider {
+        async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+            // Ignore background parallel title generation calls so tool turns remain deterministic.
+            if req.tools.is_empty() {
+                let events = vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Title".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                return Ok(Box::pin(futures::stream::iter(events)));
+            }
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let events = vec![
+                Ok(LlmEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some(format!("call_{n}")),
+                    name: Some("write_file".to_string()),
+                    arguments_delta: format!(r#"{{"path":"f{n}.txt","content":"x"}}"#),
+                }),
+                Ok(LlmEvent::Done {
+                    finish_reason: Some("tool_calls".to_string()),
+                }),
+            ];
+            Ok(Box::pin(futures::stream::iter(events)))
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_iteration_limit_from_profile_config_stops_run() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home.clone())
+            .unwrap()
+            .with_provider_override(Arc::new(MockAlwaysToolCallsProvider {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }));
+        std::fs::create_dir_all(home.profile("default").unwrap().root()).unwrap();
+        std::fs::write(
+            home.profile("default").unwrap().config_path(),
+            "tools:\n  max_tool_iterations: 2\n",
+        )
+        .unwrap();
+        let app = build_router(state.clone());
+
+        // Setup + session + message
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = session_json["id"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{session_id}/messages"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"loop forever"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..200 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let store = state.profile_store("default").await.unwrap();
+        let runs = store.list_runs_for_session(&session_id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "failed");
+        let error = runs[0].error.as_deref().unwrap();
+        assert!(
+            error.contains("Tool iteration limit reached (2)"),
+            "unexpected error: {error}"
+        );
+
+        // Exactly 2 tool iterations executed before the cap stopped the run.
+        let workspace = home.profile("default").unwrap().workspace_dir();
+        assert!(workspace.join("f0.txt").exists());
+        assert!(workspace.join("f1.txt").exists());
+        assert!(!workspace.join("f2.txt").exists());
+    }
+
     #[tokio::test]
     async fn crons_script_preflight_prompt_and_mcp_endpoints_work() {
         let dir = tempdir().unwrap();
