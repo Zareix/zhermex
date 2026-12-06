@@ -66,6 +66,7 @@ observability:
 
 ```yaml
 tools:
+  max_tool_iterations: 50     # nombre max de tours LLM dans la boucle tool-calling (défaut 50)
   web_fetch:
     provider: builtin          # builtin (défaut) | command | none
     command: ""                # pour provider: command (ex: "curl -sL ${URL}" ou "defuddle parse ${URL} --md")

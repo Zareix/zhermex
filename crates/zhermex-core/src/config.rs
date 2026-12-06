@@ -319,6 +319,9 @@ pub struct ContextConfig {
 pub struct ToolsConfig {
     pub web_fetch: WebFetchToolConfig,
     pub web_search: WebSearchToolConfig,
+    /// Maximum number of LLM turns in the tool-calling loop (default 50).
+    /// `None` uses the built-in default.
+    pub max_tool_iterations: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
