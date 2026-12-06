@@ -2950,7 +2950,7 @@ mod steer_tests {
                 &env.session_id,
                 None,
                 MessageRole::User,
-                &vec![ContentPart::Text {
+                &[ContentPart::Text {
                     text: "hello".to_string(),
                 }],
                 None,
@@ -2978,7 +2978,10 @@ mod steer_tests {
             .into_iter()
             .filter(|m| m.role == MessageRole::User)
             .count();
-        assert_eq!(user_messages, 1, "retry must not insert a duplicate message");
+        assert_eq!(
+            user_messages, 1,
+            "retry must not insert a duplicate message"
+        );
 
         // Clean up the spawned run (test provider hangs on its first call).
         env.state

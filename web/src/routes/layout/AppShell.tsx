@@ -7,6 +7,7 @@ import { AuthGate } from "@/components/AuthGate"
 import { ProfileFavicon } from "@/components/ProfileFavicon"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
+import { UpdateBanner } from "@/components/UpdateBanner"
 import { api, setActiveProfileSlug } from "@/lib/api"
 import { isDesktopApp } from "@/lib/desktop"
 import { versionMismatch } from "@/lib/version"
@@ -142,6 +143,7 @@ export function AppShell() {
       />
       <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
         <MobileHeader />
+        <UpdateBanner />
         {mismatchBanner}
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet />

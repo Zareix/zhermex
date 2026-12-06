@@ -11,6 +11,9 @@
     "dist": "electron-builder --publish never"
   },
   "trustedDependencies": ["electron"],
+  "dependencies": {
+    "electron-updater": "^6.6.4"
+  },
   "devDependencies": {
     "electron": "38.8.6",
     "electron-builder": "^26.0.12"
@@ -21,7 +24,11 @@
     "directories": {
       "output": "release"
     },
-    "publish": null,
+    "publish": {
+      "provider": "github",
+      "owner": "Zareix",
+      "repo": "zhermex"
+    },
     "files": ["main.cjs", "preload.cjs", "preload-onboarding.cjs", "onboarding.html", "package.json"],
     "extraResources": [
       {
@@ -35,14 +42,18 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
-      "notarize": true
+      "notarize": true,
+      "target": ["dmg", "zip"],
+      "artifactName": "zhermex-desktop-macos-${arch}.${ext}"
     },
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "artifactName": "zhermex-desktop-windows-${arch}.${ext}"
     },
     "linux": {
       "target": "AppImage",
-      "category": "Utility"
+      "category": "Utility",
+      "artifactName": "zhermex-desktop-linux-${arch}.${ext}"
     }
   }
 }
