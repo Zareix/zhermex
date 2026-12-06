@@ -6,7 +6,7 @@ Guide de référence pour tout agent travaillant sur **Zhermex** (réécriture R
 
 ## 1. Vue d'ensemble & Documentation
 
-- **Documentation vivante** : maintenir à jour [docs/README.md](./docs/README.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) et [docs/ROADMAP.md](./docs/ROADMAP.md) à chaque phase (conçue pour servir de wiki et être lisible par l'agent lui-même).
+- **Documentation vivante** : maintenir à jour [docs/README.md](./docs/README.md) et [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) à chaque phase (conçue pour servir de wiki et être lisible par l'agent lui-même).
 - **Objectif** : binaire Rust autonome (webapp embarquée via `rust-embed`, SQLite embarqué WAL + FTS5), pas de bots messagerie (Telegram/Discord/etc.), pas de navigateur embarqué (délégué aux MCP ex: `bladebro`).
 
 ---
@@ -114,4 +114,4 @@ Avant de considérer une feature terminée :
 1. **Build & checks** : exécuter `just build-web && just fmt && just check && just test && just build-debug`.
 2. **Test navigateur obligatoire avec screenshots** : tester chaque nouvelle feature dans le navigateur (via les outils `preview_*` de T3 Code : desktop + viewport mobile, thèmes light/dark, flux interactif complet et vérification 0 erreur console/réseau), et **toujours sauvegarder (`save: true`) puis inclure des screenshots du résultat** directement dans la réponse finale (`![description](/chemin/absolu/vers/screenshot.png)`). Idem pour toute vérification live sur simulateur/émulateur mobile (`device_screenshot`).
    - Si le navigateur T3 ne peut pas se lancer sur l'hôte courant (ex: bibliothèques système absentes sur NixOS), **signaler clairement le blocage** et exécuter un test end-to-end live complet (HTTP + SSE + persistence) contre le binaire compilé.
-3. **Documentation & Git** : mettre à jour `docs/ROADMAP.md` (et `docs/` si l'architecture/API évolue), puis faire un commit clair et pousser quand demandé.
+3. **Documentation & Git** : mettre à jour `docs/` (README, ARCHITECTURE si l'architecture/API évolue), puis faire un commit clair et pousser quand demandé.
