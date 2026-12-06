@@ -648,7 +648,9 @@ mod tests {
             .await
             .unwrap();
         let setup_json: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         let token = setup_json["token"].as_str().unwrap().to_string();
@@ -665,7 +667,9 @@ mod tests {
             .await
             .unwrap();
         let session_json: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap(),
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
         )
         .unwrap();
         let session_id = session_json["id"].as_str().unwrap().to_string();
