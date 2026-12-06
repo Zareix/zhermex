@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BotAvatarView } from "app-botavatar";
 import { SelectableText } from "app-selectabletext";
 import { ThinkingOrbView } from "app-thinkingorb";
 import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
@@ -38,7 +39,7 @@ import { ToolIcon } from "../components/ToolIcon";
 import { useAuth } from "../context/AuthContext";
 import { chatBridge } from "../lib/chatBridge";
 import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
-import { orbStateForTool } from "../lib/profileAvatar";
+import { orbStateForTool, profileAvatarOf } from "../lib/profileAvatar";
 import {
   collectCommittedToolCallIds,
   filterUncommittedLiveToolCalls,
@@ -394,6 +395,12 @@ export function ChatScreen({ route }: ChatScreenProps) {
     liveUncommittedTools.length > 0 ||
     stream.text.length > 0;
 
+  // Pristine new chat: greet like the web empty state (avatar + brand + tagline)
+  // instead of a chat list. Any content, loading or error falls back to the list.
+  const showGreeting =
+    !sessionId && !loading && messages.length === 0 && !showLiveAssistant && !(error ?? stream.error);
+  const greetingAvatar = showGreeting ? profileAvatarOf(activeProfile) : undefined;
+
   // Live turn timer: one tick per second while a run is active.
   useEffect(() => {
     if (!stream.isRunning) return;
@@ -457,10 +464,10 @@ export function ChatScreen({ route }: ChatScreenProps) {
       rows.push({
         type: "empty",
         key: "empty",
-        data: {
-          title: session?.title || "New conversation",
-          subtitle: "Ask anything — detached agent runs stream live over SSE.",
-        },
+        data: sessionId
+          ? // Existing empty session: same line as the web chat view.
+            { title: "", subtitle: "Send a message to start this conversation." }
+          : { title: "New conversation", subtitle: "Ask anything — detached agent runs stream live over SSE." },
       });
     } else {
       for (const msg of messages) {
@@ -1026,15 +1033,17 @@ export function ChatScreen({ route }: ChatScreenProps) {
       ),
       empty: ({ item }) => (
         <View layout={{ paddingVertical: 72, paddingHorizontal: 28, alignItems: "center" }}>
-          <Text fontSize={19} fontWeight="semibold" color={colors.text} textAlign="center">
-            {item.data.title}
-          </Text>
+          {item.data.title ? (
+            <Text fontSize={19} fontWeight="semibold" color={colors.text} textAlign="center">
+              {item.data.title}
+            </Text>
+          ) : null}
           <Text
             fontSize={14}
             lineHeight={20}
             color={colors.textMuted}
             textAlign="center"
-            layout={{ marginTop: 8 }}
+            layout={{ marginTop: item.data.title ? 8 : 0 }}
           >
             {item.data.subtitle}
           </Text>
@@ -1077,18 +1086,59 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
-      <List
-        dataSource={dataSource}
-        renderers={renderers}
-        anchorItem={anchorItem}
-        estimatedItemSize={72}
-        contentPadding={{
-          top: insets.top + 8,
-          bottom: composerBottom + 116,
-        }}
-        gestureRecognizers={dismissKeyboardTap}
-        layout={{ flex: 1 }}
-      />
+      {showGreeting ? (
+        // Web parity: the empty chat greets with the profile's bot, the brand
+        // and the tagline, centered above the composer.
+        <View
+          layout={{
+            flex: 1,
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: 28,
+            // Bias upward: the composer overlays the bottom of the screen, so
+            // the raw center sits visually too low.
+            paddingBottom: 120,
+          }}
+          gestureRecognizers={dismissKeyboardTap}
+        >
+          {greetingAvatar ? (
+            <BotAvatarView
+              botType={greetingAvatar.bot}
+              color={greetingAvatar.color}
+              shading={greetingAvatar.shading}
+              face={greetingAvatar.face}
+              state="default"
+              size={72}
+              layout={{ width: 72, height: 72, marginBottom: 10 }}
+            />
+          ) : null}
+          <Text fontSize={34} fontWeight="semibold" color={colors.text} textAlign="center">
+            Zhermex
+          </Text>
+          <Text
+            fontSize={15}
+            lineHeight={20}
+            color={colors.textMuted}
+            textAlign="center"
+            layout={{ marginTop: 8 }}
+          >
+            Ask anything and zhermex will get it done.
+          </Text>
+        </View>
+      ) : (
+        <List
+          dataSource={dataSource}
+          renderers={renderers}
+          anchorItem={anchorItem}
+          estimatedItemSize={72}
+          contentPadding={{
+            top: insets.top + 8,
+            bottom: composerBottom + 116,
+          }}
+          gestureRecognizers={dismissKeyboardTap}
+          layout={{ flex: 1 }}
+        />
+      )}
 
       <View
         layout={{
