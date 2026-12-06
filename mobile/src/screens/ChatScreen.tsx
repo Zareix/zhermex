@@ -162,9 +162,12 @@ export function ChatScreen({ route }: ChatScreenProps) {
   );
   const [error, setError] = useState<string | null>(null);
   const [anchorEpoch, setAnchorEpoch] = useState(1);
+  // Auto-follow state: false while the user scrolled away from the live bottom.
+  const [following, setFollowing] = useState(true);
   const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
 
   const inputRef = useRef<NativeTextInput | null>(null);
+  const followTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handledNonceRef = useRef<string | undefined>(undefined);
   const handleSendRef = useRef<(() => void) | null>(null);
   const handleQueueRef = useRef<(() => void) | null>(null);
@@ -191,6 +194,29 @@ export function ChatScreen({ route }: ChatScreenProps) {
       [blockId]: !prev[blockId],
     }));
   }, []);
+
+  // Bottom tracking from the native list (issue #34): leaving the bottom pauses
+  // follow; returning re-arms the anchor silently. Debounced so keyboard or
+  // layout transients never flip the state (they made the button blink).
+  const handleBottomChange = useCallback((atBottom: boolean) => {
+    if (followTimerRef.current !== null) clearTimeout(followTimerRef.current);
+    followTimerRef.current = setTimeout(() => {
+      followTimerRef.current = null;
+      setFollowing(atBottom);
+      if (atBottom) setAnchorEpoch((e) => e + 1);
+    }, 200);
+  }, []);
+
+  const resumeFollow = useCallback(() => {
+    setFollowing(true);
+    setAnchorEpoch((e) => e + 1);
+  }, []);
+
+  const resumeTap = useMemo(() => {
+    const tap = new TapGestureRecognizer();
+    tap.onTap = resumeFollow;
+    return [tap];
+  }, [resumeFollow]);
 
   const loadDefaultModel = useCallback(() => {
     void zhermexApi
@@ -235,6 +261,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
     setInitialRunStartedAt(null);
     setPendingModelOverride(null);
     setLoading(false);
+    setFollowing(true);
     setDraft("");
     inputRef.current?.setText("");
     navigation.setOptions({ title: "New chat" });
@@ -276,6 +303,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         }
         if (bumpAnchor) {
           setAnchorEpoch((e) => e + 1);
+          setFollowing(true);
         }
         setError(null);
       } catch (err) {
@@ -642,6 +670,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         optimisticId = optimisticMessage.id;
         setMessages((prev) => [...prev, optimisticMessage]);
         setAnchorEpoch((e) => e + 1);
+        setFollowing(true);
 
         if (runningRef.current && targetSessionId) {
           // Steer the active run instead of failing with 409 (issue #16).
@@ -1135,6 +1164,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
             top: insets.top + 8,
             bottom: composerBottom + 116,
           }}
+          onBottomChange={handleBottomChange}
           gestureRecognizers={dismissKeyboardTap}
           layout={{ flex: 1 }}
         />
@@ -1148,6 +1178,31 @@ export function ChatScreen({ route }: ChatScreenProps) {
           bottom: composerBottom,
         }}
       >
+        {!following && !showGreeting ? (
+          <View layout={{ alignItems: "center", marginBottom: 10 }}>
+            <LiquidGlassView
+              interactive
+              style={{
+                cornerRadius: 20,
+                background: glassCardFallback,
+              }}
+              layout={{
+                width: 40,
+                height: 40,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+              gestureRecognizers={resumeTap}
+            >
+              <Image
+                image={arrowUpIcon}
+                resizeMode="contain"
+                layout={{ width: 18, height: 18 }}
+                style={{ tintColor: colors.text, rotate: 180 }}
+              />
+            </LiquidGlassView>
+          </View>
+        ) : null}
         <LiquidGlassView
           effect="regular"
           style={{
