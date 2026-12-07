@@ -28,8 +28,22 @@ import { useAuth } from '../context/AuthContext'
 import type { ChatStackParamList } from '../navigation/types'
 import { useTheme } from '../theme'
 
+const STALE_SESSION_MS = 24 * 60 * 60 * 1000
+
+type SessionAvatarState = 'working' | 'default' | 'sleeping'
+
+function sessionAvatarState(session: SessionListItem, nowMs: number): SessionAvatarState {
+  if (session.is_running) return 'working'
+  const updatedAt = Date.parse(session.updated_at)
+  if (!Number.isNaN(updatedAt) && nowMs - updatedAt > STALE_SESSION_MS) {
+    return 'sleeping'
+  }
+  return 'default'
+}
+
 type SessionRowData = {
   session: SessionListItem
+  avatarState: SessionAvatarState
   subtitle: string
   relativeTime: string
   showDivider: boolean
@@ -87,6 +101,7 @@ function groupSessions(
   }
 
   const rows: ListItem<SessionRows>[] = []
+  const nowMs = Date.now()
   let currentBucket: string | null = null
 
   for (let i = 0; i < items.length; i += 1) {
@@ -121,6 +136,7 @@ function groupSessions(
       key: session.id,
       data: {
         session,
+        avatarState: sessionAvatarState(session, nowMs),
         subtitle,
         relativeTime: formatRelativeTime(session.updated_at),
         showDivider,
@@ -213,13 +229,7 @@ function SessionRow({
               color={avatar.color}
               shading={avatar.shading}
               face={avatar.face}
-              state={
-                session.is_running
-                  ? 'working'
-                  : session.source === 'cron'
-                    ? 'sleeping'
-                    : 'default'
-              }
+              state={row.avatarState}
               size={30}
               layout={{ width: 30, height: 30 }}
             />
@@ -358,6 +368,7 @@ function createSessionsSource() {
         a.data.session.id === b.data.session.id &&
         a.data.session.title === b.data.session.title &&
         a.data.session.is_running === b.data.session.is_running &&
+        a.data.avatarState === b.data.avatarState &&
         a.data.subtitle === b.data.subtitle &&
         a.data.relativeTime === b.data.relativeTime &&
         a.data.showDivider === b.data.showDivider,
