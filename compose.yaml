@@ -17,18 +17,14 @@ services:
       ZHERMEX_LOG: zhermex=info
       # Optionnel : logs structurés en JSON (compact par défaut)
       # ZHERMEX_LOG_FORMAT: json
-      # Optionnel : outils installés automatiquement au démarrage via mise
-      # ZHERMEX_TOOLS: "bun@latest node@22"
+      # Optionnel : outils/MCP installés et maintenus à jour au démarrage via mise
+      # (persistés dans /data/mise ; supporte les backends github:, npm:, etc.)
+      # ZHERMEX_TOOLS: "bun@latest node@22 github:dondai44423/bladebro@latest npm:@karakeep/mcp@latest"
       # Optionnel : paquets Debian système (ex: chromium pour le MCP bladebro).
       # Nécessite de démarrer le conteneur en root (user: "0:0") : l'entrypoint
       # installe les paquets puis abandonne les privilèges vers l'UID 1000.
       # ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation"
       # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
-      # Optionnel : paquets npm installés au démarrage via bun dans /data/tools
-      # (persistés sur le volume). Les binaires natifs (ex: bladebro) sont liés
-      # directement dans tools/bin : zéro overhead de wrapper bunx/node.
-      # ZHERMEX_BUN_PACKAGES: "bladebro donsetch @karakeep/mcp"
-      # ZHERMEX_BUN_PACKAGES_FILE: /data/bun-packages.txt
     # user: "0:0"  # requis uniquement pour ZHERMEX_APT_PACKAGES(_FILE)
     volumes:
       - zhermex_data:/data

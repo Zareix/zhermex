@@ -64,9 +64,12 @@ ENV ZHERMEX_HOME=/data \
     ZHERMEX_BIND=0.0.0.0:8787 \
     ZHERMEX_LOG=zhermex=info \
     MALLOC_ARENA_MAX=2 \
+    MISE_DATA_DIR=/data/mise \
+    MISE_CACHE_DIR=/data/mise/cache \
+    MISE_STATE_DIR=/data/mise/state \
     MISE_TRUSTED_CONFIG_PATHS=/data \
     MISE_YES=1 \
-    PATH="/home/zhermex/.local/share/mise/shims:/home/zhermex/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    PATH="/data/mise/shims:/home/zhermex/.local/share/mise/shims:/home/zhermex/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 EXPOSE 8787
 VOLUME ["/data"]

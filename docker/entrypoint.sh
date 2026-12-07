@@ -74,14 +74,23 @@ if [ -n "${ZHERMEX_APT_PACKAGES:-}${ZHERMEX_APT_PACKAGES_FILE:-}" ] &&
 	log "warning: start it with user: \"0:0\" (privileges are dropped after installation)"
 fi
 
+MISE_DATA_DIR="${MISE_DATA_DIR:-${ZHERMEX_HOME}/mise}"
+MISE_CACHE_DIR="${MISE_CACHE_DIR:-${MISE_DATA_DIR}/cache}"
+MISE_STATE_DIR="${MISE_STATE_DIR:-${MISE_DATA_DIR}/state}"
 MISE_CONFIG_DIR="${MISE_CONFIG_DIR:-${HOME:-/home/zhermex}/.config/mise}"
 MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:-${ZHERMEX_HOME}}"
+MISE_YES="${MISE_YES:-1}"
 
 if [ -n "${ZHERMEX_MISE_CONFIG:-}" ]; then
 	MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS}:${ZHERMEX_MISE_CONFIG}"
 fi
 
-export ZHERMEX_HOME MISE_CONFIG_DIR MISE_TRUSTED_CONFIG_PATHS
+case ":${PATH}:" in
+*":${MISE_DATA_DIR}/shims:"*) ;;
+*) PATH="${MISE_DATA_DIR}/shims:${PATH}" ;;
+esac
+
+export ZHERMEX_HOME MISE_DATA_DIR MISE_CACHE_DIR MISE_STATE_DIR MISE_CONFIG_DIR MISE_TRUSTED_CONFIG_PATHS MISE_YES PATH
 
 is_serve=0
 for arg in "$@"; do
@@ -128,6 +137,12 @@ sync_mise_tools() {
 
 	if has_mise_config; then
 		mise install --yes
+		# Met à jour les specs flottantes (`latest`, ranges) et supprime
+		# immédiatement les versions remplacées, sans bloquer le boot si offline.
+		if ! mise upgrade --yes --prune; then
+			log "warning: mise upgrade failed, keeping currently installed tool versions"
+		fi
+		mise prune --yes --tools || true
 		mise reshim
 		return 0
 	fi
@@ -135,128 +150,10 @@ sync_mise_tools() {
 	return 1
 }
 
-# Collecte les paquets npm demandés via :
-#   - ZHERMEX_BUN_PACKAGES      : liste séparée par espaces et/ou virgules
-#   - ZHERMEX_BUN_PACKAGES_FILE : un paquet par ligne ('#' pour les commentaires)
-requested_bun_packages() {
-	packages=""
-
-	if [ -n "${ZHERMEX_BUN_PACKAGES:-}" ]; then
-		packages="$(printf '%s' "${ZHERMEX_BUN_PACKAGES}" | tr ',' ' ')"
-	fi
-
-	bun_file="${ZHERMEX_BUN_PACKAGES_FILE:-}"
-	if [ -n "${bun_file}" ] && [ -f "${bun_file}" ]; then
-		from_file="$(sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "${bun_file}" | tr '\n' ' ')"
-		packages="${packages} ${from_file}"
-	fi
-
-	printf '%s' "${packages}" | tr -s '[:space:]' ' ' | sed -e 's/^ *//' -e 's/ *$//'
-}
-
-# Vérifie qu'un fichier est un binaire ELF natif exécutable, sans dépendre de
-# `file` : magic ELF (7f 45 4c 46) sur les 4 premiers octets.
-is_elf_binary() {
-	[ -f "$1" ] && [ -x "$1" ] || return 1
-	[ "$(od -An -tx1 -N4 "$1" | tr -d ' \n')" = "7f454c46" ]
-}
-
-# Exécute bun via mise si une config mise existe (bun installé via
-# ZHERMEX_TOOLS / mise.toml), sinon bun directement depuis le PATH.
-bun_cmd() {
-	if has_mise_config && mise exec -- bun --version >/dev/null 2>&1; then
-		mise exec -- bun "$@"
-	elif command -v bun >/dev/null 2>&1; then
-		bun "$@"
-	else
-		return 1
-	fi
-}
-
-prepend_tools_path() {
-	# mise exec ne place en tête du PATH que ses propres shims : tools/bin
-	# reste accessible pour bladebro, donsetch, karakeep-mcp, etc.
-	case ":${PATH}:" in
-	*":${tools_dir}/bin:"*) ;;
-	*) PATH="${tools_dir}/bin:${PATH}" ;;
-	esac
-	export PATH
-}
-
-# Installe les paquets npm déclarés dans ${ZHERMEX_BUN_TOOLS_DIR} (persisté sur
-# /data par défaut) via bun, puis lie chaque entrée de node_modules/.bin dans
-# tools/bin : binaire ELF natif si disponible (élimine les wrappers bunx ET
-# node), sinon lien vers le shim JS standard (élimine seulement bunx).
-# Un fingerprint (paquets + arch) permet de sauter l'installation au boot.
-sync_bun_packages() {
-	tools_dir="${ZHERMEX_BUN_TOOLS_DIR:-${ZHERMEX_HOME}/tools}"
-	packages="$(requested_bun_packages)"
-
-	if [ -d "${tools_dir}/bin" ]; then
-		prepend_tools_path
-	fi
-	[ -n "${packages}" ] || return 0
-
-	if ! bun_cmd --version >/dev/null 2>&1; then
-		log "warning: bun is not available (add it via ZHERMEX_TOOLS or a mise.toml), skipping bun packages: ${packages}"
-		return 0
-	fi
-
-	fingerprint="$(printf '%s' "${packages}|$(uname -m)" | sha256sum | awk '{print $1}')"
-	marker="${tools_dir}/.bun-packages.sha256"
-	if [ -f "${marker}" ] && [ "$(cat "${marker}")" = "${fingerprint}" ] &&
-		[ -d "${tools_dir}/node_modules" ] && [ -d "${tools_dir}/bin" ]; then
-		log "bun packages already installed: ${packages}"
-		return 0
-	fi
-
-	log "installing bun packages: ${packages}"
-	mkdir -p "${tools_dir}"
-	# package.json minimal réécrit à chaque sync : retirer un paquet de
-	# ZHERMEX_BUN_PACKAGES le supprime déclarativement au prochain démarrage.
-	printf '{"name":"zhermex-tools","private":true}\n' >"${tools_dir}/package.json"
-	# shellcheck disable=SC2086
-	bun_cmd add --cwd "${tools_dir}" ${packages}
-
-	arch="$(uname -m)"
-	case "${arch}" in
-	x86_64) arch="x64" ;;
-	aarch64 | arm64) arch="arm64" ;;
-	esac
-
-	rm -rf "${tools_dir:?}/bin"
-	mkdir -p "${tools_dir}/bin"
-	for f in "${tools_dir}"/node_modules/.bin/*; do
-		[ -e "$f" ] || continue
-		name="$(basename "$f")"
-		candidate=""
-		for c in \
-			"${tools_dir}/node_modules/${name}-linux-${arch}/${name}" \
-			"${tools_dir}/node_modules/${name}/binaries/${name}"; do
-			if is_elf_binary "$c"; then
-				candidate="$c"
-				break
-			fi
-		done
-		if [ -n "${candidate}" ]; then
-			ln -sfn "${candidate}" "${tools_dir}/bin/${name}"
-			log "linked native binary: ${name} -> ${candidate}"
-		else
-			ln -sfn "$f" "${tools_dir}/bin/${name}"
-		fi
-	done
-
-	printf '%s' "${fingerprint}" >"${marker}"
-	prepend_tools_path
-	log "bun packages installed"
-}
-
 if [ "$is_serve" -eq 1 ]; then
 	if sync_mise_tools; then
-		sync_bun_packages
 		exec mise exec -- /usr/local/bin/zhermex "$@"
 	fi
-	sync_bun_packages
 fi
 
 exec /usr/local/bin/zhermex "$@"
