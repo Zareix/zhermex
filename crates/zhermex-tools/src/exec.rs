@@ -68,6 +68,7 @@ impl Tool for TerminalTool {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(&parsed.command).current_dir(&cwd);
         apply_profile_env(&mut cmd, &self.profile_env);
+        set_own_process_group(&mut cmd);
 
         run_command_streaming(
             cmd,
@@ -126,6 +127,7 @@ impl Tool for ExecuteCodeTool {
         cmd.args(["run", "python", "-c", &parsed.code])
             .current_dir(&ctx.workspace_dir);
         apply_profile_env(&mut cmd, &self.profile_env);
+        set_own_process_group(&mut cmd);
 
         run_command_streaming(
             cmd,
@@ -141,6 +143,30 @@ fn apply_profile_env(cmd: &mut Command, profile_env: &BTreeMap<String, String>) 
     for (k, v) in profile_env {
         cmd.env(k, interpolate_env(v));
     }
+}
+
+/// Runs the command in its own process group so grandchildren (e.g. `sh -c
+/// "cmd1 | cmd2"`) can be killed together on timeout/cancellation.
+fn set_own_process_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+}
+
+/// Kills the child's whole process group (pgid == child pid because of
+/// `set_own_process_group`). No `libc`/`nix` dep in this crate, so the group
+/// signal goes through the standard `kill` utility, falling back to
+/// `child.kill()` (leader only) if it is unavailable.
+async fn kill_process_group(child: &mut tokio::process::Child, pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        let _ = Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
 }
 
 async fn run_command_streaming(
@@ -165,6 +191,7 @@ async fn run_command_streaming(
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let child_pid = child.id();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
     if let Some(out) = stdout {
@@ -194,17 +221,23 @@ async fn run_command_streaming(
         tokio::select! {
             _ = ctx.cancel.cancelled() => {
                 cancelled = true;
-                let _ = child.kill().await;
+                kill_process_group(&mut child, child_pid).await;
                 break;
             }
             _ = &mut deadline => {
                 timed_out = true;
-                let _ = child.kill().await;
+                kill_process_group(&mut child, child_pid).await;
                 break;
             }
             maybe_chunk = rx.recv() => {
                 match maybe_chunk {
                     Some(chunk) => {
+                        // Both sinks full: just drain the pipe instead of
+                        // decoding/allocating anything more.
+                        if emitted >= max_output_bytes && combined.len() >= max_output_bytes {
+                            truncated = true;
+                            continue;
+                        }
                         if emitted < max_output_bytes {
                             let remaining = max_output_bytes - emitted;
                             let cut = char_boundary(&chunk, remaining);
@@ -311,7 +344,7 @@ fn take_decoded(pending: &mut Vec<u8>) -> String {
 }
 
 /// Largest char boundary `<= max` (never slices mid-character).
-fn char_boundary(s: &str, max: usize) -> usize {
+pub(crate) fn char_boundary(s: &str, max: usize) -> usize {
     let mut i = max.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
         i -= 1;

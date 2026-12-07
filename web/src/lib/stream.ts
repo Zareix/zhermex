@@ -86,6 +86,12 @@ export function useSessionStream({
   }))
   const initialRunStartedAtRef = useRef(initialRunStartedAt)
   initialRunStartedAtRef.current = initialRunStartedAt
+  // Replay cursor / active run live in refs: `["session", id]` refetches must not
+  // tear down the connected SSE stream just to re-seed them.
+  const initialAfterSeqRef = useRef(initialAfterSeq)
+  initialAfterSeqRef.current = initialAfterSeq
+  const initialActiveRunIdRef = useRef(initialActiveRunId)
+  initialActiveRunIdRef.current = initialActiveRunId
 
   const onSettledRef = useRef(onRunSettled)
   onSettledRef.current = onRunSettled
@@ -102,18 +108,77 @@ export function useSessionStream({
     if (!enabled) return
 
     let cancelled = false
-    let cursorSeq = initialAfterSeq
-    let trackedRunId: string | null = initialActiveRunId
+    let cursorSeq = initialAfterSeqRef.current
+    let trackedRunId: string | null = initialActiveRunIdRef.current
     let retryMs = 500
+    let permanentlyStopped = false
     let abortController: AbortController | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 
     setState({
       ...INITIAL_STATE,
-      isRunning: Boolean(initialActiveRunId),
-      activeRunId: initialActiveRunId,
-      runStartedAt: initialActiveRunId ? initialRunStartedAtRef.current : null,
+      isRunning: Boolean(trackedRunId),
+      activeRunId: trackedRunId,
+      runStartedAt: trackedRunId ? initialRunStartedAtRef.current : null,
     })
+
+    // Delta events arrive per token: buffer them and apply once per animation
+    // frame. Structural events flush first so ordering stays exact.
+    const MAX_PENDING_CHARS = 64_000
+    const pending = {
+      thinking: "",
+      text: "",
+      toolOutput: new Map<string, string>(),
+      runId: null as string | null,
+      raf: 0,
+    }
+
+    const applyPending = () => {
+      if (pending.raf) {
+        cancelAnimationFrame(pending.raf)
+        pending.raf = 0
+      }
+      const { thinking, text, runId } = pending
+      const toolOutput = pending.toolOutput
+      pending.thinking = ""
+      pending.text = ""
+      pending.toolOutput = new Map()
+      pending.runId = null
+      if (!thinking && !text && toolOutput.size === 0) return
+
+      setState((prev) => {
+        const fresh = prev.lastCommittedId !== null
+        const baseTools = fresh ? [] : prev.toolCalls
+        return {
+          ...prev,
+          isRunning: true,
+          activeRunId: runId ?? prev.activeRunId,
+          thinking: (fresh ? "" : prev.thinking) + thinking,
+          text: (fresh ? "" : prev.text) + text,
+          toolCalls:
+            toolOutput.size === 0
+              ? baseTools
+              : baseTools.map((t) => {
+                  const chunk = toolOutput.get(t.id)
+                  return chunk ? { ...t, output: t.output + chunk } : t
+                }),
+          lastCommittedId: null,
+        }
+      })
+    }
+
+    const schedulePendingFlush = () => {
+      if (pending.thinking.length + pending.text.length > MAX_PENDING_CHARS) {
+        applyPending()
+        return
+      }
+      if (!pending.raf) {
+        pending.raf = requestAnimationFrame(() => {
+          pending.raf = 0
+          applyPending()
+        })
+      }
+    }
 
     const handleEvent = (ev: SessionEvent) => {
       if (ev.seq <= cursorSeq) return
@@ -131,6 +196,7 @@ export function useSessionStream({
 
       switch (ev.type) {
         case "run_started":
+          applyPending()
           trackedRunId = ev.run_id
           setState((prev) => ({
             isRunning: true,
@@ -145,24 +211,17 @@ export function useSessionStream({
           }))
           break
         case "thinking_delta":
-          setState((prev) =>
-            nextTurnState(prev, {
-              isRunning: true,
-              activeRunId: ev.run_id,
-              thinking: (prev.lastCommittedId === null ? prev.thinking : "") + ev.delta,
-            }),
-          )
+          pending.thinking += ev.delta
+          pending.runId = ev.run_id
+          schedulePendingFlush()
           break
         case "text_delta":
-          setState((prev) =>
-            nextTurnState(prev, {
-              isRunning: true,
-              activeRunId: ev.run_id,
-              text: (prev.lastCommittedId === null ? prev.text : "") + ev.delta,
-            }),
-          )
+          pending.text += ev.delta
+          pending.runId = ev.run_id
+          schedulePendingFlush()
           break
         case "tool_started":
+          applyPending()
           setState((prev) =>
             nextTurnState(prev, {
               isRunning: true,
@@ -183,14 +242,14 @@ export function useSessionStream({
           )
           break
         case "tool_output":
-          setState((prev) => ({
-            ...prev,
-            toolCalls: prev.toolCalls.map((t) =>
-              t.id === ev.tool_call_id ? { ...t, output: t.output + ev.chunk } : t,
-            ),
-          }))
+          pending.toolOutput.set(
+            ev.tool_call_id,
+            (pending.toolOutput.get(ev.tool_call_id) ?? "") + ev.chunk,
+          )
+          schedulePendingFlush()
           break
         case "tool_finished":
+          applyPending()
           setState((prev) => ({
             ...prev,
             toolCalls: prev.toolCalls.map((t) =>
@@ -205,6 +264,7 @@ export function useSessionStream({
           }))
           break
         case "message_committed":
+          applyPending()
           // Freeze the turn buffers: the live block stays visible until the
           // committed message renders (refetch), then swaps in the same commit.
           setState((prev) => ({ ...prev, lastCommittedId: ev.message_id }))
@@ -229,6 +289,7 @@ export function useSessionStream({
           break
         case "run_completed":
         case "run_cancelled":
+          applyPending()
           trackedRunId = null
           setState((prev) => ({
             ...prev,
@@ -248,6 +309,7 @@ export function useSessionStream({
           onSettledRef.current()
           break
         case "run_failed":
+          applyPending()
           trackedRunId = null
           setState((prev) => ({
             ...prev,
@@ -281,6 +343,11 @@ export function useSessionStream({
         )
 
         if (!res.ok || !res.body) {
+          // Auth/session errors will never succeed on retry: stop the loop
+          // instead of hammering the server every backoff tick.
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
+            permanentlyStopped = true
+          }
           throw new Error(`Stream HTTP ${res.status}`)
         }
 
@@ -320,7 +387,7 @@ export function useSessionStream({
       }
 
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- set by the cleanup closure
-      if (cancelled) return
+      if (cancelled || permanentlyStopped) return
       reconnectTimer = setTimeout(() => {
         retryMs = Math.min(retryMs * 2, 5000)
         void connect()
@@ -328,7 +395,7 @@ export function useSessionStream({
     }
 
     const triggerImmediateReconnect = () => {
-      if (cancelled || document.visibilityState === "hidden") return
+      if (cancelled || permanentlyStopped || document.visibilityState === "hidden") return
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
@@ -344,12 +411,13 @@ export function useSessionStream({
 
     return () => {
       cancelled = true
+      if (pending.raf) cancelAnimationFrame(pending.raf)
       if (reconnectTimer) clearTimeout(reconnectTimer)
       abortController?.abort()
       window.removeEventListener("online", triggerImmediateReconnect)
       document.removeEventListener("visibilitychange", triggerImmediateReconnect)
     }
-  }, [sessionId, enabled, initialAfterSeq, initialActiveRunId])
+  }, [sessionId, enabled])
 
   return state
 }

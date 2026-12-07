@@ -9,12 +9,11 @@ pub mod state;
 pub mod telemetry;
 
 use axum::{Router, middleware};
+pub use state::AppState;
 use tokio::net::TcpListener;
 use tower_http::compression::CompressionLayer;
 use utoipa::OpenApi as _;
 use zhermex_core::{HomeLayout, Result, ZhermexError};
-
-pub use state::AppState;
 
 /// Render the OpenAPI 3.1 specification as pretty-printed JSON.
 pub fn openapi_json_pretty() -> Result<String> {
@@ -46,16 +45,51 @@ pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()
         state.config.read().await.server.bind.clone()
     };
 
-    let app = build_router(state);
+    let app = build_router(state.clone());
     let listener = TcpListener::bind(&bind)
         .await
         .map_err(|e| ZhermexError::Config(format!("failed to bind {bind}: {e}")))?;
 
     tracing::info!(addr = %bind, "zhermex server listening");
+
+    // Background maintenance: reaps idle MCP clients, prunes idle SSE
+    // channels, expired auth sessions, orphan uploads and checkpoints WALs.
+    let maintenance_state = state.clone();
+    let maintenance = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            maintenance_state.run_maintenance_pass().await;
+        }
+    });
+
     axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(|e| ZhermexError::Config(format!("server error: {e}")))?;
+
+    maintenance.abort();
+    // Terminate stdio MCP child processes cleanly on container stop/restart.
+    state.mcp_manager.shutdown_all().await;
     Ok(())
+}
+
+/// Resolves when SIGINT (`ctrl_c`) or SIGTERM (Unix) is received.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = term.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Debug builds only: a known `admin` / `password` login is enabled when

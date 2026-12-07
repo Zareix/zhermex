@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -86,14 +87,17 @@ impl Tool for SessionSearchTool {
                 is_error: false,
             }),
             Ok(hits) => {
+                // One batched lookup for all hit sessions instead of an N+1.
+                let session_ids: Vec<String> = hits.iter().map(|h| h.session_id.clone()).collect();
+                let sessions = self
+                    .store
+                    .get_sessions_by_ids(&session_ids)
+                    .unwrap_or_default();
                 let mut lines = Vec::with_capacity(hits.len());
                 for hit in hits {
-                    let title = self
-                        .store
-                        .get_session(&hit.session_id)
-                        .ok()
-                        .flatten()
-                        .map(|s| s.title)
+                    let title = sessions
+                        .get(&hit.session_id)
+                        .map(|s| s.title.clone())
                         .unwrap_or_else(|| "Untitled".to_string());
                     lines.push(format!(
                         "- session `{}` ({title}): {}",
@@ -193,11 +197,22 @@ impl Tool for SessionReadTool {
 pub struct SessionManageTool {
     store: ProfileStore,
     hook: Option<Arc<dyn SessionLifecycleHook>>,
+    /// Profile `uploads/` dir, so deleted sessions don't leak attachment files
+    /// on disk (mirrors the server's DELETE /sessions route).
+    uploads_dir: Option<PathBuf>,
 }
 
 impl SessionManageTool {
-    pub fn new(store: ProfileStore, hook: Option<Arc<dyn SessionLifecycleHook>>) -> Self {
-        Self { store, hook }
+    pub fn new(
+        store: ProfileStore,
+        hook: Option<Arc<dyn SessionLifecycleHook>>,
+        uploads_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            store,
+            hook,
+            uploads_dir,
+        }
     }
 }
 
@@ -585,12 +600,32 @@ impl Tool for SessionManageTool {
                     )
                     .await;
                 }
+                // Fetch attachment names BEFORE deletion: the FK sets
+                // `session_id` to NULL on delete, losing the linkage.
+                let storage_names = self
+                    .store
+                    .list_session_attachment_storage_names(&target_id)
+                    .unwrap_or_default();
                 let deleted = self.store.delete_session(&target_id)?;
                 if !deleted {
                     return Ok(ToolOutput {
                         content: format!("Session '{target_id}' could not be deleted."),
                         is_error: true,
                     });
+                }
+                // Best-effort removal of the session's attachment files from disk.
+                if let Some(dir) = &self.uploads_dir {
+                    for name in storage_names {
+                        if let Err(err) = tokio::fs::remove_file(dir.join(&name)).await
+                            && err.kind() != std::io::ErrorKind::NotFound
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                session_id = %target_id,
+                                "failed to remove session attachment file"
+                            );
+                        }
+                    }
                 }
                 Ok(ToolOutput {
                     content: format!(
@@ -659,7 +694,7 @@ mod tests {
         let hook = Arc::new(RecordingHook {
             events: Mutex::new(Vec::new()),
         });
-        let tool = SessionManageTool::new(store.clone(), Some(hook.clone()));
+        let tool = SessionManageTool::new(store.clone(), Some(hook.clone()), None);
         let ctx = ToolContext {
             profile_slug: "default".to_string(),
             workspace_dir: dir.path().to_path_buf(),

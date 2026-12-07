@@ -189,7 +189,6 @@ export function MermaidBlock({
 
   const hasDiagram = result !== null
   const showError = !isIncomplete && error !== null
-  const showStreamingFallback = isIncomplete && !hasDiagram
   const showDiagramCanvas = view === "diagram" && !showError
 
   const titleLabel = result?.type ? `mermaid · ${result.type}` : "mermaid"
@@ -244,27 +243,27 @@ export function MermaidBlock({
         </CodeBlockHeader>
 
         <div className={cn("relative", !showDiagramCanvas && "hidden")}>
-          <PeleCanvas
-            code={normalized}
-            zoom="auto"
-            visible={showDiagramCanvas}
-            className={cn(
-              "max-h-[min(70dvh,36rem)] min-h-20",
-              showStreamingFallback && "opacity-0",
-            )}
-            onResult={(next) => {
-              setResult(next)
-              setError(null)
-            }}
-            onError={(err) => {
-              setError(err)
-            }}
-          />
-          {showStreamingFallback && (
-            <div className="absolute inset-0 flex items-center justify-center gap-2 bg-card px-4 py-6 text-xs text-muted-foreground">
+          {isIncomplete ? (
+            // Streaming fence: never mount Pele on partial source (it would
+            // re-parse on every token); the diagram mounts once it is complete.
+            <div className="flex min-h-20 items-center justify-center gap-2 bg-card px-4 py-6 text-xs text-muted-foreground">
               <SpinnerGapIcon className="size-3.5 animate-spin" />
               <span>Rendering diagram…</span>
             </div>
+          ) : (
+            <PeleCanvas
+              code={normalized}
+              zoom="auto"
+              visible={showDiagramCanvas}
+              className="max-h-[min(70dvh,36rem)] min-h-20"
+              onResult={(next) => {
+                setResult(next)
+                setError(null)
+              }}
+              onError={(err) => {
+                setError(err)
+              }}
+            />
           )}
         </div>
 
@@ -304,7 +303,7 @@ export function MermaidBlock({
             </div>
           </ResponsiveDialogHeader>
           <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border bg-card">
-            {fullscreen && (
+            {fullscreen && !isIncomplete && (
               <PeleCanvas
                 code={normalized}
                 zoom={{ always: true, maxScale: 6 }}

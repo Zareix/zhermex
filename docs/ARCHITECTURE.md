@@ -143,6 +143,7 @@ $ZHERMEX_HOME/
         ├── uploads/             # Pièces jointes chat isolées par profil (UUIDv7, nettoyées à la suppression de session)
         ├── workspace/           # CWD par defaut pour terminal et execute_code
         ├── state.db             # SQLite (WAL + FTS5): sessions, messages, attachments, runs, events, crons
+        ├── .mcp-tool-cache.json # Cache des schémas MCP (empreinte SHA-256, lazy-spawn + idle-TTL)
         └── backups/             # Snapshots automatiques avant mutation config
 ```
 

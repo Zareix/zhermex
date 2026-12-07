@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 
 import { useMessageScroller } from "@/components/ui/message-scroller"
 import { type MessageRecord } from "@/lib/api"
@@ -19,13 +19,19 @@ function relativeTime(iso: string): string {
  * Vertical rail listing user prompts, T3-Code style: one compact clickable
  * marker per user message, shown only where there is spare width (xl+).
  */
-export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
+function UserMessageRailInner({ messages }: { messages: MessageRecord[] }) {
   const { scrollToMessage } = useMessageScroller()
   const [currentId, setCurrentId] = useState<string | null>(null)
   const rootRef = useRef<HTMLElement | null>(null)
 
-  const userMessages = messages.filter(
-    (m) => m.role === "user" && m.parts.some((p) => p.type === "text" && p.text.trim()),
+  // Stable identity per message list: the observer below must not tear down and
+  // re-measure on every streamed token.
+  const userMessages = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.role === "user" && m.parts.some((p) => p.type === "text" && p.text.trim()),
+      ),
+    [messages],
   )
 
   // "Current" = the last user message whose anchor has crossed the viewport top.
@@ -101,3 +107,5 @@ export function UserMessageRail({ messages }: { messages: MessageRecord[] }) {
     </nav>
   )
 }
+
+export const UserMessageRail = memo(UserMessageRailInner)

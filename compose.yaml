@@ -24,6 +24,11 @@ services:
       # installe les paquets puis abandonne les privilèges vers l'UID 1000.
       # ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation"
       # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
+      # Optionnel : paquets npm installés au démarrage via bun dans /data/tools
+      # (persistés sur le volume). Les binaires natifs (ex: bladebro) sont liés
+      # directement dans tools/bin : zéro overhead de wrapper bunx/node.
+      # ZHERMEX_BUN_PACKAGES: "bladebro donsetch @karakeep/mcp"
+      # ZHERMEX_BUN_PACKAGES_FILE: /data/bun-packages.txt
     # user: "0:0"  # requis uniquement pour ZHERMEX_APT_PACKAGES(_FILE)
     volumes:
       - zhermex_data:/data

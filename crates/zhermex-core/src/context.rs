@@ -146,10 +146,12 @@ impl<'a> ContextBuilder<'a> {
         }
 
         sections.push(format!(
-            "<runtime_environment>\nProfile: {}\nWorkspace: {}\nUTC Time: {}\n</runtime_environment>",
+            "<runtime_environment>\nProfile: {}\nWorkspace: {}\nUTC Date: {}\n</runtime_environment>",
             self.layout.slug(),
             self.layout.workspace_dir().display(),
-            chrono::Utc::now().to_rfc3339()
+            // Date only: keeps the system prompt byte-identical across
+            // tool-calling turns so upstream LLM KV/prompt caches hit.
+            chrono::Utc::now().format("%Y-%m-%d")
         ));
 
         Ok(sections.join("\n\n"))

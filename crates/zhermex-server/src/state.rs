@@ -3,14 +3,21 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use chrono::{Duration as ChronoDuration, Utc};
+use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
+use zhermex_core::config::ProviderConfig;
 use zhermex_core::traits::LlmProvider;
-use zhermex_core::{GlobalConfig, HomeLayout, Result};
+use zhermex_core::{GlobalConfig, HomeLayout, Result, ZhermexError};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
 use zhermex_tools::mcp::McpClientManager;
 
 use crate::crons::CronEngine;
 use crate::runs::RunManager;
+
+/// Cached LLM provider instances: reused `reqwest` connection pools and
+/// preserved `models_cache` across turns. Keyed by provider name, storing
+/// `(config fingerprint, Arc<dyn LlmProvider>)`.
+type ProviderCache = HashMap<String, (String, Arc<dyn LlmProvider>)>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -22,6 +29,7 @@ pub struct AppState {
     pub cron_engine: CronEngine,
     pub started_at: Instant,
     profile_stores: Arc<RwLock<HashMap<String, ProfileStore>>>,
+    provider_cache: Arc<RwLock<ProviderCache>>,
     provider_override: Option<Arc<dyn LlmProvider>>,
 }
 
@@ -29,16 +37,18 @@ impl AppState {
     pub fn init(home: HomeLayout) -> Result<Self> {
         let config = home.ensure_initialized()?;
         let global_store = GlobalStore::open(&home.global_db_path())?;
+        let mcp_manager = McpClientManager::with_profiles_dir(home.profiles_dir());
 
         let state = Self {
             home,
             config: Arc::new(RwLock::new(config)),
             global_store,
             run_manager: RunManager::new(),
-            mcp_manager: McpClientManager::new(),
+            mcp_manager,
             cron_engine: CronEngine::new(),
             started_at: Instant::now(),
             profile_stores: Arc::new(RwLock::new(HashMap::new())),
+            provider_cache: Arc::new(RwLock::new(HashMap::new())),
             provider_override: None,
         };
 
@@ -88,6 +98,85 @@ impl AppState {
         let layout = self.home.profile(slug)?;
         layout.ensure_initialized()?;
         ProfileStore::open(&layout.state_db_path())
+    }
+
+    /// Returns the cached provider for `provider_name`, rebuilding it when the
+    /// provider config fingerprint changed. The fingerprint is a SHA-256 of the
+    /// serialized config so raw secrets are not duplicated in memory.
+    pub async fn get_or_build_provider(
+        &self,
+        provider_name: &str,
+        cfg: &ProviderConfig,
+    ) -> Result<Arc<dyn LlmProvider>> {
+        let fingerprint = {
+            let serialized = serde_json::to_string(cfg).map_err(|e| {
+                ZhermexError::Config(format!("failed to serialize provider config: {e}"))
+            })?;
+            hex::encode(Sha256::digest(serialized.as_bytes()))
+        };
+
+        if let Some((fp, provider)) = self.provider_cache.read().await.get(provider_name)
+            && *fp == fingerprint
+        {
+            return Ok(provider.clone());
+        }
+
+        let built = zhermex_providers::build_provider(cfg)?;
+        self.provider_cache
+            .write()
+            .await
+            .insert(provider_name.to_string(), (fingerprint, built.clone()));
+        Ok(built)
+    }
+
+    /// Snapshot of the currently loaded profile stores (for maintenance work).
+    pub(crate) async fn loaded_profile_stores(&self) -> Vec<(String, ProfileStore)> {
+        self.profile_stores
+            .read()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    /// One maintenance pass: reap idle MCP clients, prune idle SSE channels,
+    /// prune expired sessions / orphan uploads and checkpoint the WALs.
+    pub(crate) async fn run_maintenance_pass(&self) {
+        let reaped = self
+            .mcp_manager
+            .reap_idle(std::time::Duration::from_secs(15 * 60))
+            .await;
+        if reaped > 0 {
+            tracing::info!(count = reaped, "reaped idle MCP server connections");
+        }
+        let pruned_channels = self.run_manager.prune_idle_channels().await;
+        if pruned_channels > 0 {
+            tracing::debug!(count = pruned_channels, "pruned idle session channels");
+        }
+
+        for (slug, store) in self.loaded_profile_stores().await {
+            self.prune_orphan_uploads(&slug, &store).await;
+            if let Err(err) = tokio::task::spawn_blocking({
+                let store = store.clone();
+                move || store.checkpoint_wal_passive()
+            })
+            .await
+            {
+                tracing::debug!(error = ?err, profile = %slug, "profile WAL checkpoint failed");
+            }
+        }
+
+        let global = self.global_store.clone();
+        if let Ok(Ok(expired)) = tokio::task::spawn_blocking(move || {
+            let expired = global.prune_expired_sessions()?;
+            global.checkpoint_wal_passive()?;
+            Ok::<_, ZhermexError>(expired)
+        })
+        .await
+            && expired > 0
+        {
+            tracing::debug!(count = expired, "pruned expired auth sessions");
+        }
     }
 
     pub async fn profile_store(&self, slug: &str) -> Result<ProfileStore> {

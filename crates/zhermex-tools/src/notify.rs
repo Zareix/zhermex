@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -11,22 +12,24 @@ use zhermex_core::config::{GlobalConfig, NotifierConfig, NotifierKind, interpola
 use zhermex_core::traits::{Notification, Notifier, Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
 
+const WEBHOOK_TIMEOUT_SECS: u64 = 15;
+
+/// Shared pooled HTTP client; the timeout is applied per request.
+static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .build()
+        .expect("failed to build shared notifier HTTP client")
+});
+
 /// Generic HTTP Webhook notifier — works out of the box with Bark, ntfy, Pushover, Discord, etc.
 #[derive(Debug, Clone)]
 pub struct WebhookNotifier {
-    client: reqwest::Client,
     config: NotifierConfig,
 }
 
 impl WebhookNotifier {
-    pub fn from_config(config: NotifierConfig) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| {
-                ZhermexError::Tool(format!("failed to build notifier HTTP client: {e}"))
-            })?;
-        Ok(Self { client, config })
+    pub fn from_config(config: NotifierConfig) -> Self {
+        Self { config }
     }
 
     /// Sends the notification and returns the HTTP status code on success.
@@ -75,9 +78,9 @@ impl WebhookNotifier {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         }
 
-        let mut req = self
-            .client
+        let mut req = HTTP_CLIENT
             .request(method.clone(), &resolved_url)
+            .timeout(Duration::from_secs(WEBHOOK_TIMEOUT_SECS))
             .headers(headers);
         if method != Method::GET {
             req = req.body(body_str);
@@ -103,7 +106,7 @@ impl WebhookNotifier {
 
 pub fn build_notifier(cfg: &NotifierConfig) -> Result<Arc<dyn Notifier>> {
     match cfg.kind {
-        NotifierKind::Webhook => Ok(Arc::new(WebhookNotifier::from_config(cfg.clone())?)),
+        NotifierKind::Webhook => Ok(Arc::new(WebhookNotifier::from_config(cfg.clone()))),
     }
 }
 
@@ -133,7 +136,7 @@ pub async fn send_notification_checked(
 ) -> Result<(&'static str, u16)> {
     match cfg.kind {
         NotifierKind::Webhook => {
-            let notifier = WebhookNotifier::from_config(cfg.clone())?;
+            let notifier = WebhookNotifier::from_config(cfg.clone());
             let status = notifier.send_checked(msg).await?;
             Ok(("webhook", status))
         }

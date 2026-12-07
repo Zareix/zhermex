@@ -25,5 +25,24 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        // Split heavy, rarely-changing vendors into their own cacheable chunks
+        // so the app entry stays small. Order matters: first match wins.
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor"
+          if (id.includes("node_modules/@tanstack/")) return "tanstack"
+          if (id.includes("node_modules/@base-ui/")) return "base-ui"
+          if (
+            /node_modules\/(streamdown|remark-|rehype-|micromark|mdast-|hast-|unified|unist-|vfile|devlop|bail|trough|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|character-entities|decode-named-character-reference|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|marked|remend|katex)/.test(
+              id,
+            )
+          ) {
+            return "markdown"
+          }
+        },
+      },
+    },
   },
 })

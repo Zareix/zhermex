@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -8,6 +8,7 @@ use futures::StreamExt;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use zhermex_core::config::{
@@ -25,6 +26,16 @@ const MAX_ALLOWED_CHARS: usize = 100_000;
 const MAX_DOWNLOAD_BYTES: usize = 2 * 1024 * 1024;
 const BUILTIN_FETCH_TIMEOUT_SECS: u64 = 20;
 const COMMAND_TIMEOUT_SECS: u64 = 90;
+const MAX_COMMAND_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Shared pooled HTTP client (connection reuse across tool calls); timeouts and
+/// user agents are set per request since they differ per provider.
+static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .expect("failed to build shared HTTP client")
+});
 
 /// Splits a command string into `[program, arg1, arg2, ...]`, supporting single and double quotes.
 pub fn split_command_line(input: &str) -> Vec<String> {
@@ -96,6 +107,52 @@ pub fn split_command_line(input: &str) -> Vec<String> {
     tokens
 }
 
+/// Result of running a command provider with capped stdout/stderr capture.
+struct CapturedOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// True when a stream exceeded `MAX_COMMAND_OUTPUT_BYTES` (the child was
+    /// then killed instead of being waited on forever).
+    truncated: bool,
+}
+
+/// Waits for a spawned child while capping its stdout/stderr at
+/// `MAX_COMMAND_OUTPUT_BYTES` instead of using unbounded `wait_with_output`.
+async fn collect_capped_output(
+    child: &mut tokio::process::Child,
+) -> std::io::Result<CapturedOutput> {
+    let out_fut = read_capped(child.stdout.take());
+    let err_fut = read_capped(child.stderr.take());
+    let ((stdout, out_trunc), (stderr, err_trunc)) = tokio::join!(out_fut, err_fut);
+    let truncated = out_trunc || err_trunc;
+    if truncated {
+        // The child may block writing past the cap; release it instead of
+        // waiting for the full timeout.
+        child.start_kill()?;
+    }
+    let status = child.wait().await?;
+    Ok(CapturedOutput {
+        status,
+        stdout,
+        stderr,
+        truncated,
+    })
+}
+
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>) -> (Vec<u8>, bool) {
+    let Some(reader) = reader else {
+        return (Vec::new(), false);
+    };
+    // Read one extra byte so an overrun is detectable.
+    let mut buf = Vec::new();
+    let mut limited = reader.take((MAX_COMMAND_OUTPUT_BYTES + 1) as u64);
+    let _ = limited.read_to_end(&mut buf).await;
+    let truncated = buf.len() > MAX_COMMAND_OUTPUT_BYTES;
+    buf.truncate(MAX_COMMAND_OUTPUT_BYTES);
+    (buf, truncated)
+}
+
 /// Built-in lightweight Rust HTTP GET + HTML-to-Markdown provider.
 pub struct BuiltinWebFetchProvider;
 
@@ -116,15 +173,13 @@ impl WebFetchProvider for BuiltinWebFetchProvider {
             .unwrap_or(DEFAULT_MAX_CHARS)
             .clamp(500, MAX_ALLOWED_CHARS);
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(BUILTIN_FETCH_TIMEOUT_SECS))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .user_agent("Zhermex/0.1 (+https://github.com/Zareix/zhermex)")
-            .build()
-            .map_err(|e| ZhermexError::Tool(format!("failed to build HTTP client: {e}")))?;
-
-        let req_fut = client
+        let req_fut = HTTP_CLIENT
             .get(url)
+            .timeout(Duration::from_secs(BUILTIN_FETCH_TIMEOUT_SECS))
+            .header(
+                reqwest::header::USER_AGENT,
+                "Zhermex/0.1 (+https://github.com/Zareix/zhermex)",
+            )
             .header(
                 reqwest::header::ACCEPT,
                 "text/markdown, text/html;q=0.9, application/json;q=0.8, text/plain;q=0.7, */*;q=0.5",
@@ -322,7 +377,7 @@ impl WebFetchProvider for CommandWebFetchProvider {
             cmd.env(k, interpolate_env(v));
         }
 
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(WebFetchResult {
@@ -340,14 +395,17 @@ impl WebFetchProvider for CommandWebFetchProvider {
             }
         };
 
-        let output = tokio::select! {
+        let captured = tokio::select! {
             _ = cancel.cancelled() => {
                 return Ok(WebFetchResult {
                     content: "web_fetch command cancelled".to_string(),
                     is_error: true,
                 });
             }
-            res = tokio::time::timeout(Duration::from_secs(COMMAND_TIMEOUT_SECS), child.wait_with_output()) => {
+            res = tokio::time::timeout(
+                Duration::from_secs(COMMAND_TIMEOUT_SECS),
+                collect_capped_output(&mut child),
+            ) => {
                 match res {
                     Ok(Ok(out)) => out,
                     Ok(Err(e)) => {
@@ -366,11 +424,11 @@ impl WebFetchProvider for CommandWebFetchProvider {
             }
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&captured.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&captured.stderr).trim().to_string();
 
-        if !output.status.success() {
-            let code = output
+        if !captured.status.success() && !captured.truncated {
+            let code = captured
                 .status
                 .code()
                 .map(|c| c.to_string())
@@ -397,6 +455,9 @@ impl WebFetchProvider for CommandWebFetchProvider {
         } else {
             "(empty response from web_fetch command)".to_string()
         };
+        if captured.truncated {
+            content.push_str("\n[... command output capped at 2 MiB ...]");
+        }
 
         if content.chars().count() > max_chars {
             content = content.chars().take(max_chars).collect();
@@ -841,15 +902,13 @@ pub struct BuiltinSearchProvider;
 
 impl BuiltinSearchProvider {
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-            .build()
-            .map_err(|e| ZhermexError::Tool(format!("failed to build HTTP client: {e}")))?;
-
-        let resp = client
+        let resp = HTTP_CLIENT
             .post("https://html.duckduckgo.com/html/")
+            .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
+            .header(
+                reqwest::header::USER_AGENT,
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
             .header(
                 reqwest::header::ACCEPT,
                 "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -994,14 +1053,13 @@ impl HttpSearchProvider {
             ZhermexError::Config(format!("invalid tools.web_search.method '{}'", self.method))
         })?;
 
-        let client = reqwest::Client::builder()
+        let mut req = HTTP_CLIENT
+            .request(method, &url)
             .timeout(Duration::from_secs(SEARCH_TIMEOUT_SECS))
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .user_agent("Zhermex/0.1 (+https://github.com/Zareix/zhermex)")
-            .build()
-            .map_err(|e| ZhermexError::Tool(format!("failed to build HTTP client: {e}")))?;
-
-        let mut req = client.request(method, &url);
+            .header(
+                reqwest::header::USER_AGENT,
+                "Zhermex/0.1 (+https://github.com/Zareix/zhermex)",
+            );
         let mut has_content_type = false;
         for (k, v) in &self.headers {
             if k.eq_ignore_ascii_case("content-type") {
@@ -1191,7 +1249,7 @@ impl CommandSearchProvider {
             cmd.env(k, interpolate_env(v));
         }
 
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(ToolOutput {
@@ -1209,14 +1267,17 @@ impl CommandSearchProvider {
             }
         };
 
-        let output = tokio::select! {
+        let captured = tokio::select! {
             _ = cancel.cancelled() => {
                 return Ok(ToolOutput {
                     content: "web_search command cancelled".to_string(),
                     is_error: true,
                 });
             }
-            res = tokio::time::timeout(Duration::from_secs(COMMAND_TIMEOUT_SECS), child.wait_with_output()) => {
+            res = tokio::time::timeout(
+                Duration::from_secs(COMMAND_TIMEOUT_SECS),
+                collect_capped_output(&mut child),
+            ) => {
                 match res {
                     Ok(Ok(out)) => out,
                     Ok(Err(e)) => {
@@ -1235,11 +1296,11 @@ impl CommandSearchProvider {
             }
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&captured.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&captured.stderr).trim().to_string();
 
-        if !output.status.success() {
-            let code = output
+        if !captured.status.success() && !captured.truncated {
+            let code = captured
                 .status
                 .code()
                 .map(|c| c.to_string())
@@ -1275,6 +1336,9 @@ impl CommandSearchProvider {
         } else {
             "(empty response from web_search command)".to_string()
         };
+        if captured.truncated {
+            content.push_str("\n[... command output capped at 2 MiB ...]");
+        }
         if content.chars().count() > DEFAULT_MAX_CHARS {
             content = content.chars().take(DEFAULT_MAX_CHARS).collect();
             content.push_str("\n\n[... truncated ...]");

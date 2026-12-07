@@ -1,7 +1,6 @@
-import type { ComponentProps, ReactNode } from "react"
+import { type ComponentProps, type ReactNode, Suspense, lazy } from "react"
 import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown"
 
-import { MermaidBlock } from "@/components/MermaidBlock"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -11,7 +10,13 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from "@/components/ui/code-block"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+
+// Pele (and its parsers) only ship when a Mermaid fence actually renders.
+const MermaidBlock = lazy(() =>
+  import("@/components/MermaidBlock").then((mod) => ({ default: mod.MermaidBlock })),
+)
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string") return node
@@ -92,7 +97,11 @@ function MarkdownCode({
   const raw = extractText(children).replace(/\n$/, "")
 
   if (language.toLowerCase() === "mermaid") {
-    return <MermaidBlock code={raw} isIncomplete={isIncomplete} className="my-2" />
+    return (
+      <Suspense fallback={<Skeleton className="my-2 h-24 w-full rounded-xl" />}>
+        <MermaidBlock code={raw} isIncomplete={isIncomplete} className="my-2" />
+      </Suspense>
+    )
   }
 
   return (

@@ -33,7 +33,7 @@ pub struct RunTraceContext {
     pub user_id: Option<String>,
 }
 
-const BROADCAST_CAPACITY: usize = 512;
+const BROADCAST_CAPACITY: usize = 128;
 const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 const TOOL_OUTPUT_FLUSH_INTERVAL: Duration = Duration::from_millis(80);
 const MAX_TOOL_ITERATIONS: usize = 50;
@@ -270,6 +270,62 @@ impl RunManager {
             locks.entry(key).or_default().clone()
         };
         lock.lock_owned().await
+    }
+
+    /// Drops the per-session broadcast channel and emit lock (session deleted).
+    pub async fn drop_session_channel(&self, profile_slug: &str, session_id: &str) {
+        let key = (profile_slug.to_string(), session_id.to_string());
+        self.channels.write().await.remove(&key);
+        self.emit_locks
+            .lock()
+            .expect("emit locks mutex poisoned")
+            .remove(&key);
+    }
+
+    /// Removes `key`'s channel only if nobody is subscribed and no run is
+    /// active — called after a run settles so disconnected sessions never leak.
+    async fn maybe_prune_session_channel(&self, profile_slug: &str, session_id: &str) {
+        let key = (profile_slug.to_string(), session_id.to_string());
+        if self.active_sessions.read().await.contains_key(&key) {
+            return;
+        }
+        let idle = self
+            .channels
+            .read()
+            .await
+            .get(&key)
+            .is_some_and(|tx| tx.receiver_count() == 0);
+        if idle {
+            self.drop_session_channel(profile_slug, session_id).await;
+        }
+    }
+
+    /// Prunes every idle session channel (no receivers, no active run).
+    /// Returns the number of channels removed.
+    pub async fn prune_idle_channels(&self) -> usize {
+        let active = self.active_sessions.read().await;
+        let keys: Vec<SessionKey> = self.channels.read().await.keys().cloned().collect();
+        let mut removed = 0usize;
+        for key in keys {
+            if active.contains_key(&key) {
+                continue;
+            }
+            let idle = self
+                .channels
+                .read()
+                .await
+                .get(&key)
+                .is_some_and(|tx| tx.receiver_count() == 0);
+            if idle {
+                self.channels.write().await.remove(&key);
+                self.emit_locks
+                    .lock()
+                    .expect("emit locks mutex poisoned")
+                    .remove(&key);
+                removed += 1;
+            }
+        }
+        removed
     }
 
     pub async fn cancel_session(&self, profile_slug: &str, session_id: &str) -> bool {
@@ -992,6 +1048,12 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                     .expect("steer channels mutex poisoned")
                     .remove(&key);
 
+                // Free the per-session broadcast channel when nobody is
+                // subscribed and no follow-up run is active (queue drain).
+                manager
+                    .maybe_prune_session_channel(&profile_slug, &session_id)
+                    .await;
+
                 // Drain the durable queue after a clean terminal state. Failed
                 // runs keep the queue paused for the user to retry (issue #17);
                 // after an unclean shutdown no run task exists, so nothing
@@ -1179,8 +1241,10 @@ async fn execute_run(
             .as_ref()
             .and_then(|s| s.summary_through_message_id.clone());
 
-        let history_records = store.list_messages(session_id)?;
-        let active_records = slice_active_history(&history_records, current_through_id.as_deref());
+        // Only load the active window (post-compaction) of history: the
+        // pre-compaction messages are folded into the persisted summary.
+        let active_records =
+            store.list_messages_after_id(session_id, current_through_id.as_deref())?;
         let active_history: Vec<ChatMessage> = active_records
             .iter()
             .map(MessageRecord::to_chat_message)
@@ -1192,7 +1256,7 @@ async fn execute_run(
             resolve_compaction_threshold(&profile_cfg, provider.as_ref(), model_name).await;
         let estimated_tokens = estimate_messages_tokens(&messages);
         if threshold > 0 && estimated_tokens >= threshold {
-            match find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES) {
+            match find_safe_compaction_split(&active_records, COMPACTION_KEEP_RECENT_MESSAGES) {
                 Some(split) => {
                     let compact_span = tracing::info_span!(
                         "context.compact",
@@ -1270,10 +1334,10 @@ async fn execute_run(
                             );
                             current_summary = Some(new_summary);
                             current_through_id = Some(through_id);
-                            let remaining_records = slice_active_history(
-                                &history_records,
+                            let remaining_records = store.list_messages_after_id(
+                                session_id,
                                 current_through_id.as_deref(),
-                            );
+                            )?;
                             let remaining_history: Vec<ChatMessage> = remaining_records
                                 .iter()
                                 .map(MessageRecord::to_chat_message)
@@ -2761,6 +2825,9 @@ impl SessionLifecycleHook for ServerSessionHook {
         self.manager
             .cancel_session(profile_slug, target_session_id)
             .await;
+        self.manager
+            .drop_session_channel(profile_slug, target_session_id)
+            .await;
     }
 }
 
@@ -3017,7 +3084,9 @@ async fn resolve_provider(
         ))
     })?;
 
-    zhermex_providers::build_provider(provider_cfg)
+    state
+        .get_or_build_provider(provider_name, provider_cfg)
+        .await
 }
 
 fn derive_session_title(first_message: &str) -> String {
@@ -3241,13 +3310,23 @@ pub(crate) fn estimate_session_context_tokens(
     layout: &ProfileLayout,
     session: &SessionRecord,
 ) -> Result<usize> {
-    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
     let records = store.list_messages(&session.id)?;
-    let active = slice_active_history(&records, session.summary_through_message_id.as_deref());
+    estimate_session_context_tokens_from_messages(layout, session, &records)
+}
+
+/// Same as [`estimate_session_context_tokens`] but reuses already-loaded
+/// message records (avoids a second `list_messages` round trip).
+pub(crate) fn estimate_session_context_tokens_from_messages(
+    layout: &ProfileLayout,
+    session: &SessionRecord,
+    messages: &[MessageRecord],
+) -> Result<usize> {
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let active = slice_active_history(messages, session.summary_through_message_id.as_deref());
     let history = active.iter().map(MessageRecord::to_chat_message).collect();
-    let messages = ContextBuilder::new(layout, &profile_cfg)
+    let msgs = ContextBuilder::new(layout, &profile_cfg)
         .build_messages_with_summary(session.summary.as_deref(), history)?;
-    Ok(estimate_messages_tokens(&messages))
+    Ok(estimate_messages_tokens(&msgs))
 }
 
 pub(crate) fn slice_active_history<'a>(

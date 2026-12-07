@@ -1,13 +1,46 @@
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router"
+import { Suspense, lazy } from "react"
+import type { ComponentType } from "react"
 
+import { Skeleton } from "@/components/ui/skeleton"
+import { isSettingsTab } from "@/lib/settings-tabs"
 import { AppShell } from "@/routes/layout/AppShell"
-import { CronsPage } from "@/routes/pages/CronsPage"
-import { MemoryPage } from "@/routes/pages/MemoryPage"
 import { NewChatPage } from "@/routes/pages/NewChatPage"
 import { SessionPage } from "@/routes/pages/SessionPage"
-import { SettingsPage, isSettingsTab } from "@/routes/pages/SettingsPage"
-import { SkillsPage } from "@/routes/pages/SkillsPage"
-import { StatsPage } from "@/routes/pages/StatsPage"
+
+// Secondary pages are code-split: their forms, tables and charts stay out of
+// the chat bundle until the route is visited.
+const CronsPage = lazy(() =>
+  import("@/routes/pages/CronsPage").then((mod) => ({ default: mod.CronsPage })),
+)
+const MemoryPage = lazy(() =>
+  import("@/routes/pages/MemoryPage").then((mod) => ({ default: mod.MemoryPage })),
+)
+const SettingsPage = lazy(() =>
+  import("@/routes/pages/SettingsPage").then((mod) => ({ default: mod.SettingsPage })),
+)
+const SkillsPage = lazy(() =>
+  import("@/routes/pages/SkillsPage").then((mod) => ({ default: mod.SkillsPage })),
+)
+const StatsPage = lazy(() =>
+  import("@/routes/pages/StatsPage").then((mod) => ({ default: mod.StatsPage })),
+)
+
+function withSuspense(Page: ComponentType) {
+  return function LazyPage() {
+    return (
+      <Suspense
+        fallback={
+          <div className="mx-auto w-full max-w-3xl p-4 md:p-6">
+            <Skeleton className="h-32 w-full rounded-xl" />
+          </div>
+        }
+      >
+        <Page />
+      </Suspense>
+    )
+  }
+}
 
 const rootRoute = createRootRoute({
   component: AppShell,
@@ -28,25 +61,25 @@ const sessionRoute = createRoute({
 const memoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/memory",
-  component: MemoryPage,
+  component: withSuspense(MemoryPage),
 })
 
 const skillsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/skills",
-  component: SkillsPage,
+  component: withSuspense(SkillsPage),
 })
 
 const cronsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/crons",
-  component: CronsPage,
+  component: withSuspense(CronsPage),
 })
 
 const statsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/stats",
-  component: StatsPage,
+  component: withSuspense(StatsPage),
 })
 
 const settingsRoute = createRoute({
@@ -73,7 +106,7 @@ const settingsTabRoute = createRoute({
       })
     }
   },
-  component: SettingsPage,
+  component: withSuspense(SettingsPage),
 })
 
 const routeTree = rootRoute.addChildren([

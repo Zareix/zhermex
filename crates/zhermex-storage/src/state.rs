@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -118,7 +119,15 @@ impl ProfileStore {
 
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "cache_size", -16384_i64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "mmap_size", 67_108_864_i64)
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -154,6 +163,8 @@ impl ProfileStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_active_list
+                ON sessions(archived, source, updated_at DESC);
 
             CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY,
@@ -186,6 +197,7 @@ impl ProfileStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_messages_run ON messages(run_id);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 id UNINDEXED,
@@ -224,6 +236,8 @@ impl ProfileStore {
 
             CREATE UNIQUE INDEX IF NOT EXISTS idx_run_events_session_seq
                 ON run_events(session_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_run_events_run_type
+                ON run_events(run_id, event_type);
 
             CREATE TABLE IF NOT EXISTS crons (
                 id TEXT PRIMARY KEY,
@@ -242,6 +256,8 @@ impl ProfileStore {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_crons_due ON crons(enabled, next_run_at) WHERE enabled = 1;
+
             CREATE TABLE IF NOT EXISTS cron_runs (
                 id TEXT PRIMARY KEY,
                 cron_id TEXT NOT NULL REFERENCES crons(id) ON DELETE CASCADE,
@@ -255,6 +271,8 @@ impl ProfileStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_cron_runs_cron ON cron_runs(cron_id, started_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_cron_runs_session ON cron_runs(session_id);
+            CREATE INDEX IF NOT EXISTS idx_cron_runs_run ON cron_runs(run_id);
 
             CREATE TABLE IF NOT EXISTS tool_executions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -272,6 +290,10 @@ impl ProfileStore {
                 ON tool_executions(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_tool_executions_name
                 ON tool_executions(tool_name);
+            CREATE INDEX IF NOT EXISTS idx_tool_executions_session
+                ON tool_executions(session_id);
+            CREATE INDEX IF NOT EXISTS idx_tool_executions_run
+                ON tool_executions(run_id);
 
             CREATE TABLE IF NOT EXISTS queued_messages (
                 id TEXT PRIMARY KEY,
@@ -297,6 +319,7 @@ impl ProfileStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(session_id);
+            CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
 
             CREATE INDEX IF NOT EXISTS idx_attachments_orphan
                 ON attachments(created_at) WHERE message_id IS NULL;
@@ -502,6 +525,31 @@ impl ProfileStore {
         Ok(out)
     }
 
+    /// Fetches many sessions in a single query (fixes the N+1 on FTS hits).
+    pub fn get_sessions_by_ids(&self, ids: &[String]) -> Result<HashMap<String, SessionRecord>> {
+        let mut out = HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
+                 FROM sessions
+                 WHERE id IN ({placeholders})"
+            ))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(ids), map_session_row)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        for r in rows {
+            let record = r.map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            out.insert(record.id.clone(), record);
+        }
+        Ok(out)
+    }
+
     pub fn count_messages(&self, session_id: &str) -> Result<i64> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
@@ -607,19 +655,24 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         let role_str = role_to_str(&role);
 
-        let conn = self.conn.lock().expect("state db mutex poisoned");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        tx.execute(
             "INSERT INTO messages (id, session_id, run_id, role, content_json, plain_text, token_usage_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id, session_id, run_id, role_str, content_json, plain_text, usage_json, now],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
-        conn.execute(
+        tx.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
             params![now, session_id],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         Ok(MessageRecord {
             id,
@@ -654,19 +707,24 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         let role_str = role_to_str(&role);
 
-        let conn = self.conn.lock().expect("state db mutex poisoned");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        tx.execute(
             "INSERT INTO messages (id, session_id, run_id, role, content_json, plain_text, token_usage_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id, session_id, run_id, role_str, content_json, plain_text, usage_json, now],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
-        conn.execute(
+        tx.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
             params![now, session_id],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         Ok(MessageRecord {
             id: id.to_string(),
@@ -988,15 +1046,20 @@ impl ProfileStore {
 
     /// Attaches pending uploads to a session (keeping an existing matching link).
     pub fn link_attachments_to_session(&self, ids: &[String], session_id: &str) -> Result<()> {
-        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         for id in ids {
-            conn.execute(
+            tx.execute(
                 "UPDATE attachments SET session_id = ?1
                  WHERE id = ?2 AND (session_id IS NULL OR session_id = ?1)",
                 params![session_id, id],
             )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         }
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         Ok(())
     }
 
@@ -1006,14 +1069,19 @@ impl ProfileStore {
         session_id: &str,
         message_id: &str,
     ) -> Result<()> {
-        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         for id in ids {
-            conn.execute(
+            tx.execute(
                 "UPDATE attachments SET session_id = ?1, message_id = ?2 WHERE id = ?3",
                 params![session_id, message_id, id],
             )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         }
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         Ok(())
     }
 
@@ -1085,7 +1153,7 @@ impl ProfileStore {
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT id, session_id, run_id, role, content_json, token_usage_json, created_at
                  FROM messages
                  WHERE session_id = ?1
@@ -1094,24 +1162,57 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let rows = stmt
-            .query_map(params![session_id], |row| {
-                let role_str: String = row.get(3)?;
-                let content_json: String = row.get(4)?;
-                let usage_json: Option<String> = row.get(5)?;
-                let parts: Vec<ContentPart> =
-                    serde_json::from_str(&content_json).unwrap_or_default();
-                let usage: Option<TokenUsage> =
-                    usage_json.and_then(|s| serde_json::from_str(&s).ok());
-                Ok(MessageRecord {
-                    id: row.get(0)?,
-                    session_id: row.get(1)?,
-                    run_id: row.get(2)?,
-                    role: str_to_role(&role_str),
-                    parts,
-                    usage,
-                    created_at: row.get(6)?,
-                })
-            })
+            .query_map(params![session_id], map_message_row)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Lists a session's messages, optionally only those strictly after
+    /// `after_message_id` (same ordering as [`Self::list_messages`]). An unknown
+    /// id falls back to the full list.
+    pub fn list_messages_after_id(
+        &self,
+        session_id: &str,
+        after_message_id: Option<&str>,
+    ) -> Result<Vec<MessageRecord>> {
+        let Some(after_id) = after_message_id else {
+            return self.list_messages(session_id);
+        };
+        let anchor: Option<(String, i64)> = {
+            let conn = self.conn.lock().expect("state db mutex poisoned");
+            conn.query_row(
+                "SELECT created_at, rowid FROM messages WHERE session_id = ?1 AND id = ?2",
+                params![session_id, after_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?
+        };
+        let Some((anchor_at, anchor_rowid)) = anchor else {
+            return self.list_messages(session_id);
+        };
+
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, session_id, run_id, role, content_json, token_usage_json, created_at
+                 FROM messages
+                 WHERE session_id = ?1
+                   AND (created_at > ?2 OR (created_at = ?2 AND rowid > ?3))
+                 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(
+                params![session_id, anchor_at, anchor_rowid],
+                map_message_row,
+            )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let mut out = Vec::new();
@@ -1315,13 +1416,15 @@ impl ProfileStore {
             .transaction()
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
-        let next_seq: i64 = tx
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE session_id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )
-            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let next_seq: i64 = {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE session_id = ?1",
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            stmt.query_row(params![session_id], |row| row.get(0))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?
+        };
 
         tx.execute(
             "INSERT INTO run_events (run_id, session_id, seq, event_type, payload_json, created_at)
@@ -1351,7 +1454,7 @@ impl ProfileStore {
     pub fn list_events_after(&self, session_id: &str, after_seq: i64) -> Result<Vec<SessionEvent>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT seq, run_id, session_id, payload_json, created_at
                  FROM run_events
                  WHERE session_id = ?1 AND seq > ?2
@@ -1393,9 +1496,9 @@ impl ProfileStore {
         .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
-    /// Deletes a finished run's streaming deltas up to its last committed
-    /// message. Deltas are only useful live (the message holds the full text);
-    /// structural events are kept for replay and cursor consistency.
+    /// Deletes a finished run's streaming deltas and tool output chunks up to its
+    /// last committed message. Deltas are only useful live (the message holds the
+    /// full text); structural events are kept for replay and cursor consistency.
     pub fn prune_run_deltas(&self, session_id: &str, run_id: &str) -> Result<usize> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let bound: Option<i64> = conn
@@ -1412,10 +1515,18 @@ impl ProfileStore {
         conn.execute(
             "DELETE FROM run_events
              WHERE session_id = ?1 AND run_id = ?2 AND seq <= ?3
-               AND event_type IN ('text_delta', 'thinking_delta')",
+               AND event_type IN ('text_delta', 'thinking_delta', 'tool_output')",
             params![session_id, run_id, bound],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    /// Flushes the WAL back into the main database (bounded, non-blocking) and
+    /// refreshes the query planner statistics.
+    pub fn checkpoint_wal_passive(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
     pub fn search_messages_fts(&self, query: &str, limit: i64) -> Result<Vec<SessionSearchHit>> {
@@ -1459,6 +1570,23 @@ impl ProfileStore {
         }
         Ok(hits)
     }
+}
+
+fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
+    let role_str: String = row.get(3)?;
+    let content_json: String = row.get(4)?;
+    let usage_json: Option<String> = row.get(5)?;
+    let parts: Vec<ContentPart> = serde_json::from_str(&content_json).unwrap_or_default();
+    let usage: Option<TokenUsage> = usage_json.and_then(|s| serde_json::from_str(&s).ok());
+    Ok(MessageRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        run_id: row.get(2)?,
+        role: str_to_role(&role_str),
+        parts,
+        usage,
+        created_at: row.get(6)?,
+    })
 }
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
@@ -2069,5 +2197,164 @@ mod tests {
         let hits = store.search_messages_fts("budget-2027", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, msg.id);
+    }
+
+    #[test]
+    fn get_sessions_by_ids_fetches_in_one_query() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let a = store.create_session("A", "chat").unwrap();
+        let b = store.create_session("B", "cron").unwrap();
+        let _c = store.create_session("C", "chat").unwrap();
+
+        let ids = vec![a.id.clone(), b.id.clone(), "missing".to_string()];
+        let found = store.get_sessions_by_ids(&ids).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[&a.id].title, "A");
+        assert_eq!(found[&b.id].source, "cron");
+        assert!(found[&b.id].profile_slug.is_none());
+
+        assert!(store.get_sessions_by_ids(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_messages_after_id_returns_only_later_messages() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Paging", "chat").unwrap();
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let msg = store
+                .insert_message(
+                    &session.id,
+                    None,
+                    MessageRole::User,
+                    &text_parts(&format!("m{i}")),
+                    None,
+                )
+                .unwrap();
+            ids.push(msg.id);
+        }
+
+        assert_eq!(
+            store
+                .list_messages_after_id(&session.id, None)
+                .unwrap()
+                .len(),
+            3
+        );
+        let after_first = store
+            .list_messages_after_id(&session.id, Some(&ids[0]))
+            .unwrap();
+        assert_eq!(
+            after_first
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![ids[1].as_str(), ids[2].as_str()]
+        );
+        let after_last = store
+            .list_messages_after_id(&session.id, Some(&ids[2]))
+            .unwrap();
+        assert!(after_last.is_empty());
+
+        // An unknown anchor falls back to the full list.
+        assert_eq!(
+            store
+                .list_messages_after_id(&session.id, Some("nope"))
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn prune_run_deltas_also_drops_tool_output_up_to_the_commit() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Prune tools", "chat").unwrap();
+        let run = store.create_run(&session.id, "m").unwrap();
+
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::ToolStarted {
+                    tool_call_id: "c1".to_string(),
+                    name: "shell".to_string(),
+                    arguments: serde_json::json!({}),
+                },
+            )
+            .unwrap();
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::ToolOutput {
+                    tool_call_id: "c1".to_string(),
+                    chunk: "streamed chunk".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::ToolFinished {
+                    tool_call_id: "c1".to_string(),
+                    content: "done".to_string(),
+                    is_error: false,
+                    duration_ms: None,
+                },
+            )
+            .unwrap();
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::MessageCommitted {
+                    message_id: "msg".to_string(),
+                    role: MessageRole::Assistant,
+                },
+            )
+            .unwrap();
+        // A late chunk after the commit is kept (mirrors live streaming).
+        store
+            .append_session_event(
+                &run.id,
+                &session.id,
+                RunEventKind::ToolOutput {
+                    tool_call_id: "c1".to_string(),
+                    chunk: "late".to_string(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(store.prune_run_deltas(&session.id, &run.id).unwrap(), 1);
+        let kinds: Vec<_> = store
+            .list_events_after(&session.id, 0)
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.event_type())
+            .collect();
+        assert!(kinds.contains(&"tool_started"));
+        assert!(kinds.contains(&"tool_finished"));
+        assert!(kinds.contains(&"message_committed"));
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "tool_output").count(),
+            1,
+            "only the late chunk survives"
+        );
+    }
+
+    #[test]
+    fn checkpoint_wal_passive_runs() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("WAL", "chat").unwrap();
+        store
+            .insert_message(&session.id, None, MessageRole::User, &text_parts("x"), None)
+            .unwrap();
+        store.checkpoint_wal_passive().unwrap();
     }
 }

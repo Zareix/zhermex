@@ -8,6 +8,7 @@ use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use zhermex_core::traits::{Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
 
@@ -63,8 +64,8 @@ impl Tool for ReadFileTool {
             .map_err(|e| ZhermexError::Validation(format!("invalid read_file arguments: {e}")))?;
         let target = resolve_path(&ctx.workspace_dir, &parsed.path);
 
-        let content = match tokio::fs::read_to_string(&target).await {
-            Ok(c) => c,
+        let file = match tokio::fs::File::open(&target).await {
+            Ok(f) => f,
             Err(e) => {
                 return Ok(ToolOutput {
                     content: format!("Error reading {}: {e}", target.display()),
@@ -73,10 +74,49 @@ impl Tool for ReadFileTool {
             }
         };
 
-        let lines: Vec<&str> = content.lines().collect();
-        let total = lines.len();
+        // Stream line by line: reading a small range of a huge file never
+        // loads the whole file into RAM (only the requested range is kept).
         let start = parsed.start_line.unwrap_or(1).max(1);
-        let end = parsed.end_line.unwrap_or(total).min(total);
+        let end_line = parsed.end_line;
+        let mut reader = BufReader::new(file);
+        let mut raw = String::new();
+        let mut total = 0usize;
+        let mut body = String::new();
+        let mut truncated = false;
+        loop {
+            raw.clear();
+            match reader.read_line(&mut raw).await {
+                Ok(0) => break,
+                Ok(_) => {
+                    total += 1;
+                    // Mirror `str::lines`: strip one trailing "\r\n" or "\n".
+                    let text = if let Some(s) = raw.strip_suffix('\n') {
+                        s.strip_suffix('\r').unwrap_or(s)
+                    } else {
+                        raw.as_str()
+                    };
+                    let in_range = total >= start
+                        && end_line.is_none_or(|e| total <= e)
+                        && body.len() <= MAX_READ_BYTES;
+                    if in_range {
+                        let formatted = format!("{:>5}: {}\n", total, text);
+                        if body.len() + formatted.len() > MAX_READ_BYTES {
+                            truncated = true;
+                        } else {
+                            body.push_str(&formatted);
+                        }
+                    }
+                }
+                Err(e) => {
+                    return Ok(ToolOutput {
+                        content: format!("Error reading {}: {e}", target.display()),
+                        is_error: true,
+                    });
+                }
+            }
+        }
+
+        let end = end_line.unwrap_or(total).min(total);
 
         if total == 0 {
             return Ok(ToolOutput {
@@ -105,15 +145,7 @@ impl Tool for ReadFileTool {
             "File: {} (lines {start}-{end} of {total})\n",
             target.display()
         );
-        let mut truncated = false;
-        for (idx, line) in lines[start - 1..end].iter().enumerate() {
-            let formatted = format!("{:>5}: {}\n", start + idx, line);
-            if out.len() + formatted.len() > MAX_READ_BYTES {
-                truncated = true;
-                break;
-            }
-            out.push_str(&formatted);
-        }
+        out.push_str(&body);
         if truncated {
             out.push_str("\n[... output truncated; specify start_line/end_line to read more ...]");
         }
@@ -489,5 +521,74 @@ mod tests {
             .unwrap();
         assert!(!end_past_end.is_error);
         assert!(end_past_end.content.contains("lines 2-3 of 3"));
+    }
+
+    #[tokio::test]
+    async fn streaming_read_caps_output_and_keeps_partial_ranges_cheap() {
+        let dir = tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        let big_line = "x".repeat(200);
+        let mut content = String::new();
+        for i in 1..=2000 {
+            content.push_str(&format!("line{i} {big_line}\n"));
+        }
+        WriteFileTool
+            .execute(&ctx, json!({"path": "big.txt", "content": content}))
+            .await
+            .unwrap();
+
+        // Reading lines 1-5 of a huge file returns only those lines.
+        let slice = ReadFileTool
+            .execute(
+                &ctx,
+                json!({"path": "big.txt", "start_line": 1, "end_line": 5}),
+            )
+            .await
+            .unwrap();
+        assert!(!slice.is_error);
+        assert!(slice.content.contains("lines 1-5 of 2000"));
+        assert!(slice.content.contains("line5"));
+        assert!(!slice.content.contains("line6 "));
+        assert!(slice.content.len() < 2_000);
+
+        // Reading the whole file hits the byte cap with a truncation notice.
+        let full = ReadFileTool
+            .execute(&ctx, json!({"path": "big.txt"}))
+            .await
+            .unwrap();
+        assert!(!full.is_error);
+        assert!(
+            full.content
+                .contains("[... output truncated; specify start_line/end_line to read more ...]")
+        );
+        assert!(full.content.len() <= MAX_READ_BYTES + 200);
+    }
+
+    #[tokio::test]
+    async fn streaming_read_handles_crlf_and_empty_files() {
+        let dir = tempdir().unwrap();
+        let ctx = test_ctx(dir.path());
+        tokio::fs::write(dir.path().join("crlf.txt"), b"alpha\r\nbeta\r\ngamma")
+            .await
+            .unwrap();
+
+        let r = ReadFileTool
+            .execute(&ctx, json!({"path": "crlf.txt", "start_line": 2}))
+            .await
+            .unwrap();
+        assert!(!r.is_error);
+        assert!(r.content.contains("lines 2-3 of 3"));
+        assert!(r.content.contains("beta"));
+        assert!(!r.content.contains('\r'));
+
+        tokio::fs::write(dir.path().join("empty.txt"), b"")
+            .await
+            .unwrap();
+        let empty = ReadFileTool
+            .execute(&ctx, json!({"path": "empty.txt"}))
+            .await
+            .unwrap();
+        assert!(!empty.is_error);
+        assert!(empty.content.contains("is empty"));
     }
 }

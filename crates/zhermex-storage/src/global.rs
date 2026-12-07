@@ -156,7 +156,15 @@ impl GlobalStore {
 
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "cache_size", -4096_i64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        conn.pragma_update(None, "mmap_size", 8_388_608_i64)
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -204,6 +212,7 @@ impl GlobalStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("global.db migration failed: {e}")))?;
@@ -299,9 +308,11 @@ impl GlobalStore {
     }
 
     pub fn authenticate(&self, username: &str, password: &str) -> Result<UserRecord> {
-        let conn = self.conn.lock().expect("global db mutex poisoned");
-        let row: Option<(UserRecord, String)> = conn
-            .query_row(
+        // The mutex must not be held across the (deliberately slow) Argon2id
+        // verification: nothing else can touch global.db meanwhile.
+        let row: Option<(UserRecord, String)> = {
+            let conn = self.conn.lock().expect("global db mutex poisoned");
+            conn.query_row(
                 "SELECT id, username, role, default_profile_id, created_at, password_hash
                  FROM users WHERE username = ?1",
                 params![username.trim()],
@@ -320,7 +331,8 @@ impl GlobalStore {
                 },
             )
             .optional()
-            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?
+        };
 
         match row {
             Some((user, hash)) if verify_password(password, &hash) => Ok(user),
@@ -384,6 +396,10 @@ impl GlobalStore {
         ))
     }
 
+    /// A session's `last_used_at` is only rewritten when it is older than this,
+    /// so every authenticated request does not cost a WAL write.
+    const LAST_USED_DEBOUNCE_SECONDS: i64 = 300;
+
     pub fn validate_auth_session(
         &self,
         raw_token: &str,
@@ -392,34 +408,34 @@ impl GlobalStore {
         let conn = self.conn.lock().expect("global db mutex poisoned");
 
         let row: Option<(UserRecord, AuthTokenRecord)> = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT u.id, u.username, u.role, u.default_profile_id, u.created_at,
                         s.id, s.user_id, s.label, s.expires_at, s.last_used_at, s.created_at
                  FROM auth_sessions s
                  INNER JOIN users u ON u.id = s.user_id
                  WHERE s.token_hash = ?1",
-                params![digest],
-                |row| {
-                    let role_str: String = row.get(2)?;
-                    Ok((
-                        UserRecord {
-                            id: row.get(0)?,
-                            username: row.get(1)?,
-                            role: UserRole::from_str(&role_str),
-                            default_profile_id: row.get(3)?,
-                            created_at: row.get(4)?,
-                        },
-                        AuthTokenRecord {
-                            id: row.get(5)?,
-                            user_id: row.get(6)?,
-                            label: row.get(7)?,
-                            expires_at: row.get(8)?,
-                            last_used_at: row.get(9)?,
-                            created_at: row.get(10)?,
-                        },
-                    ))
-                },
             )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?
+            .query_row(params![digest], |row| {
+                let role_str: String = row.get(2)?;
+                Ok((
+                    UserRecord {
+                        id: row.get(0)?,
+                        username: row.get(1)?,
+                        role: UserRole::from_str(&role_str),
+                        default_profile_id: row.get(3)?,
+                        created_at: row.get(4)?,
+                    },
+                    AuthTokenRecord {
+                        id: row.get(5)?,
+                        user_id: row.get(6)?,
+                        label: row.get(7)?,
+                        expires_at: row.get(8)?,
+                        last_used_at: row.get(9)?,
+                        created_at: row.get(10)?,
+                    },
+                ))
+            })
             .optional()
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
@@ -427,9 +443,10 @@ impl GlobalStore {
             return Ok(None);
         };
 
+        let now = Utc::now();
         if let Some(ref exp) = session.expires_at
             && let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(exp)
-            && parsed < Utc::now()
+            && parsed < now
         {
             let _ = conn.execute(
                 "DELETE FROM auth_sessions WHERE id = ?1",
@@ -438,14 +455,47 @@ impl GlobalStore {
             return Ok(None);
         }
 
-        let now = Utc::now().to_rfc3339();
-        let _ = conn.execute(
-            "UPDATE auth_sessions SET last_used_at = ?1 WHERE id = ?2",
-            params![now, session.id],
-        );
-        session.last_used_at = Some(now);
+        let debounce = Duration::seconds(Self::LAST_USED_DEBOUNCE_SECONDS);
+        let stale = match session
+            .last_used_at
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        {
+            Some(last_used) => now.signed_duration_since(last_used) > debounce,
+            None => true,
+        };
+        if stale {
+            let now_str = now.to_rfc3339();
+            let _ = conn.execute(
+                "UPDATE auth_sessions SET last_used_at = ?1 WHERE id = ?2",
+                params![now_str, session.id],
+            );
+            session.last_used_at = Some(now_str);
+        }
 
         Ok(Some((user, session)))
+    }
+
+    /// Deletes auth sessions whose `expires_at` has passed. Returns the number
+    /// of removed rows.
+    pub fn prune_expired_sessions(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        // expires_at is always written by create_auth_session as RFC 3339 UTC,
+        // so the lexicographic comparison is chronological.
+        conn.execute(
+            "DELETE FROM auth_sessions WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+            params![now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    /// Flushes the WAL back into the main database (bounded, non-blocking) and
+    /// refreshes the query planner statistics.
+    pub fn checkpoint_wal_passive(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))
     }
 
     pub fn revoke_auth_session_by_token(&self, raw_token: &str) -> Result<bool> {
@@ -895,5 +945,107 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    fn last_used_at_of(store: &GlobalStore, id: &str) -> Option<String> {
+        let conn = store.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT last_used_at FROM auth_sessions WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn set_last_used_at(store: &GlobalStore, id: &str, value: Option<&str>) {
+        let conn = store.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE auth_sessions SET last_used_at = ?1 WHERE id = ?2",
+            params![value, id],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn validate_auth_session_debounces_last_used_at_writes() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        let (user, _) = store
+            .create_user_with_default_profile("u", "secret123", UserRole::User, "default", "D")
+            .unwrap();
+        let (rec, raw) = store.create_auth_session(&user.id, "web", Some(1)).unwrap();
+
+        // First use always stamps last_used_at.
+        let (_, session) = store.validate_auth_session(&raw).unwrap().unwrap();
+        let first = session.last_used_at.expect("stamped on first use");
+        assert_eq!(
+            last_used_at_of(&store, &rec.id).as_deref(),
+            Some(first.as_str())
+        );
+
+        // A recent stamp is not rewritten.
+        set_last_used_at(&store, &rec.id, Some(&first));
+        let before = last_used_at_of(&store, &rec.id);
+        store.validate_auth_session(&raw).unwrap().unwrap();
+        assert_eq!(last_used_at_of(&store, &rec.id), before);
+
+        // A stamp older than the debounce window is refreshed.
+        let stale = (Utc::now() - Duration::seconds(600)).to_rfc3339();
+        set_last_used_at(&store, &rec.id, Some(&stale));
+        store.validate_auth_session(&raw).unwrap().unwrap();
+        let refreshed = last_used_at_of(&store, &rec.id).unwrap();
+        assert_ne!(refreshed, stale);
+
+        // NULL is stamped.
+        set_last_used_at(&store, &rec.id, None);
+        store.validate_auth_session(&raw).unwrap().unwrap();
+        assert!(last_used_at_of(&store, &rec.id).is_some());
+    }
+
+    #[test]
+    fn prune_expired_sessions_removes_only_expired_rows() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        let (user, _) = store
+            .create_user_with_default_profile("u", "secret123", UserRole::User, "default", "D")
+            .unwrap();
+        let (live, live_raw) = store
+            .create_auth_session(&user.id, "web", Some(30))
+            .unwrap();
+        let (expired, expired_raw) = store
+            .create_auth_session(&user.id, "web", Some(30))
+            .unwrap();
+        let (forever, _) = store.create_auth_session(&user.id, "api", None).unwrap();
+        let (live_id, expired_id, forever_id) = (live.id, expired.id, forever.id);
+
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE auth_sessions SET expires_at = '2020-01-01T00:00:00+00:00' WHERE id = ?1",
+                params![expired_id],
+            )
+            .unwrap();
+        }
+
+        assert_eq!(store.prune_expired_sessions().unwrap(), 1);
+        assert!(store.validate_auth_session(&live_raw).unwrap().is_some());
+        assert!(store.validate_auth_session(&expired_raw).unwrap().is_none());
+        let remaining: Vec<String> = store
+            .list_auth_sessions(&user.id)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(remaining.contains(&live_id));
+        assert!(remaining.contains(&forever_id));
+        assert!(!remaining.contains(&expired_id));
+    }
+
+    #[test]
+    fn checkpoint_wal_passive_runs() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        assert_eq!(store.prune_expired_sessions().unwrap(), 0);
+        store.checkpoint_wal_passive().unwrap();
     }
 }

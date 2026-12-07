@@ -115,6 +115,20 @@ fonts-noto-color-emoji
 
 > **Comportement** : l'installation n'est jouée qu'au démarrage du conteneur. Un marqueur dans la couche du conteneur évite de la rejouer sur un simple `restart` ; une recréation (mise à jour d'image) la rejoue automatiquement. Si le conteneur n'est pas lancé en root, la variable est ignorée avec un avertissement dans les logs. Pour des outils sans paquet système, préférer `mise` (non-root, ci-dessus).
 
+### Pré-installer des outils/MCP npm via Bun (`ZHERMEX_BUN_PACKAGES`)
+
+Pour éviter le surcoût RAM et cold-start de `bunx` et des wrappers `node` sur des MCP/CLI npm (`bladebro`, `donsetch`, `@karakeep/mcp`, …), l'entrypoint supporte l'installation déclarative au démarrage via `ZHERMEX_BUN_PACKAGES` (espaces/virgules) ou `ZHERMEX_BUN_PACKAGES_FILE` (un paquet par ligne, `#` pour les commentaires) :
+
+```yaml
+    environment:
+      ZHERMEX_TOOLS: "bun@latest node@22"
+      ZHERMEX_BUN_PACKAGES: "bladebro donsetch @karakeep/mcp"
+```
+
+- **Emplacement** : installé dans `${ZHERMEX_BUN_TOOLS_DIR:-/data/tools}` (persisté sur le volume `/data`), avec empreinte SHA-256 pour un redémarrage en 0 ms si la liste n'a pas changé.
+- **Résolution automatique des binaires natifs** : l'entrypoint expose `${ZHERMEX_BUN_TOOLS_DIR}/bin` en tête du `PATH` et lie directement les binaires ELF natifs embarqués (`bladebro-linux-x64/bladebro`, `donsetch/binaries/donsetch`, …) sans wrapper `bunx` ni `node`. Dans `profile.yaml`, il suffit ensuite de renseigner `command: bladebro`, `command: donsetch` ou `command: karakeep-mcp`.
+- **Mémoire runtime** : le conteneur positionne `MALLOC_ARENA_MAX=2` par défaut (en plus de l'allocateur `mimalloc` dans le binaire `zhermex`) pour limiter la rétention mémoire glibc des sous-processus.
+
 > **Alternative build-time** : pour figer les paquets dans une image, `dockerfile_inline` (Docker Compose v2.17+) reste possible :
 > ```yaml
 > services:

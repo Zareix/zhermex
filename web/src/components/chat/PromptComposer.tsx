@@ -12,6 +12,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  memo,
   useRef,
   useState,
 } from "react"
@@ -73,7 +74,7 @@ function attachmentState(item: DraftAttachment): "uploading" | "error" | "done" 
   return item.status === "uploading" ? "uploading" : item.status === "error" ? "error" : "done"
 }
 
-export function PromptComposer({
+function PromptComposerInner({
   value,
   onChange,
   onSubmit,
@@ -328,3 +329,5 @@ export function PromptComposer({
     </div>
   )
 }
+
+export const PromptComposer = memo(PromptComposerInner)

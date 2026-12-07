@@ -1,7 +1,7 @@
 import { WarningCircleIcon, ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import { ThinkingOrb } from "thinking-orbs"
 
 import { MessageRow } from "@/components/chat/MessageRow"
@@ -60,6 +60,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     if (!viewedAt) return
     try {
       localStorage.setItem(`zhermex:last-open:${sessionId}`, viewedAt)
+      window.dispatchEvent(new Event("zhermex:last-open"))
     } catch {
       // ignore storage errors
     }
@@ -269,8 +270,9 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   }, [messages])
 
   // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
-  const liveUncommittedTools: LiveToolCall[] = stream.toolCalls.filter(
-    (tc) => !committedToolCallIds.has(tc.id),
+  const liveUncommittedTools = useMemo<LiveToolCall[]>(
+    () => stream.toolCalls.filter((tc) => !committedToolCallIds.has(tc.id)),
+    [stream.toolCalls, committedToolCallIds],
   )
 
   // The live block swaps out (instead of collapsing, which made the conversation
@@ -340,6 +342,56 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     return null
   }, [messages])
 
+  // Stable composer props: token deltas re-render this view, not the composer.
+  const isRunning = stream.isRunning || Boolean(detailQuery.data?.active_run)
+  const effectiveRunId = stream.activeRunId ?? detailQuery.data?.active_run?.id ?? null
+  const { mutate: sendMutate, isPending: sendPending } = sendMutation
+  const { mutate: steerMutate } = steerMutation
+  const { mutate: queueMutate } = queueMutation
+  const { mutate: cancelMutate } = cancelMutation
+  const { mutate: updateModelMutate } = updateModelMutation
+
+  const selectModel = useCallback((next: string) => updateModelMutate(next), [updateModelMutate])
+
+  const submit = useCallback(() => {
+    if ((!draft.trim() && attachments.readyCount === 0) || sendPending) return
+    const parts = attachments.buildParts(draft)
+    if (isRunning) {
+      steerMutate(parts)
+    } else {
+      sendMutate(parts)
+    }
+  }, [draft, attachments, isRunning, sendPending, sendMutate, steerMutate])
+
+  const queueIt = useCallback(() => {
+    if (!draft.trim() && attachments.readyCount === 0) return
+    if (isRunning) {
+      queueMutate(attachments.buildParts(draft))
+    } else {
+      submit()
+    }
+  }, [draft, attachments, isRunning, queueMutate, submit])
+
+  const stopRun = useCallback(() => {
+    if (effectiveRunId) cancelMutate(effectiveRunId)
+  }, [effectiveRunId, cancelMutate])
+
+  const sessionModel = detailQuery.data?.session.model_override || defaultModel
+  const composerInfo = useMemo(
+    () => (
+      <SessionInfoButton
+        runs={detailQuery.data?.runs ?? []}
+        contextTokens={detailQuery.data?.estimated_context_tokens}
+        thresholdTokens={configQuery.data?.profile.context.compaction_threshold_tokens ?? null}
+        compactionPercent={configQuery.data?.profile.context.compaction_percent}
+        windowOverride={configQuery.data?.profile.context.context_window_tokens}
+        provider={configQuery.data?.profile.model.provider}
+        model={sessionModel}
+      />
+    ),
+    [detailQuery.data, configQuery.data, sessionModel],
+  )
+
   if (detailQuery.isLoading) {
     return (
       <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
@@ -360,13 +412,9 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     )
   }
 
-  const { session } = detailQuery.data
-  // The turn-duration footer signs the reply with the session owner's bot.
   const turnProfile = (profilesQuery.data ?? []).find(
     (p) => p.slug === detailQuery.data!.profile_slug,
   )
-  const effectiveRunId = stream.activeRunId ?? detailQuery.data.active_run?.id ?? null
-  const isRunning = stream.isRunning || Boolean(detailQuery.data.active_run)
   // Run failures render in the thread (persisted failedRun banner); the
   // composer alert stays for send/steer failures only, to avoid duplicates.
   const displayError = sendError
@@ -375,25 +423,6 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   // `runs.error` + `run_failed` event), so the banner survives reloads; offer
   // retry (re-send the last user prompt as-is) or resume actions.
   const failedRun = !isRunning && runs?.at(-1)?.status === "failed" ? runs.at(-1) : null
-
-  const submit = () => {
-    if ((!draft.trim() && attachments.readyCount === 0) || sendMutation.isPending) return
-    const parts = attachments.buildParts(draft)
-    if (isRunning) {
-      steerMutation.mutate(parts)
-    } else {
-      sendMutation.mutate(parts)
-    }
-  }
-
-  const queueIt = () => {
-    if (!draft.trim() && attachments.readyCount === 0) return
-    if (isRunning) {
-      queueMutation.mutate(attachments.buildParts(draft))
-    } else {
-      submit()
-    }
-  }
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
@@ -523,15 +552,15 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         onChange={setDraft}
         onSubmit={submit}
         onQueue={queueIt}
-        onStop={effectiveRunId ? () => cancelMutation.mutate(effectiveRunId) : undefined}
+        onStop={effectiveRunId ? stopRun : undefined}
         isRunning={isRunning}
-        isSubmitting={sendMutation.isPending}
+        isSubmitting={sendPending}
         isSteering={steering}
         error={displayError}
         provider={defaultProvider}
-        selectedModel={session.model_override ?? defaultModel}
+        selectedModel={sessionModel}
         defaultModel={defaultModel}
-        onSelectModel={(next) => updateModelMutation.mutate(next)}
+        onSelectModel={selectModel}
         attachments={attachments.items}
         onAddFiles={attachments.addFiles}
         onRemoveAttachment={attachments.remove}
@@ -539,17 +568,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         attachmentError={attachments.error}
         visionSupported={supportsVision}
         hasVisionFallback={Boolean(configQuery.data?.profile.vision_model)}
-        info={
-          <SessionInfoButton
-            runs={runs ?? []}
-            contextTokens={detailQuery.data.estimated_context_tokens}
-            thresholdTokens={configQuery.data?.profile.context.compaction_threshold_tokens ?? null}
-            compactionPercent={configQuery.data?.profile.context.compaction_percent}
-            windowOverride={configQuery.data?.profile.context.context_window_tokens}
-            provider={configQuery.data?.profile.model.provider}
-            model={session.model_override ?? defaultModel}
-          />
-        }
+        info={composerInfo}
       />
     </div>
   )

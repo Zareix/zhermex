@@ -7,6 +7,9 @@ use tracing_subscriber::EnvFilter;
 use zhermex_core::{GlobalConfig, HomeLayout, LogFormat};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum CliLogFormat {
     /// Human-readable compact logs

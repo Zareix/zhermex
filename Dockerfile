@@ -63,6 +63,7 @@ WORKDIR /data
 ENV ZHERMEX_HOME=/data \
     ZHERMEX_BIND=0.0.0.0:8787 \
     ZHERMEX_LOG=zhermex=info \
+    MALLOC_ARENA_MAX=2 \
     MISE_TRUSTED_CONFIG_PATHS=/data \
     MISE_YES=1 \
     PATH="/home/zhermex/.local/share/mise/shims:/home/zhermex/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

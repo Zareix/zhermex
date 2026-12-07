@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path as FsPath;
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Multipart, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -309,8 +310,9 @@ pub async fn get_attachment(
         )))
     })?;
 
-    let bytes = match tokio::fs::read(layout.uploads_dir().join(&rec.storage_name)).await {
-        Ok(bytes) => bytes,
+    let path = layout.uploads_dir().join(&rec.storage_name);
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(ApiError(ZhermexError::NotFound(format!(
                 "attachment '{id}' file is missing on disk"
@@ -318,6 +320,14 @@ pub async fn get_attachment(
         }
         Err(err) => return Err(ApiError::from(ZhermexError::from(err))),
     };
+    let content_length = file
+        .metadata()
+        .await
+        .map_err(|e| ApiError(ZhermexError::from(e)))?
+        .len();
+
+    // Stream the file instead of buffering it fully in RAM.
+    let stream = tokio_util::io::ReaderStream::new(file);
 
     let disposition = content_disposition_header(&rec.mime_type, &rec.filename);
     let mut headers = HeaderMap::new();
@@ -339,8 +349,12 @@ pub async fn get_attachment(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
+    headers.insert(
+        header::CONTENT_LENGTH,
+        header::HeaderValue::from(content_length),
+    );
 
-    Ok((StatusCode::OK, headers, bytes).into_response())
+    Ok((StatusCode::OK, headers, Body::from_stream(stream)).into_response())
 }
 
 #[utoipa::path(

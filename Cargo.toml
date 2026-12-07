@@ -23,7 +23,8 @@ zhermex-tools = { path = "crates/zhermex-tools" }
 zhermex-server = { path = "crates/zhermex-server" }
 
 tokio = { version = "1", features = ["full"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["io"] }
+mimalloc = "0.1"
 async-trait = "0.1"
 async-stream = "0.3"
 futures = "0.3"
@@ -80,3 +81,7 @@ rmcp = { version = "3.12", default-features = false, features = [
 croner = "5.0"
 chrono-tz = "0.10"
 tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

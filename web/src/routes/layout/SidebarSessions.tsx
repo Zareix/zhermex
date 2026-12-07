@@ -24,6 +24,9 @@ import {
 
 const RECENT_SESSIONS_LIMIT = 15
 const SHOW_CRON_SESSIONS_KEY = "zhermex:show-cron-sessions"
+// Emitted by SessionChatView after it marks a thread as read (same tab).
+const LAST_OPEN_EVENT = "zhermex:last-open"
+const LAST_OPEN_PREFIX = "zhermex:last-open:"
 // Les bots des vieux threads (24 h sans activité) restent figés, vus ou non.
 const STALE_SESSION_MS = 24 * 60 * 60 * 1000
 
@@ -33,6 +36,21 @@ function readShowCronSessions(): boolean {
   } catch {
     return false
   }
+}
+
+/** Session id → last-open epoch ms, read once per storage change instead of per render. */
+function readLastOpenMap(): Record<string, number> {
+  const map: Record<string, number> = {}
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key?.startsWith(LAST_OPEN_PREFIX)) continue
+      map[key.slice(LAST_OPEN_PREFIX.length)] = Date.parse(localStorage.getItem(key) ?? "")
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return map
 }
 
 /** "Recent sessions" list: cron-toggle + search + scrollable sessions with delete. */
@@ -65,6 +83,18 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
     queryKey: ["sessions", RECENT_SESSIONS_LIMIT, showCronSessions],
     queryFn: () => api.listSessions(RECENT_SESSIONS_LIMIT, showCronSessions, true),
   })
+
+  const [lastOpenMap, setLastOpenMap] = useState<Record<string, number>>(readLastOpenMap)
+  useEffect(() => {
+    const refresh = () => setLastOpenMap(readLastOpenMap())
+    refresh()
+    window.addEventListener("storage", refresh)
+    window.addEventListener(LAST_OPEN_EVENT, refresh)
+    return () => {
+      window.removeEventListener("storage", refresh)
+      window.removeEventListener(LAST_OPEN_EVENT, refresh)
+    }
+  }, [pathname, sessionsQuery.dataUpdatedAt])
 
   // Live run-activity updates over SSE; no polling. The server sends an
   // initial snapshot on connect, so the sidebar converges immediately.
@@ -156,9 +186,7 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
               const isActive = pathname === target
               // Seen = the user opened the thread since its last response;
               // unseen threads keep their profile bot moving to draw the eye.
-              const openedAt = Date.parse(
-                localStorage.getItem(`zhermex:last-open:${session.id}`) ?? "",
-              )
+              const openedAt = lastOpenMap[session.id] ?? Number.NaN
               const seen = !Number.isNaN(openedAt) && openedAt >= Date.parse(session.updated_at)
               const stale = Date.now() - Date.parse(session.updated_at) > STALE_SESSION_MS
               const frozen = seen || stale

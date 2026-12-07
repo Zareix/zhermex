@@ -84,6 +84,7 @@ pub fn build_builtin_registry(
     reg.register(Arc::new(sessions::SessionManageTool::new(
         store.clone(),
         session_hook,
+        Some(layout.uploads_dir()),
     )));
 
     // Crons

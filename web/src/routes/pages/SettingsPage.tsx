@@ -22,13 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { WebSettingsTab } from "@/components/WebSettingsTab"
 import { ApiClientError, api } from "@/lib/api"
-
-export const SETTINGS_TABS = ["profile", "web", "mcp", "global", "tokens", "yaml"] as const
-export type SettingsTab = (typeof SETTINGS_TABS)[number]
-
-export function isSettingsTab(value: string): value is SettingsTab {
-  return (SETTINGS_TABS as readonly string[]).includes(value)
-}
+import { isSettingsTab } from "@/lib/settings-tabs"
 
 export function SettingsPage() {
   const navigate = useNavigate()

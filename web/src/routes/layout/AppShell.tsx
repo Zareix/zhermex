@@ -24,13 +24,15 @@ export function AppShell() {
     retry: false,
     // OfflineBanner passively observes this key: keep it fresh to detect a
     // server that goes down while the window stays open.
-    refetchInterval: 15_000,
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: false,
   })
 
   const healthQuery = useQuery({
     queryKey: ["health"],
     queryFn: api.health,
-    refetchInterval: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
   })
 
   const desktopVersionQuery = useQuery({
@@ -42,7 +44,7 @@ export function AppShell() {
     // localStorage across app updates), keeping a stale mismatch banner alive.
   })
 
-  // Desktop vs server compatibility: health is polled (30s), so a server
+  // Desktop vs server compatibility: health is polled (60s), so a server
   // upgrade or reconnect is picked up without a reload.
   const versionMismatchInfo =
     isDesktopApp() && desktopVersionQuery.data && healthQuery.data?.version

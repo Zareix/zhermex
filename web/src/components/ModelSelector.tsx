@@ -28,7 +28,6 @@ export function useProviderModels(provider: string) {
     queryFn: () => api.listProviderModels(provider),
     enabled: Boolean(provider),
     staleTime: 5 * 60 * 1000,
-    refetchOnMount: "always",
     retry: false,
   })
 }

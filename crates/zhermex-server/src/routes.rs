@@ -26,10 +26,9 @@ use zhermex_core::config::{
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
-    ContentPart, LlmProvider, MemoryStore, MemoryTarget, MessageRole, Notification,
-    ProviderModelInfo, TokenUsage,
+    ContentPart, MemoryStore, MemoryTarget, MessageRole, Notification, ProviderModelInfo,
+    TokenUsage,
 };
-use zhermex_providers::OpenAiCompatProvider;
 use zhermex_storage::{
     AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
     CronRunRecord, DailyUsagePoint, McpServerUsageStat, MessageRecord, ModelUsageStat,
@@ -279,8 +278,20 @@ pub fn api_router() -> Router<AppState> {
         )
 }
 
-async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
+/// Serialized OpenAPI spec, built once on first request (utoipa's builder is
+/// non-trivially expensive).
+static OPENAPI_SPEC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+async fn openapi_json() -> impl axum::response::IntoResponse {
+    let json: &'static str = OPENAPI_SPEC.get_or_init(|| {
+        ApiDoc::openapi()
+            .to_pretty_json()
+            .unwrap_or_else(|_| "{}".to_string())
+    });
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        json,
+    )
 }
 
 /// Extracts the telemetry request id on unauthenticated routes (no AuthContext).
@@ -506,13 +517,28 @@ async fn auth_setup(
         .filter(|s| !s.is_empty())
         .unwrap_or("Default");
 
-    let (user, profile) = state.global_store.create_user_with_default_profile(
-        &req.username,
-        &req.password,
-        UserRole::Admin,
-        slug,
-        display_name,
-    )?;
+    // Argon2id is deliberately CPU-heavy: run it on the blocking pool so it
+    // never stalls Tokio worker threads.
+    let global = state.global_store.clone();
+    let username = req.username.clone();
+    let password = req.password.clone();
+    let slug = slug.to_string();
+    let display_name = display_name.to_string();
+    let (user, profile) = tokio::task::spawn_blocking(move || {
+        global.create_user_with_default_profile(
+            &username,
+            &password,
+            UserRole::Admin,
+            &slug,
+            &display_name,
+        )
+    })
+    .await
+    .map_err(|e| {
+        ApiError(ZhermexError::Storage(format!(
+            "auth setup task failed: {e}"
+        )))
+    })??;
 
     state.profile_store(&profile.slug).await?;
 
@@ -575,7 +601,18 @@ async fn auth_login(
             "username and password are required".to_string(),
         )));
     }
-    let mut auth = state.global_store.authenticate(username, &req.password);
+    // Argon2id verification off the async worker threads.
+    let global = state.global_store.clone();
+    let login_username = username.to_string();
+    let login_password = req.password.clone();
+    let mut auth =
+        tokio::task::spawn_blocking(move || global.authenticate(&login_username, &login_password))
+            .await
+            .map_err(|e| {
+                ApiError(ZhermexError::Storage(format!(
+                    "auth login task failed: {e}"
+                )))
+            })?;
     let mut method = "password";
     // Local dev fallback: the simulator uses admin/password, but only when the
     // explicit ZHERMEX_DEV_LOGIN=1 opt-in is set on a debug build.
@@ -1042,25 +1079,31 @@ async fn get_session(
     Path(id): Path<String>,
 ) -> Result<Json<SessionDetailResponse>, ApiError> {
     let store = state.profile_store(&auth.active_profile.slug).await?;
-    let (store, profile_slug) = match store.get_session(&id)? {
-        Some(_) => (store, auth.active_profile.slug.clone()),
+    let (store, profile_slug, session) = match store.get_session(&id)? {
+        Some(session) => (store, auth.active_profile.slug.clone(), session),
         // Not in the active profile: fall back to the user's other profiles
         // (deep links to a session of another profile).
         None => match find_session_profile(&state, &auth.user.id, &id).await? {
             Some(profile) => {
                 let slug = profile.slug;
-                (state.profile_store(&slug).await?, slug)
+                let store = state.profile_store(&slug).await?;
+                let session = store.get_session(&id)?.ok_or_else(|| {
+                    ApiError(ZhermexError::NotFound(format!("session '{id}' not found")))
+                })?;
+                (store, slug, session)
             }
-            None => (store, auth.active_profile.slug.clone()),
+            None => {
+                return Err(ApiError(ZhermexError::NotFound(format!(
+                    "session '{id}' not found"
+                ))));
+            }
         },
     };
-    let session = store
-        .get_session(&id)?
-        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
+    // Load messages ONCE and estimate context from the loaded slice.
     let layout = state.home.profile(&profile_slug)?;
-    let estimated_context_tokens =
-        crate::runs::estimate_session_context_tokens(&store, &layout, &session)?;
     let messages = store.list_messages(&id)?;
+    let estimated_context_tokens =
+        crate::runs::estimate_session_context_tokens_from_messages(&layout, &session, &messages)?;
     let active_run = store.get_active_run_for_session(&id)?;
     let runs = store.list_runs_for_session(&id)?;
     let latest_seq = store.latest_session_seq(&id)?;
@@ -1711,14 +1754,19 @@ async fn stream_activities(
         tokio::spawn(async move {
             let mut rx = rx;
             loop {
-                match rx.recv().await {
-                    Ok(snapshot) => {
-                        if tx.send(snapshot).is_err() {
-                            break;
+                // Exit as soon as the SSE client disconnects (all senders
+                // dropped), instead of leaking until the next event.
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    recv = rx.recv() => match recv {
+                        Ok(snapshot) => {
+                            if tx.send(snapshot).is_err() {
+                                break;
+                            }
                         }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
                     }
-                    Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
                 }
             }
         });
@@ -1816,11 +1864,14 @@ async fn search_sessions(
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let store = state.profile_store(&auth.active_profile.slug).await?;
     let hits = store.search_messages_fts(q, limit)?;
+    // One batched query for every hit's session title instead of an N+1.
+    let session_ids: Vec<String> = hits.iter().map(|h| h.session_id.clone()).collect();
+    let sessions = store.get_sessions_by_ids(&session_ids)?;
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
-        let title = store
-            .get_session(&hit.session_id)?
-            .map(|s| s.title)
+        let title = sessions
+            .get(&hit.session_id)
+            .map(|s| s.title.clone())
             .unwrap_or_else(|| "Untitled".to_string());
         out.push(SessionSearchResult {
             session_id: hit.session_id,
@@ -2327,7 +2378,7 @@ async fn list_provider_models(
         })?
     };
 
-    let client = match OpenAiCompatProvider::from_config(&provider_cfg) {
+    let client = match state.get_or_build_provider(&name, &provider_cfg).await {
         Ok(c) => c,
         Err(e) => {
             return Ok(Json(ProviderModelsResponse {
