@@ -156,6 +156,10 @@ impl ProfileLayout {
         self.root.join("state.db")
     }
 
+    pub fn uploads_dir(&self) -> PathBuf {
+        self.root.join("uploads")
+    }
+
     pub fn backups_dir(&self) -> PathBuf {
         self.root.join("backups")
     }
@@ -164,6 +168,7 @@ impl ProfileLayout {
         std::fs::create_dir_all(&self.root)?;
         std::fs::create_dir_all(self.skills_dir())?;
         std::fs::create_dir_all(self.workspace_dir())?;
+        std::fs::create_dir_all(self.uploads_dir())?;
         std::fs::create_dir_all(self.backups_dir())?;
 
         write_if_missing(&self.soul_path(), DEFAULT_SOUL_MD)?;
@@ -210,5 +215,6 @@ mod tests {
         assert!(profile.config_path().exists());
         assert!(profile.skills_dir().is_dir());
         assert!(profile.workspace_dir().is_dir());
+        assert!(profile.uploads_dir().is_dir());
     }
 }

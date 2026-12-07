@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon } from "@phosphor-icons/react"
 import { memo, useEffect, useState } from "react"
 
+import { MessageAttachments } from "@/components/chat/MessageAttachments"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
@@ -46,6 +47,10 @@ export const MessageRow = memo(function MessageRow({
     .map((p) => p.text)
     .join("\n")
   const toolCalls = message.parts.filter((p) => p.type === "tool_call")
+  const attachmentParts = message.parts.filter(
+    (p): p is Extract<typeof p, { type: "attachment" | "image_url" }> =>
+      p.type === "attachment" || p.type === "image_url",
+  )
 
   if (isUser) {
     return (
@@ -60,19 +65,26 @@ export const MessageRow = memo(function MessageRow({
       >
         <Message align="end">
           <MessageContent>
-            <Bubble align="end" variant="default">
-              <BubbleContent
-                className={
-                  isStickyUser && !expanded
-                    ? "line-clamp-3 whitespace-pre-wrap"
-                    : "whitespace-pre-wrap"
-                }
-                onClick={isStickyUser ? () => setExpanded((e) => !e) : undefined}
-                aria-expanded={isStickyUser ? expanded : undefined}
-              >
-                {text}
-              </BubbleContent>
-            </Bubble>
+            {attachmentParts.length > 0 && (
+              <div className="flex flex-col items-end gap-1.5">
+                <MessageAttachments parts={attachmentParts} compact={isStickyUser && !expanded} />
+              </div>
+            )}
+            {text && (
+              <Bubble align="end" variant="default">
+                <BubbleContent
+                  className={
+                    isStickyUser && !expanded
+                      ? "line-clamp-3 whitespace-pre-wrap"
+                      : "whitespace-pre-wrap"
+                  }
+                  onClick={isStickyUser ? () => setExpanded((e) => !e) : undefined}
+                  aria-expanded={isStickyUser ? expanded : undefined}
+                >
+                  {text}
+                </BubbleContent>
+              </Bubble>
+            )}
           </MessageContent>
         </Message>
       </MessageScrollerItem>

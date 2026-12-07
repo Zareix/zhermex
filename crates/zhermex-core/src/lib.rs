@@ -7,7 +7,7 @@ pub mod traits;
 
 pub use config::{
     GlobalConfig, LogFormat, ModelPricing, ObservabilityConfig, OtlpConfig, OtlpProtocol,
-    ProfileConfig,
+    ProfileConfig, UploadsConfig,
 };
 pub use context::ContextBuilder;
 pub use error::{Result, ZhermexError};

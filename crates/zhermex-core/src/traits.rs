@@ -41,6 +41,12 @@ pub enum ContentPart {
         content: String,
         is_error: bool,
     },
+    Attachment {
+        id: String,
+        filename: String,
+        mime_type: String,
+        size_bytes: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -107,6 +113,11 @@ pub struct ProviderModelInfo {
     /// `max_model_len` on vLLM).
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// Whether the provider reports the model as vision-capable
+    /// (`capabilities.vision` on Ollama, `input_modalities` on OpenRouter,
+    /// `modalities.input` on opencode-go).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
 }
 
 pub type LlmEventStream = Pin<Box<dyn Stream<Item = Result<LlmEvent>> + Send>>;

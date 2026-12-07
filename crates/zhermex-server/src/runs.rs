@@ -503,7 +503,13 @@ impl RunManager {
         let is_first_message = store.count_messages(&session_id)? == 0;
         let user_msg = match &parts {
             Some(parts) => {
-                store.insert_message(&session_id, None, MessageRole::User, parts, None)?
+                let attachment_ids = extract_attachment_ids(parts);
+                let msg =
+                    store.insert_message(&session_id, None, MessageRole::User, parts, None)?;
+                if !attachment_ids.is_empty() {
+                    store.link_attachments_to_message(&attachment_ids, &session_id, &msg.id)?;
+                }
+                msg
             }
             None => store
                 .list_messages(&session_id)?
@@ -513,13 +519,21 @@ impl RunManager {
                 .ok_or_else(|| ZhermexError::Validation("no user message to retry".to_string()))?,
         };
 
+        // Attachment-only first message: fall back to the first filename so the
+        // thread still gets a usable placeholder title and auto-rename seed.
         let first_text = parts.as_ref().and_then(|parts| {
-            parts.iter().find_map(|p| match p {
+            let text = parts.iter().find_map(|p| match p {
                 ContentPart::Text { text } => {
                     let t = text.trim();
                     (!t.is_empty()).then(|| t.to_string())
                 }
                 _ => None,
+            });
+            text.or_else(|| {
+                parts.iter().find_map(|p| match p {
+                    ContentPart::Attachment { filename, .. } => Some(filename.clone()),
+                    _ => None,
+                })
             })
         });
 
@@ -1076,6 +1090,35 @@ async fn execute_run(
         let turn_num = (iteration + 1) as u64;
         let provider_name = profile_cfg.model.provider.clone();
         let prompt_preview = capture_content.then(|| format_last_prompt_preview(&messages));
+
+        // Hydrate attachment parts (transient, DB rows untouched). Vision
+        // probing only runs when an image attachment is actually present, so
+        // normal text turns pay zero extra latency.
+        let uploads_limits = state.config.read().await.uploads;
+        let has_image_attachment = messages.iter().any(|m| {
+            m.parts.iter().any(|p| {
+                matches!(p, ContentPart::Attachment { mime_type, .. }
+                    if crate::attachments::is_safe_inline_image(mime_type))
+            })
+        });
+        let model_supports_vision = if has_image_attachment {
+            crate::attachments::probe_model_vision(provider.as_ref(), model_name).await
+        } else {
+            None
+        };
+        let has_vision_tool = registry
+            .definitions()
+            .iter()
+            .any(|t| t.name == "vision_analyze");
+        let messages = crate::attachments::hydrate_messages_for_llm(
+            store,
+            &layout,
+            messages,
+            &uploads_limits,
+            model_supports_vision,
+            has_vision_tool,
+        )
+        .await;
 
         let request = ChatRequest {
             model: model_name.to_string(),
@@ -1671,6 +1714,16 @@ fn cancelled_tool_result(tool_call_id: String) -> ContentPart {
     }
 }
 
+fn extract_attachment_ids(parts: &[ContentPart]) -> Vec<String> {
+    parts
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Attachment { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn push_cancelled_tool_results(
     out: &mut Vec<ContentPart>,
     remaining: impl Iterator<Item = (String, String, serde_json::Value)>,
@@ -1875,6 +1928,10 @@ async fn persist_steer(
         &req.parts,
         None,
     )?;
+    let attachment_ids = extract_attachment_ids(&req.parts);
+    if !attachment_ids.is_empty() {
+        store.link_attachments_to_message(&attachment_ids, session_id, &msg.id)?;
+    }
     emit_event(
         manager,
         store,
@@ -2550,6 +2607,13 @@ fn estimate_message_tokens(msg: &ChatMessage) -> usize {
                 name, arguments, ..
             } => (name.len() + arguments.to_string().len()) / 4 + 8,
             ContentPart::ImageUrl { .. } => 1000,
+            ContentPart::Attachment { mime_type, .. } => {
+                if crate::attachments::is_safe_inline_image(mime_type) {
+                    1000
+                } else {
+                    128
+                }
+            }
         };
     }
     tokens
@@ -2611,6 +2675,19 @@ async fn summarize_messages_with_llm(
                         snippet.push('\n');
                     }
                     snippet.push_str("[image attachment]");
+                }
+                ContentPart::Attachment {
+                    filename,
+                    mime_type,
+                    size_bytes,
+                    ..
+                } => {
+                    if !snippet.is_empty() {
+                        snippet.push('\n');
+                    }
+                    snippet.push_str(&format!(
+                        "[attachment: {filename} ({mime_type}, {size_bytes} bytes)]"
+                    ));
                 }
                 ContentPart::Thinking { .. } => {}
             }

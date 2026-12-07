@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use chrono::{Duration as ChronoDuration, Utc};
 use tokio::sync::RwLock;
 use zhermex_core::traits::LlmProvider;
 use zhermex_core::{GlobalConfig, HomeLayout, Result};
@@ -95,10 +96,32 @@ impl AppState {
         }
 
         let store = self.ensure_profile_on_disk(slug)?;
+        self.prune_orphan_uploads(slug, &store).await;
         self.profile_stores
             .write()
             .await
             .insert(slug.to_string(), store.clone());
         Ok(store)
+    }
+
+    /// Best-effort cleanup of abandoned draft uploads (never linked to a
+    /// session or message) older than 24h, so failed sends don't pile up.
+    async fn prune_orphan_uploads(&self, slug: &str, store: &ProfileStore) {
+        let cutoff = (Utc::now() - ChronoDuration::hours(24)).to_rfc3339();
+        let removed = match store.prune_orphan_attachments(&cutoff) {
+            Ok(names) => names,
+            Err(err) => {
+                tracing::debug!(error = %err, profile = %slug, "orphan attachment prune failed");
+                return;
+            }
+        };
+        if removed.is_empty() {
+            return;
+        }
+        if let Ok(layout) = self.home.profile(slug) {
+            for name in removed {
+                let _ = tokio::fs::remove_file(layout.uploads_dir().join(name)).await;
+            }
+        }
     }
 }

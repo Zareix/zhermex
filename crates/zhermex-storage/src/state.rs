@@ -89,6 +89,20 @@ pub struct SessionSearchHit {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AttachmentRecord {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub message_id: Option<String>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    /// File name inside the profile's `uploads/` directory.
+    pub storage_name: String,
+    pub sha256: String,
+    pub created_at: String,
+}
+
 #[derive(Clone)]
 pub struct ProfileStore {
     pub(crate) conn: Arc<Mutex<Connection>>,
@@ -264,6 +278,23 @@ impl ProfileStore {
 
             CREATE INDEX IF NOT EXISTS idx_queued_messages_session
                 ON queued_messages(session_id, position ASC);
+
+            CREATE TABLE IF NOT EXISTS attachments (
+                id TEXT PRIMARY KEY,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+                filename TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                storage_name TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(session_id);
+
+            CREATE INDEX IF NOT EXISTS idx_attachments_orphan
+                ON attachments(created_at) WHERE message_id IS NULL;
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;
@@ -819,6 +850,195 @@ impl ProfileStore {
         Ok(true)
     }
 
+    // ---- Chat attachments (issue #28) ----
+
+    const ATTACHMENT_COLS: &str = "id, session_id, message_id, filename, mime_type, size_bytes, storage_name, sha256, created_at";
+
+    fn map_attachment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AttachmentRecord> {
+        Ok(AttachmentRecord {
+            id: row.get(0)?,
+            session_id: row.get(1)?,
+            message_id: row.get(2)?,
+            filename: row.get(3)?,
+            mime_type: row.get(4)?,
+            size_bytes: row.get::<_, i64>(5)?.max(0) as u64,
+            storage_name: row.get(6)?,
+            sha256: row.get(7)?,
+            created_at: row.get(8)?,
+        })
+    }
+
+    /// Registers an uploaded attachment. `id` is caller-provided so the API can
+    /// reference the attachment before the run that will use it exists.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_attachment(
+        &self,
+        id: &str,
+        session_id: Option<&str>,
+        filename: &str,
+        mime_type: &str,
+        size_bytes: u64,
+        storage_name: &str,
+        sha256: &str,
+    ) -> Result<AttachmentRecord> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "INSERT INTO attachments (id, session_id, message_id, filename, mime_type, size_bytes, storage_name, sha256, created_at)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, session_id, filename, mime_type, size_bytes as i64, storage_name, sha256, now],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(AttachmentRecord {
+            id: id.to_string(),
+            session_id: session_id.map(str::to_string),
+            message_id: None,
+            filename: filename.to_string(),
+            mime_type: mime_type.to_string(),
+            size_bytes,
+            storage_name: storage_name.to_string(),
+            sha256: sha256.to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn get_attachment(&self, id: &str) -> Result<Option<AttachmentRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.query_row(
+            &format!(
+                "SELECT {} FROM attachments WHERE id = ?1",
+                Self::ATTACHMENT_COLS
+            ),
+            params![id],
+            Self::map_attachment_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    pub fn get_attachments_by_ids(&self, ids: &[String]) -> Result<Vec<AttachmentRecord>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut out = Vec::with_capacity(ids.len());
+        {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {} FROM attachments WHERE id = ?1",
+                    Self::ATTACHMENT_COLS
+                ))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            for id in ids {
+                if let Some(rec) = stmt
+                    .query_row(params![id], Self::map_attachment_row)
+                    .optional()
+                    .map_err(|e| ZhermexError::Storage(e.to_string()))?
+                {
+                    out.push(rec);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Attaches pending uploads to a session (keeping an existing matching link).
+    pub fn link_attachments_to_session(&self, ids: &[String], session_id: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        for id in ids {
+            conn.execute(
+                "UPDATE attachments SET session_id = ?1
+                 WHERE id = ?2 AND (session_id IS NULL OR session_id = ?1)",
+                params![session_id, id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub fn link_attachments_to_message(
+        &self,
+        ids: &[String],
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        for id in ids {
+            conn.execute(
+                "UPDATE attachments SET session_id = ?1, message_id = ?2 WHERE id = ?3",
+                params![session_id, message_id, id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Deletes an upload that was never linked to a message (e.g. the send was
+    /// cancelled); refuses otherwise and returns `None`.
+    pub fn delete_unattached_attachment(&self, id: &str) -> Result<Option<AttachmentRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let record = conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM attachments WHERE id = ?1",
+                    Self::ATTACHMENT_COLS
+                ),
+                params![id],
+                Self::map_attachment_row,
+            )
+            .optional()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if record.is_none() {
+            return Ok(None);
+        }
+        let affected = conn
+            .execute(
+                "DELETE FROM attachments WHERE id = ?1 AND message_id IS NULL",
+                params![id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok((affected > 0).then_some(record.expect("checked above")))
+    }
+
+    pub fn list_session_attachment_storage_names(&self, session_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT storage_name FROM attachments WHERE session_id = ?1 ORDER BY created_at ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session_id], |row| row.get::<_, String>(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// Deletes never-sent uploads older than `older_than_rfc3339`, returning
+    /// their `storage_name`s so the caller can remove the backing files.
+    pub fn prune_orphan_attachments(&self, older_than_rfc3339: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "DELETE FROM attachments
+                 WHERE message_id IS NULL AND session_id IS NULL AND created_at < ?1
+                 RETURNING storage_name",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![older_than_rfc3339], |row| row.get::<_, String>(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
     pub fn list_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
@@ -1272,6 +1492,7 @@ fn extract_plain_text(parts: &[ContentPart]) -> String {
         match p {
             ContentPart::Text { text } => out.push(text.as_str()),
             ContentPart::ToolResult { content, .. } => out.push(content.as_str()),
+            ContentPart::Attachment { filename, .. } => out.push(filename.as_str()),
             ContentPart::Thinking { .. }
             | ContentPart::ImageUrl { .. }
             | ContentPart::ToolCall { .. } => {}
@@ -1613,5 +1834,197 @@ mod tests {
 
         let second = store.create_run(&session.id, "m").unwrap();
         assert_eq!(second.start_seq, 2);
+    }
+
+    fn attachment_part(id: &str, filename: &str) -> ContentPart {
+        ContentPart::Attachment {
+            id: id.to_string(),
+            filename: filename.to_string(),
+            mime_type: "text/markdown".to_string(),
+            size_bytes: 42,
+        }
+    }
+
+    #[test]
+    fn attachments_crud_linking_and_protection() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Uploads", "chat").unwrap();
+
+        let rec = store
+            .insert_attachment(
+                "att-1",
+                None,
+                "notes.md",
+                "text/markdown",
+                42,
+                "abc123-notes.md",
+                "deadbeef",
+            )
+            .unwrap();
+        assert_eq!(rec.id, "att-1");
+        assert_eq!(rec.session_id, None);
+        assert!(rec.message_id.is_none());
+
+        let fetched = store.get_attachment("att-1").unwrap().unwrap();
+        assert_eq!(fetched.storage_name, "abc123-notes.md");
+        assert_eq!(fetched.size_bytes, 42);
+        assert!(store.get_attachment("missing").unwrap().is_none());
+
+        let by_ids = store
+            .get_attachments_by_ids(&["att-1".to_string(), "missing".to_string()])
+            .unwrap();
+        assert_eq!(by_ids.len(), 1);
+        assert!(store.get_attachments_by_ids(&[]).unwrap().is_empty());
+
+        store
+            .link_attachments_to_session(&["att-1".to_string()], &session.id)
+            .unwrap();
+        assert_eq!(
+            store.get_attachment("att-1").unwrap().unwrap().session_id,
+            Some(session.id.clone())
+        );
+
+        let msg = store
+            .insert_message(
+                &session.id,
+                None,
+                MessageRole::User,
+                &[ContentPart::Text {
+                    text: "see attached".to_string(),
+                }],
+                None,
+            )
+            .unwrap();
+        store
+            .link_attachments_to_message(&["att-1".to_string()], &session.id, &msg.id)
+            .unwrap();
+        let linked = store.get_attachment("att-1").unwrap().unwrap();
+        assert_eq!(linked.message_id.as_deref(), Some(msg.id.as_str()));
+
+        // A message-linked attachment must not be deletable as "unattached".
+        assert!(
+            store
+                .delete_unattached_attachment("att-1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.get_attachment("att-1").unwrap().is_some());
+
+        let names = store
+            .list_session_attachment_storage_names(&session.id)
+            .unwrap();
+        assert_eq!(names, vec!["abc123-notes.md".to_string()]);
+    }
+
+    #[test]
+    fn attachments_delete_unattached_and_prune_orphans() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Prune", "chat").unwrap();
+
+        store
+            .insert_attachment("old-1", None, "old.txt", "text/plain", 1, "old-1.txt", "h")
+            .unwrap();
+        store
+            .insert_attachment(
+                "fresh-1",
+                None,
+                "fresh.txt",
+                "text/plain",
+                1,
+                "fresh-1.txt",
+                "h",
+            )
+            .unwrap();
+        store
+            .insert_attachment(
+                "linked-1",
+                Some(&session.id),
+                "linked.txt",
+                "text/plain",
+                1,
+                "linked-1.txt",
+                "h",
+            )
+            .unwrap();
+
+        // Overwrite created_at deterministically: old is older than the cutoff.
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE attachments SET created_at = '2020-01-01T00:00:00+00:00' WHERE id = 'old-1'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE attachments SET created_at = '2020-01-02T00:00:00+00:00' WHERE id = 'linked-1'",
+                [],
+            )
+            .unwrap();
+        }
+
+        // A session-linked row is not an orphan (session_id IS NOT NULL).
+        // A queued message referencing an attachment keeps its session_id NULL,
+        // but a *fresh* timestamp protects it from pruning.
+        store
+            .enqueue_message(&session.id, &[attachment_part("fresh-1", "fresh.txt")])
+            .unwrap();
+
+        let pruned = store
+            .prune_orphan_attachments("2025-01-01T00:00:00+00:00")
+            .unwrap();
+        assert_eq!(pruned, vec!["old-1.txt".to_string()]);
+        assert!(store.get_attachment("old-1").unwrap().is_none());
+        assert!(store.get_attachment("fresh-1").unwrap().is_some());
+        assert!(store.get_attachment("linked-1").unwrap().is_some());
+
+        // delete_unattached_attachment removes an unlinked upload...
+        let deleted = store.delete_unattached_attachment("fresh-1").unwrap();
+        assert_eq!(deleted.unwrap().id, "fresh-1");
+        assert!(store.get_attachment("fresh-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn attachment_parts_persist_enqueue_and_fts_search() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Attach", "chat").unwrap();
+
+        let queued = store
+            .enqueue_message(
+                &session.id,
+                &[
+                    ContentPart::Text {
+                        text: "check this".to_string(),
+                    },
+                    attachment_part("att-x", "quarterly-report.md"),
+                ],
+            )
+            .unwrap();
+        assert_eq!(queued.parts.len(), 2);
+        assert!(store.list_queued_messages(&session.id).unwrap()[0]
+            .parts
+            .iter()
+            .any(|p| matches!(p, ContentPart::Attachment { filename, .. } if filename == "quarterly-report.md")));
+
+        let msg = store
+            .insert_message(
+                &session.id,
+                None,
+                MessageRole::User,
+                &[
+                    ContentPart::Text {
+                        text: "check this".to_string(),
+                    },
+                    attachment_part("att-y", "budget-2027.xlsx"),
+                ],
+                None,
+            )
+            .unwrap();
+
+        let hits = store.search_messages_fts("budget-2027", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_id, msg.id);
     }
 }

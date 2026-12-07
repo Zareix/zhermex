@@ -140,8 +140,9 @@ $ZHERMEX_HOME/
         ├── MEMORY.md            # Memoire long terme curate par l'agent (injectee)
         ├── USER.md              # Preferences & contexte utilisateur (injectee)
         ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/, catégories en sous-dossiers)
+        ├── uploads/             # Pièces jointes chat isolées par profil (UUIDv7, nettoyées à la suppression de session)
         ├── workspace/           # CWD par defaut pour terminal et execute_code
-        ├── state.db             # SQLite (WAL + FTS5): sessions, messages, runs, events, crons
+        ├── state.db             # SQLite (WAL + FTS5): sessions, messages, attachments, runs, events, crons
         └── backups/             # Snapshots automatiques avant mutation config
 ```
 
@@ -323,6 +324,7 @@ pub trait Notifier: Send + Sync {
 - **`messages_fts`** *(FTS5)* : indexe `session_id`, `message_id`, `plain_text` via triggers sur `messages`.
 - **`runs`** : `id`, `session_id`, `status` (`queued` | `running` | `completed` | `failed` | `cancelled`), `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`, `ttft_ms`, `turns_count`.
 - **`run_events`** : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`.
+- **`attachments`** : `id`, `session_id`, `message_id`, `filename`, `mime_type`, `size_bytes`, `storage_name`, `sha256`, `created_at` (métadonnées des pièces jointes chat ; les octets résident dans `profiles/<slug>/uploads/<storage_name>` pour garder `messages`/`queued_messages` compacts).
 - **`tool_executions`** : `id`, `run_id`, `session_id`, `tool_call_id`, `tool_name`, `mcp_server`, `duration_ms`, `is_error`, `created_at` (agrégations latence & taux d'erreur pour `/api/v1/stats`).
 - **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
@@ -347,9 +349,13 @@ pub trait Notifier: Send + Sync {
 - **Sessions & Streaming** :
   - `GET /api/v1/sessions` · `POST /api/v1/sessions` · `GET /api/v1/sessions/{id}` · `PATCH /api/v1/sessions/{id}` · `DELETE /api/v1/sessions/{id}`
   - `GET /api/v1/sessions/search?q=...`
-  - `POST /api/v1/sessions/{id}/messages` → `202 { run_id, message_id }`
+  - `POST /api/v1/sessions/{id}/messages` → `202 { run_id, message_id }` (accepte `content` ou `parts`, dont `ContentPart::Attachment`)
   - `GET /api/v1/sessions/{id}/stream?after_seq=N` → SSE (replay + live + heartbeat 15s)
   - `POST /api/v1/runs/{run_id}/cancel`
+- **Pièces jointes (Uploads)** :
+  - `POST /api/v1/attachments` (`multipart/form-data`, limites configurables dans `config.yaml` → `uploads.*`) → `201 { id, filename, mime_type, size_bytes, is_image, created_at, url }`
+  - `GET /api/v1/attachments/{id}` (auth Cookie + `?profile=<slug>` ou `Authorization: Bearer`, `X-Content-Type-Options: nosniff`, `inline` uniquement pour PNG/JPEG/WebP/GIF)
+  - `DELETE /api/v1/attachments/{id}` (supprime un brouillon non attaché → `204`)
 - **Mémoire & Soul** : `GET /api/v1/memory/{target}` · `PUT /api/v1/memory/{target}`
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`

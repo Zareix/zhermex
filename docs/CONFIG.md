@@ -24,6 +24,13 @@ server:
   session_ttl_days: 30
   log_format: compact # compact (défaut) | json
 
+uploads:
+  max_file_bytes: 10485760          # 10 MiB max par fichier uploadé (défaut)
+  max_files_per_message: 10         # 10 pièces jointes max par message (défaut)
+  max_message_total_bytes: 26214400 # 25 MiB cumulés max par message (défaut)
+  max_inline_text_bytes: 32768      # 32 KiB max pour inliner un fichier texte dans le prompt
+  max_inline_total_bytes: 65536     # 64 KiB budget total d'inline texte par message
+
 providers:
   opencode_go:
     kind: openai_compat

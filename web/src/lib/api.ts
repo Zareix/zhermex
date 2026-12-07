@@ -94,6 +94,7 @@ export type ContentPart =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "image_url"; url: string }
+  | { type: "attachment"; id: string; filename: string; mime_type: string; size_bytes: number }
   | { type: "tool_call"; id: string; name: string; arguments: unknown }
   | { type: "tool_result"; tool_call_id: string; content: string; is_error: boolean }
 
@@ -239,11 +240,38 @@ export interface ObservabilityConfig {
   model_pricing: Record<string, ModelPricing>
 }
 
+export interface UploadsConfig {
+  max_file_bytes: number
+  max_files_per_message: number
+  max_message_total_bytes: number
+  max_inline_text_bytes: number
+  max_inline_total_bytes: number
+}
+
+export const DEFAULT_UPLOADS_CONFIG: UploadsConfig = {
+  max_file_bytes: 10 * 1024 * 1024, // 10 MiB
+  max_files_per_message: 10,
+  max_message_total_bytes: 25 * 1024 * 1024, // 25 MiB
+  max_inline_text_bytes: 32 * 1024, // 32 KiB
+  max_inline_total_bytes: 64 * 1024, // 64 KiB
+}
+
+export interface AttachmentRecord {
+  id: string
+  filename: string
+  mime_type: string
+  size_bytes: number
+  is_image: boolean
+  created_at: string
+  url: string
+}
+
 export interface GlobalConfig {
   server: ServerConfig
   providers: Record<string, ProviderConfig>
   notifiers: Record<string, NotifierConfig>
   observability: ObservabilityConfig
+  uploads?: UploadsConfig
 }
 
 export interface UsageTotals {
@@ -460,6 +488,8 @@ export interface ProviderModelInfo {
   owned_by: string | null
   /** Context window in tokens, when the provider exposes it. */
   context_window: number | null
+  /** Whether the model accepts image inputs; null when unknown. */
+  supports_vision?: boolean | null
 }
 
 export interface ProviderModelsResponse {
@@ -608,6 +638,13 @@ export function setActiveProfileSlug(slug: string | null): void {
   }
 }
 
+/** Authenticated URL for <img src> / <a download> on an attachment. */
+export function getAttachmentUrl(id: string): string {
+  const base = `/api/v1/attachments/${encodeURIComponent(id)}`
+  const profile = getActiveProfileSlug()
+  return profile ? `${base}?profile=${encodeURIComponent(profile)}` : base
+}
+
 export class ApiClientError extends Error {
   status: number
 
@@ -713,16 +750,55 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteSession: (id: string) => request<void>(`/sessions/${id}`, { method: "DELETE" }),
-  sendMessage: (sessionId: string, content: string, opts?: { queue?: boolean }) =>
+  sendMessage: (
+    sessionId: string,
+    body: string | { content?: string; parts?: ContentPart[] },
+    opts?: { queue?: boolean },
+  ) =>
     request<SendMessageResponse>(`/sessions/${sessionId}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content, queue: opts?.queue }),
+      body: JSON.stringify({
+        ...(typeof body === "string" ? { content: body } : body),
+        queue: opts?.queue,
+      }),
     }),
-  steerSession: (sessionId: string, content: string) =>
+  steerSession: (sessionId: string, body: string | { content?: string; parts?: ContentPart[] }) =>
     request<SteerResponse>(`/sessions/${sessionId}/steer`, {
       method: "POST",
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(typeof body === "string" ? { content: body } : body),
     }),
+  uploadAttachment: async (
+    file: File,
+    sessionId?: string,
+    filename?: string,
+  ): Promise<AttachmentRecord> => {
+    const activeProfile = getActiveProfileSlug()
+    const formData = new FormData()
+    formData.append("file", file, filename || file.name || "attachment")
+    if (sessionId) formData.append("session_id", sessionId)
+    // Never set Content-Type manually: the browser must set the multipart boundary.
+    const res = await fetch("/api/v1/attachments", {
+      method: "POST",
+      credentials: "include",
+      headers: activeProfile ? { "X-Zhermex-Profile": activeProfile } : {},
+      body: formData,
+    })
+    const text = await res.text()
+    let data: { error?: string } | null = null
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = null
+      }
+    }
+    if (!res.ok) {
+      throw new ApiClientError(res.status, data?.error ?? `Upload failed (${res.status})`)
+    }
+    return data as AttachmentRecord
+  },
+  deleteAttachment: (id: string) =>
+    request<void>(`/attachments/${encodeURIComponent(id)}`, { method: "DELETE" }),
   retrySession: (sessionId: string) =>
     request<SendMessageResponse>(`/sessions/${sessionId}/retry`, { method: "POST" }),
   getSessionQueue: (sessionId: string) =>

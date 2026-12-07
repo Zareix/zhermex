@@ -31,6 +31,8 @@ import {
   type NotifierConfig,
   type OtlpProtocol,
   type ProviderConfig,
+  type UploadsConfig,
+  DEFAULT_UPLOADS_CONFIG,
 } from "@/lib/api"
 
 interface ProviderRow {
@@ -70,6 +72,11 @@ interface GlobalFormValues {
   cookieSecure: boolean
   sessionTtlDays: number
   logFormat: LogFormat
+  uploadMaxFileMb: number
+  uploadMaxFiles: number
+  uploadMaxTotalMb: number
+  uploadInlineTextKib: number
+  uploadInlineTotalKib: number
   providers: ProviderRow[]
   notifiers: NotifierRow[]
   otlpEnabled: boolean
@@ -80,6 +87,35 @@ interface GlobalFormValues {
   otlpHeaders: EnvRow[]
 }
 
+function uploadsToFormValues(
+  u: UploadsConfig,
+): Pick<
+  GlobalFormValues,
+  | "uploadMaxFileMb"
+  | "uploadMaxFiles"
+  | "uploadMaxTotalMb"
+  | "uploadInlineTextKib"
+  | "uploadInlineTotalKib"
+> {
+  return {
+    uploadMaxFileMb: Math.round((u.max_file_bytes / (1024 * 1024)) * 10) / 10,
+    uploadMaxFiles: u.max_files_per_message,
+    uploadMaxTotalMb: Math.round((u.max_message_total_bytes / (1024 * 1024)) * 10) / 10,
+    uploadInlineTextKib: Math.round(u.max_inline_text_bytes / 1024),
+    uploadInlineTotalKib: Math.round(u.max_inline_total_bytes / 1024),
+  }
+}
+
+function formValuesToUploads(v: GlobalFormValues): UploadsConfig {
+  return {
+    max_file_bytes: Math.max(1, Math.round(v.uploadMaxFileMb * 1024 * 1024)),
+    max_files_per_message: Math.max(1, Math.round(v.uploadMaxFiles)),
+    max_message_total_bytes: Math.max(1, Math.round(v.uploadMaxTotalMb * 1024 * 1024)),
+    max_inline_text_bytes: Math.max(1, Math.round(v.uploadInlineTextKib * 1024)),
+    max_inline_total_bytes: Math.max(1, Math.round(v.uploadInlineTotalKib * 1024)),
+  }
+}
+
 function globalToFormValues(g: GlobalConfig): GlobalFormValues {
   const { otlp } = g.observability
   return {
@@ -87,6 +123,7 @@ function globalToFormValues(g: GlobalConfig): GlobalFormValues {
     cookieSecure: g.server.cookie_secure,
     sessionTtlDays: g.server.session_ttl_days,
     logFormat: g.server.log_format,
+    ...uploadsToFormValues(g.uploads ?? DEFAULT_UPLOADS_CONFIG),
     providers: Object.entries(g.providers).map(([name, cfg]) => ({
       name,
       base_url: cfg.base_url,
@@ -150,6 +187,7 @@ function formValuesToGlobal(v: GlobalFormValues, base: GlobalConfig): GlobalConf
     },
     providers,
     notifiers,
+    uploads: formValuesToUploads(v),
     observability: {
       otlp: {
         enabled: v.otlpEnabled,
@@ -558,6 +596,129 @@ export function GlobalSettingsForm({
                 </Field>
               )}
             </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* Uploads & Attachments */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Uploads &amp; Attachments</CardTitle>
+          <CardDescription>
+            Limits for chat file uploads (images, documents) enforced in the UI and by the server.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="uploadMaxFileMb">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="uploads-max-file"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Max file size (MiB)</span>
+                      <FieldHint>Per-file upload limit (default 10 MiB).</FieldHint>
+                    </FieldLabel>
+                    <Input
+                      id="uploads-max-file"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="uploadMaxFiles">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="uploads-max-files"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Max attachments per message</span>
+                      <FieldHint>Number of files per message (default 10).</FieldHint>
+                    </FieldLabel>
+                    <Input
+                      id="uploads-max-files"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="uploadMaxTotalMb">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="uploads-max-total"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Max total per message (MiB)</span>
+                      <FieldHint>Combined size of all attachments (default 25 MiB).</FieldHint>
+                    </FieldLabel>
+                    <Input
+                      id="uploads-max-total"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="uploadInlineTextKib">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="uploads-inline-text"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Inline text file limit (KiB)</span>
+                      <FieldHint>
+                        Text files up to this size are inlined into the prompt (default 32 KiB).
+                      </FieldHint>
+                    </FieldLabel>
+                    <Input
+                      id="uploads-inline-text"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+              <form.Field name="uploadInlineTotalKib">
+                {(field) => (
+                  <Field>
+                    <FieldLabel
+                      htmlFor="uploads-inline-total"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <span>Max total inline text per message (KiB)</span>
+                      <FieldHint>Combined inline text budget (default 64 KiB).</FieldHint>
+                    </FieldLabel>
+                    <Input
+                      id="uploads-inline-total"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
           </FieldGroup>
         </CardContent>
       </Card>

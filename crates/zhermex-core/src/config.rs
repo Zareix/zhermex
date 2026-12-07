@@ -30,6 +30,34 @@ where
         .into_owned()
 }
 
+/// File-upload limits for chat attachments (issue #28).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct UploadsConfig {
+    /// Maximum size of a single uploaded file.
+    pub max_file_bytes: u64,
+    /// Maximum number of files attached to one message.
+    pub max_files_per_message: usize,
+    /// Maximum combined size of all files attached to one message.
+    pub max_message_total_bytes: u64,
+    /// Maximum per-file size inlined as text into the LLM prompt.
+    pub max_inline_text_bytes: u64,
+    /// Maximum combined inlined size per message.
+    pub max_inline_total_bytes: u64,
+}
+
+impl Default for UploadsConfig {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: 10 * 1024 * 1024,
+            max_files_per_message: 10,
+            max_message_total_bytes: 25 * 1024 * 1024,
+            max_inline_text_bytes: 32 * 1024,
+            max_inline_total_bytes: 64 * 1024,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct GlobalConfig {
@@ -37,6 +65,7 @@ pub struct GlobalConfig {
     pub providers: BTreeMap<String, ProviderConfig>,
     pub notifiers: BTreeMap<String, NotifierConfig>,
     pub observability: ObservabilityConfig,
+    pub uploads: UploadsConfig,
 }
 
 impl Default for GlobalConfig {
@@ -57,6 +86,7 @@ impl Default for GlobalConfig {
             providers,
             notifiers: BTreeMap::new(),
             observability: ObservabilityConfig::default(),
+            uploads: UploadsConfig::default(),
         }
     }
 }
@@ -665,5 +695,62 @@ observability:
             .unwrap();
         let cost = pricing.estimate_cost_usd(500_000, 100_000);
         assert!((cost - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn uploads_config_defaults_and_yaml_override() {
+        let d = UploadsConfig::default();
+        assert_eq!(d.max_file_bytes, 10 * 1024 * 1024);
+        assert_eq!(d.max_files_per_message, 10);
+        assert_eq!(d.max_message_total_bytes, 25 * 1024 * 1024);
+        assert_eq!(d.max_inline_text_bytes, 32 * 1024);
+        assert_eq!(d.max_inline_total_bytes, 64 * 1024);
+
+        // Missing `uploads` key in an existing config falls back to defaults.
+        let parsed: GlobalConfig =
+            serde_yaml_ng::from_str("server:\n  bind: 127.0.0.1:8787\n").unwrap();
+        assert_eq!(parsed.uploads, UploadsConfig::default());
+
+        let yaml = r#"
+uploads:
+  max_file_bytes: 2048
+  max_files_per_message: 3
+  max_message_total_bytes: 4096
+  max_inline_text_bytes: 128
+  max_inline_total_bytes: 256
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(parsed.uploads.max_file_bytes, 2048);
+        assert_eq!(parsed.uploads.max_files_per_message, 3);
+        assert_eq!(parsed.uploads.max_message_total_bytes, 4096);
+        assert_eq!(parsed.uploads.max_inline_text_bytes, 128);
+        assert_eq!(parsed.uploads.max_inline_total_bytes, 256);
+    }
+
+    #[test]
+    fn content_part_attachment_serde_roundtrip() {
+        use crate::traits::ContentPart;
+
+        let part = ContentPart::Attachment {
+            id: "att_1".to_string(),
+            filename: "report.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            size_bytes: 12_345,
+        };
+        let json = serde_json::to_string(&part).unwrap();
+        assert!(json.contains(r#""type":"attachment""#));
+        let ContentPart::Attachment {
+            id,
+            filename,
+            mime_type,
+            size_bytes,
+        } = serde_json::from_str::<ContentPart>(&json).unwrap()
+        else {
+            panic!("round-trip did not yield an Attachment");
+        };
+        assert_eq!(id, "att_1");
+        assert_eq!(filename, "report.pdf");
+        assert_eq!(mime_type, "application/pdf");
+        assert_eq!(size_bytes, 12_345);
     }
 }

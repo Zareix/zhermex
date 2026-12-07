@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::path::Path as FsPath;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Sse;
 use axum::response::sse::{Event, KeepAlive};
@@ -18,7 +18,7 @@ use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::config::{
     GlobalConfig, LogFormat, ModelPricing, ObservabilityConfig, OtlpConfig, OtlpProtocol,
-    ProfileConfig,
+    ProfileConfig, UploadsConfig,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
@@ -41,6 +41,10 @@ use zhermex_tools::skills::{
     read_skill_detail, write_skill_content,
 };
 
+use crate::attachments::{
+    AttachmentUploadResponse, delete_attachment, get_attachment, upload_attachment,
+    validate_and_normalize_parts,
+};
 use crate::auth::{
     AuthContext, PROFILE_HEADER_NAME, SESSION_COOKIE_NAME, build_session_cookie,
     clear_session_cookie,
@@ -105,6 +109,9 @@ use crate::state::AppState;
         update_cron,
         delete_cron,
         run_cron_now,
+        crate::attachments::upload_attachment,
+        crate::attachments::get_attachment,
+        crate::attachments::delete_attachment,
     ),
     components(schemas(
         ErrorBody,
@@ -191,6 +198,8 @@ use crate::state::AppState;
         SkillDetail,
         GlobalConfig,
         ProfileConfig,
+        UploadsConfig,
+        AttachmentUploadResponse,
     ))
 )]
 pub struct ApiDoc;
@@ -251,6 +260,16 @@ pub fn api_router() -> Router<AppState> {
             get(get_cron).patch(update_cron).delete(delete_cron),
         )
         .route("/crons/{id}/run", post(run_cron_now))
+        // Only the upload route drops axum's fixed 2 MiB body limit; it
+        // enforces `uploads.max_file_bytes` itself while streaming chunks.
+        .route(
+            "/attachments",
+            post(upload_attachment).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/attachments/{id}",
+            get(get_attachment).delete(delete_attachment),
+        )
 }
 
 async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
@@ -995,6 +1014,9 @@ async fn delete_session(
     let slug = &auth.active_profile.slug;
     state.run_manager.cancel_session(slug, &id).await;
     let store = state.profile_store(slug).await?;
+    let mut uploads_dir = state.home.profile(slug).ok().map(|l| l.uploads_dir());
+    // Fetched before deletion: the FK sets `session_id` to NULL on delete.
+    let mut storage_names = store.list_session_attachment_storage_names(&id)?;
     let mut deleted = store.delete_session(&id)?;
     // Not in the active profile: try the user's other profiles (all-sessions sidebar).
     if !deleted {
@@ -1004,8 +1026,16 @@ async fn delete_session(
             }
             state.run_manager.cancel_session(&profile.slug, &id).await;
             let profile_store = state.profile_store(&profile.slug).await?;
+            if let Ok(names) = profile_store.list_session_attachment_storage_names(&id) {
+                storage_names.extend(names);
+            }
             if profile_store.delete_session(&id)? {
                 deleted = true;
+                uploads_dir = state
+                    .home
+                    .profile(&profile.slug)
+                    .ok()
+                    .map(|l| l.uploads_dir());
                 break;
             }
         }
@@ -1014,6 +1044,16 @@ async fn delete_session(
         return Err(ApiError(ZhermexError::NotFound(format!(
             "session '{id}' not found"
         ))));
+    }
+    // Best-effort removal of the session's attachment files from disk.
+    if let Some(dir) = uploads_dir {
+        for name in storage_names {
+            if let Err(err) = tokio::fs::remove_file(dir.join(name)).await
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(error = %err, session_id = %id, "failed to remove session attachment file");
+            }
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1077,17 +1117,25 @@ async fn send_message(
 
     let slug = auth.active_profile.slug.clone();
 
+    // Attachments are validated against the live uploads limits before the
+    // queue/run branch: both paths persist normalized parts.
+    let store = state.profile_store(&slug).await?;
+    let uploads = state.config.read().await.uploads;
+    let (parts, attachment_ids) = validate_and_normalize_parts(&store, parts, &uploads)?;
+
     // Durable queue path (#17): while a run is active, `queue: true` persists
     // the message instead of returning 409. The queue is drained automatically
     // when the run reaches a terminal state.
     if req.queue.unwrap_or(false) && state.run_manager.is_session_running(&slug, &id).await {
-        let store = state.profile_store(&slug).await?;
         if store.get_session(&id)?.is_none() {
             return Err(ApiError(ZhermexError::NotFound(format!(
                 "session '{id}' not found"
             ))));
         }
         let queued = store.enqueue_message(&id, &parts)?;
+        if !attachment_ids.is_empty() {
+            store.link_attachments_to_session(&attachment_ids, &id)?;
+        }
         if let Some(run_id) = state.run_manager.active_run_id(&slug, &id).await {
             let _ = emit_event(
                 &state.run_manager,
@@ -1198,6 +1246,8 @@ async fn steer_session(
             "session '{id}' not found"
         ))));
     }
+    let uploads = state.config.read().await.uploads;
+    let (parts, _attachment_ids) = validate_and_normalize_parts(&store, parts, &uploads)?;
 
     let (run_id, message_id) = state
         .run_manager
@@ -1896,6 +1946,14 @@ async fn put_config(
             {
                 let existing = state.config.read().await;
                 preserve_redacted_secrets(&existing, &mut parsed);
+            }
+            if parsed.uploads.max_file_bytes == 0
+                || parsed.uploads.max_files_per_message == 0
+                || parsed.uploads.max_message_total_bytes == 0
+            {
+                return Err(ApiError(ZhermexError::Validation(
+                    "uploads limits must be greater than zero".to_string(),
+                )));
             }
             parsed.save(&state.home.config_path(), Some(&state.home.backups_dir()))?;
             *state.config.write().await = parsed;

@@ -3,6 +3,8 @@ import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
 
 import { PromptComposer } from "@/components/chat/PromptComposer"
+import { useDraftAttachments } from "@/components/chat/useDraftAttachments"
+import { useProviderModels } from "@/components/ModelSelector"
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ApiClientError, api } from "@/lib/api"
@@ -25,17 +27,30 @@ export function NewChatPage() {
   const defaultModel = configQuery.data?.profile.model.name ?? ""
   const selectedModel = overrideModel ?? defaultModel
 
+  // Vision capability of the selected model (same query as ChatModelSelector).
+  const modelsQuery = useProviderModels(defaultProvider)
+  const supportsVision =
+    modelsQuery.data?.supported && selectedModel
+      ? (modelsQuery.data.models.find((m) => m.id === selectedModel)?.supports_vision ?? null)
+      : null
+
+  const attachments = useDraftAttachments({
+    limits: configQuery.data?.global.uploads,
+    supportsVision,
+    hasVisionFallback: Boolean(configQuery.data?.profile.vision_model),
+  })
+
   // Same keys as ChatProfileSelector / ProfileSwitcher: the empty chat greets
   // with the active profile's bot.
   const activeProfile = useActiveProfile()
 
   const startMutation = useMutation({
-    mutationFn: async (prompt: string) => {
+    mutationFn: async (parts: ReturnType<typeof attachments.buildParts>) => {
       const modelForSession =
         overrideModel && overrideModel !== defaultModel ? overrideModel : undefined
       const session = await api.createSession(undefined, modelForSession)
       try {
-        await api.sendMessage(session.id, prompt)
+        await api.sendMessage(session.id, { parts })
       } catch (err) {
         // Do not leave an empty "New chat" session behind if the first send fails.
         void api.deleteSession(session.id).catch(() => {})
@@ -46,6 +61,7 @@ export function NewChatPage() {
     onSuccess: (session) => {
       setDraft("")
       setOverrideModel(null)
+      attachments.clear()
       setError(null)
       queryClient.invalidateQueries({ queryKey: ["sessions"] })
       navigate({ to: "/sessions/$sessionId", params: { sessionId: session.id } })
@@ -56,9 +72,8 @@ export function NewChatPage() {
   })
 
   const submit = () => {
-    const trimmed = draft.trim()
-    if (!trimmed || startMutation.isPending) return
-    startMutation.mutate(trimmed)
+    if ((!draft.trim() && attachments.readyCount === 0) || startMutation.isPending) return
+    startMutation.mutate(attachments.buildParts(draft))
   }
 
   return (
@@ -94,6 +109,13 @@ export function NewChatPage() {
         selectedModel={selectedModel}
         defaultModel={defaultModel}
         onSelectModel={(next) => setOverrideModel(next === defaultModel ? null : next)}
+        attachments={attachments.items}
+        onAddFiles={attachments.addFiles}
+        onRemoveAttachment={attachments.remove}
+        isUploadingAttachments={attachments.isUploading}
+        attachmentError={attachments.error}
+        visionSupported={supportsVision}
+        hasVisionFallback={Boolean(configQuery.data?.profile.vision_model)}
       />
     </div>
   )

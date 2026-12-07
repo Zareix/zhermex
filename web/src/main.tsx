@@ -41,7 +41,7 @@ createRoot(rootEl).render(
         client={queryClient}
         persistOptions={{
           persister,
-          buster: "v1",
+          buster: "v2",
           maxAge: 1000 * 60 * 60 * 24 * 7,
           dehydrateOptions: {
             shouldDehydrateQuery: (query) =>

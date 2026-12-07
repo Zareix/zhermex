@@ -308,12 +308,111 @@ struct RawModelEntry {
     /// vLLM
     #[serde(default)]
     max_model_len: Option<u64>,
+    /// opencode-go / models.dev: `modalities: { input: [...] }`
+    #[serde(default)]
+    modalities: Option<RawModelModalities>,
+    /// OpenRouter: `architecture: { input_modalities, modality }`
+    #[serde(default)]
+    architecture: Option<RawModelArchitecture>,
+    /// Generic top-level `input_modalities: [...]`
+    #[serde(default)]
+    input_modalities: Option<Vec<String>>,
+    /// Ollama / LM Studio / generic: `capabilities: { vision: bool }`
+    #[serde(default)]
+    capabilities: Option<RawModelCapabilities>,
+    /// Flat `vision: bool`
+    #[serde(default)]
+    vision: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawModelLimit {
     #[serde(default)]
     context: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelModalities {
+    #[serde(default)]
+    input: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelArchitecture {
+    #[serde(default)]
+    input_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    modality: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum BoolOrSupported {
+    Bool(bool),
+    Obj { supported: bool },
+}
+
+impl BoolOrSupported {
+    fn as_bool(&self) -> bool {
+        match *self {
+            Self::Bool(v) => v,
+            Self::Obj { supported } => supported,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelCapabilities {
+    #[serde(default)]
+    vision: Option<BoolOrSupported>,
+}
+
+fn modality_supports_image(modality: &str) -> bool {
+    let m = modality.trim().to_ascii_lowercase();
+    m == "image" || m.starts_with("image/") || m == "vision"
+}
+
+/// Derives `supports_vision` from the heterogeneous vision metadata formats
+/// OpenAI-compatible servers expose (Ollama `capabilities`, opencode-go
+/// `modalities.input` with MIME types like `image/png`, OpenRouter
+/// `architecture`, or a flat `vision` flag).
+fn extract_supports_vision(entry: &RawModelEntry) -> Option<bool> {
+    if let Some(v) = entry
+        .capabilities
+        .as_ref()
+        .and_then(|c| c.vision.as_ref())
+        .map(BoolOrSupported::as_bool)
+    {
+        return Some(v);
+    }
+    if let Some(v) = entry.vision {
+        return Some(v);
+    }
+
+    let modality_lists = [
+        entry.modalities.as_ref().map(|m| m.input.as_slice()),
+        entry
+            .architecture
+            .as_ref()
+            .and_then(|a| a.input_modalities.as_deref()),
+        entry.input_modalities.as_deref(),
+    ];
+    for list in modality_lists.into_iter().flatten() {
+        if !list.is_empty() {
+            return Some(list.iter().any(|m| modality_supports_image(m)));
+        }
+    }
+
+    if let Some(modality) = entry
+        .architecture
+        .as_ref()
+        .and_then(|a| a.modality.as_deref())
+    {
+        let lhs = modality.split("->").next().unwrap_or(modality);
+        return Some(lhs.to_ascii_lowercase().contains("image"));
+    }
+
+    None
 }
 
 fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
@@ -331,6 +430,7 @@ fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     for entry in entries {
+        let supports_vision = extract_supports_vision(&entry);
         let id = entry.id.trim().to_string();
         if id.is_empty() || !seen.insert(id.clone()) {
             continue;
@@ -353,6 +453,7 @@ fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
             name,
             owned_by,
             context_window,
+            supports_vision,
         });
     }
 
@@ -446,6 +547,7 @@ fn serialize_message(msg: &ChatMessage) -> Vec<Value> {
                     }
                     ContentPart::Thinking { .. }
                     | ContentPart::ImageUrl { .. }
+                    | ContentPart::Attachment { .. }
                     | ContentPart::ToolResult { .. } => {}
                 }
             }
@@ -475,7 +577,15 @@ fn serialize_message(msg: &ChatMessage) -> Vec<Value> {
                     .parts
                     .iter()
                     .filter_map(|p| match p {
-                        ContentPart::Text { text } => Some(text.as_str()),
+                        ContentPart::Text { text } => Some(text.clone()),
+                        ContentPart::Attachment {
+                            filename,
+                            mime_type,
+                            size_bytes,
+                            ..
+                        } => Some(format!(
+                            "[attachment: {filename} ({mime_type}, {size_bytes} bytes)]"
+                        )),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -493,6 +603,17 @@ fn serialize_message(msg: &ChatMessage) -> Vec<Value> {
                         ContentPart::ImageUrl { url } => Some(json!({
                             "type": "image_url",
                             "image_url": { "url": url },
+                        })),
+                        ContentPart::Attachment {
+                            filename,
+                            mime_type,
+                            size_bytes,
+                            ..
+                        } => Some(json!({
+                            "type": "text",
+                            "text": format!(
+                                "[attachment: {filename} ({mime_type}, {size_bytes} bytes)]"
+                            ),
                         })),
                         _ => None,
                     })
@@ -814,6 +935,144 @@ mod tests {
         assert_eq!(window("openrouter"), Some(131_072));
         assert_eq!(window("vllm"), Some(32_768));
         assert_eq!(window("plain"), None);
+    }
+
+    #[test]
+    fn parses_supports_vision_from_provider_flavors() {
+        let payload = r#"{
+            "object": "list",
+            "data": [
+                {"id": "opencode-vision", "modalities": {"input": ["text", "image"]}},
+                {"id": "opencode-text", "modalities": {"input": ["text"]}},
+                {"id": "openrouter-arch", "architecture": {"input_modalities": ["text", "image"], "modality": "text+image->text"}},
+                {"id": "openrouter-arch-str", "architecture": {"modality": "text->text"}},
+                {"id": "generic-top", "input_modalities": ["image", "text"]},
+                {"id": "ollama-vision", "capabilities": {"vision": true}},
+                {"id": "ollama-text", "capabilities": {"vision": false}},
+                {"id": "flat-vision", "vision": true},
+                {"id": "plain-openai"}
+            ]
+        }"#;
+        let models = parse_models_payload(payload).unwrap();
+        let vision = |id: &str| {
+            models
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.supports_vision)
+        };
+        assert_eq!(vision("opencode-vision"), Some(true));
+        assert_eq!(vision("opencode-text"), Some(false));
+        assert_eq!(vision("openrouter-arch"), Some(true));
+        assert_eq!(vision("openrouter-arch-str"), Some(false));
+        assert_eq!(vision("generic-top"), Some(true));
+        assert_eq!(vision("ollama-vision"), Some(true));
+        assert_eq!(vision("ollama-text"), Some(false));
+        assert_eq!(vision("flat-vision"), Some(true));
+        assert_eq!(vision("plain-openai"), None);
+
+        // OpenCode Go real format: MIME types in `modalities.input` and nested `capabilities` objects.
+        let opencode_go_raw = r#"{
+            "data": [
+                {
+                    "id": "deepseek-v4.1-flash",
+                    "name": "DeepSeek V4.1 Flash 1017",
+                    "modalities": { "input": ["text", "image/jpeg", "image/png", "image/gif", "image/webp"], "output": ["text"] },
+                    "capabilities": { "tools": { "supported": true }, "reasoning": { "supported": true } }
+                },
+                {
+                    "id": "deepseek-v4-pro",
+                    "modalities": { "input": ["text"], "output": ["text"] }
+                },
+                {
+                    "id": "nested-cap-vision",
+                    "capabilities": { "vision": { "supported": true } }
+                }
+            ]
+        }"#;
+        let go_models = parse_models_payload(opencode_go_raw).unwrap();
+        let go_vision = |id: &str| {
+            go_models
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.supports_vision)
+        };
+        assert_eq!(go_vision("deepseek-v4.1-flash"), Some(true));
+        assert_eq!(go_vision("deepseek-v4-pro"), Some(false));
+        assert_eq!(go_vision("nested-cap-vision"), Some(true));
+    }
+
+    #[test]
+    fn serializes_user_attachment_parts_as_text() {
+        let msg = |parts: Vec<ContentPart>| ChatMessage {
+            role: MessageRole::User,
+            parts,
+        };
+        let attachment = |parts: Vec<ContentPart>| {
+            let json = build_openai_payload(&ChatRequest {
+                model: "m".into(),
+                messages: vec![msg(parts)],
+                tools: vec![],
+                temperature: None,
+                max_tokens: None,
+                session_id: None,
+            });
+            json["messages"][0]["content"].clone()
+        };
+
+        // Text-only fallback renders the attachment marker inline.
+        let content = attachment(vec![
+            ContentPart::Text {
+                text: "summarize".into(),
+            },
+            ContentPart::Attachment {
+                id: "a1".into(),
+                filename: "notes.md".into(),
+                mime_type: "text/markdown".into(),
+                size_bytes: 2048,
+            },
+        ]);
+        assert_eq!(
+            content,
+            json!("summarize\n[attachment: notes.md (text/markdown, 2048 bytes)]")
+        );
+
+        // Image messages embed the marker as a text part next to the image.
+        let content = attachment(vec![
+            ContentPart::ImageUrl {
+                url: "https://x/img.png".into(),
+            },
+            ContentPart::Attachment {
+                id: "a2".into(),
+                filename: "data.csv".into(),
+                mime_type: "text/csv".into(),
+                size_bytes: 10,
+            },
+        ]);
+        assert_eq!(content[0]["type"], json!("image_url"));
+        assert_eq!(content[1]["type"], json!("text"));
+        assert_eq!(
+            content[1]["text"],
+            json!("[attachment: data.csv (text/csv, 10 bytes)]")
+        );
+
+        // Assistant messages drop attachments like image URLs.
+        let out = build_openai_payload(&ChatRequest {
+            model: "m".into(),
+            messages: vec![ChatMessage {
+                role: MessageRole::Assistant,
+                parts: vec![ContentPart::Attachment {
+                    id: "a3".into(),
+                    filename: "f.bin".into(),
+                    mime_type: "application/octet-stream".into(),
+                    size_bytes: 1,
+                }],
+            }],
+            tools: vec![],
+            temperature: None,
+            max_tokens: None,
+            session_id: None,
+        });
+        assert_eq!(out["messages"][0]["content"], json!(""));
     }
 
     #[test]

@@ -11,8 +11,10 @@ import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
 import { SessionInfoButton } from "@/components/chat/SessionInfoButton"
 import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
 import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
+import { useDraftAttachments } from "@/components/chat/useDraftAttachments"
 import { UserMessageRail } from "@/components/chat/UserMessageRail"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
+import { useProviderModels } from "@/components/ModelSelector"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
@@ -29,7 +31,7 @@ import {
 } from "@/components/ui/message-scroller"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
-import { ApiClientError, api } from "@/lib/api"
+import { ApiClientError, type ContentPart, api } from "@/lib/api"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
 import { useProfiles } from "@/lib/useProfiles"
 
@@ -71,6 +73,21 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
 
   const defaultProvider = configQuery.data?.profile.model.provider ?? ""
   const defaultModel = configQuery.data?.profile.model.name ?? ""
+
+  // Vision capability of the effective session model (override or default).
+  const effectiveModel = detailQuery.data?.session.model_override || defaultModel
+  const modelsQuery = useProviderModels(defaultProvider)
+  const supportsVision =
+    modelsQuery.data?.supported && effectiveModel
+      ? (modelsQuery.data.models.find((m) => m.id === effectiveModel)?.supports_vision ?? null)
+      : null
+
+  const attachments = useDraftAttachments({
+    sessionId,
+    limits: configQuery.data?.global.uploads,
+    supportsVision,
+    hasVisionFallback: Boolean(configQuery.data?.profile.vision_model),
+  })
 
   // The turn-duration footer signs the reply with the session owner's bot.
   const profilesQuery = useProfiles()
@@ -164,9 +181,10 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   })
 
   const sendMutation = useMutation({
-    mutationFn: (content: string) => api.sendMessage(sessionId, content),
+    mutationFn: (parts: ContentPart[]) => api.sendMessage(sessionId, { parts }),
     onSuccess: () => {
       setDraft("")
+      attachments.clear()
       setSendError(null)
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
       queryClient.invalidateQueries({ queryKey: ["sessions"] })
@@ -178,9 +196,10 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   })
 
   const steerMutation = useMutation({
-    mutationFn: (content: string) => api.steerSession(sessionId, content),
+    mutationFn: (parts: ContentPart[]) => api.steerSession(sessionId, { parts }),
     onSuccess: () => {
       setDraft("")
+      attachments.clear()
       setSendError(null)
       setSteering(true)
       queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
@@ -205,9 +224,10 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   })
 
   const queueMutation = useMutation({
-    mutationFn: (content: string) => api.sendMessage(sessionId, content, { queue: true }),
+    mutationFn: (parts: ContentPart[]) => api.sendMessage(sessionId, { parts }, { queue: true }),
     onSuccess: () => {
       setDraft("")
+      attachments.clear()
       setSendError(null)
       queryClient.invalidateQueries({ queryKey: ["session-queue", sessionId] })
     },
@@ -357,20 +377,19 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const failedRun = !isRunning && runs?.at(-1)?.status === "failed" ? runs.at(-1) : null
 
   const submit = () => {
-    const trimmed = draft.trim()
-    if (!trimmed || sendMutation.isPending) return
+    if ((!draft.trim() && attachments.readyCount === 0) || sendMutation.isPending) return
+    const parts = attachments.buildParts(draft)
     if (isRunning) {
-      steerMutation.mutate(trimmed)
+      steerMutation.mutate(parts)
     } else {
-      sendMutation.mutate(trimmed)
+      sendMutation.mutate(parts)
     }
   }
 
   const queueIt = () => {
-    const trimmed = draft.trim()
-    if (!trimmed) return
+    if (!draft.trim() && attachments.readyCount === 0) return
     if (isRunning) {
-      queueMutation.mutate(trimmed)
+      queueMutation.mutate(attachments.buildParts(draft))
     } else {
       submit()
     }
@@ -425,7 +444,9 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                       className="h-7"
                       disabled={sendMutation.isPending || retryMutation.isPending}
                       onClick={() =>
-                        sendMutation.mutate("Continue the task from where you left off.")
+                        sendMutation.mutate([
+                          { type: "text", text: "Continue the task from where you left off." },
+                        ])
                       }
                     >
                       Reprendre
@@ -511,6 +532,13 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         selectedModel={session.model_override ?? defaultModel}
         defaultModel={defaultModel}
         onSelectModel={(next) => updateModelMutation.mutate(next)}
+        attachments={attachments.items}
+        onAddFiles={attachments.addFiles}
+        onRemoveAttachment={attachments.remove}
+        isUploadingAttachments={attachments.isUploading}
+        attachmentError={attachments.error}
+        visionSupported={supportsVision}
+        hasVisionFallback={Boolean(configQuery.data?.profile.vision_model)}
         info={
           <SessionInfoButton
             runs={runs ?? []}
