@@ -299,6 +299,13 @@ impl McpClientManager {
                         duration_ms = connect_started.elapsed().as_millis() as u64,
                         "mcp.connected"
                     );
+                    tracing::info!(
+                        event = "mcp.tool.discovered",
+                        profile = %profile_slug,
+                        server = %name,
+                        count = conn.tools.len(),
+                        "mcp.tool.discovered"
+                    );
                     results.push((
                         name,
                         ServerEntry {
@@ -313,13 +320,14 @@ impl McpClientManager {
                 }
                 Ok(Err(err)) => {
                     tracing::warn!(
-                        event = "mcp.disconnected",
+                        event = "mcp.reload_failed",
                         profile = %profile_slug,
                         server = %name,
                         transport = transport_label,
                         duration_ms = connect_started.elapsed().as_millis() as u64,
+                        error_class = "connect_failed",
                         error = %err,
-                        "failed to connect MCP server"
+                        "mcp.reload_failed"
                     );
                     results.push((
                         name,
@@ -339,12 +347,14 @@ impl McpClientManager {
                         MCP_CONNECT_TIMEOUT.as_secs()
                     );
                     tracing::warn!(
-                        event = "mcp.disconnected",
+                        event = "mcp.reload_failed",
                         profile = %profile_slug,
                         server = %name,
                         transport = transport_label,
                         duration_ms = connect_started.elapsed().as_millis() as u64,
-                        "{msg}"
+                        error_class = "connect_timeout",
+                        error = %msg,
+                        "mcp.reload_failed"
                     );
                     results.push((
                         name,
@@ -721,6 +731,8 @@ for line in sys.stdin:
             workspace_dir: dir.path().to_path_buf(),
             session_id: None,
             run_id: None,
+            request_id: None,
+            user_id: None,
             cancel: CancellationToken::new(),
             on_output: None,
         };

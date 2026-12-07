@@ -121,7 +121,7 @@ zhermex/
 - **Config** : `serde`, `serde_yml` (ou `serde_yaml_ng`), `schemars`.
 - **Outils & MCP** : `rmcp` (SDK officiel MCP Rust), `ignore` + `grep-searcher` + `grep-regex` (ripgrep in-process), `croner` + `chrono-tz`.
 - **Assets embarqués** : `rust-embed` + `mime_guess`.
-- **Logs & Observabilité** : `tracing` + `tracing-subscriber` (`compact` / `json` NDJSON), middleware HTTP `X-Request-Id`, pont opt-in `tracing-opentelemetry` + `opentelemetry-otlp` (`http_protobuf` / `grpc`) suivant les conventions sémantiques OpenTelemetry GenAI (`agent.run` → `gen_ai.chat`, `execute_tool`, `context.compact`, `cron.run`).
+- **Logs & Observabilité** : `tracing` + `tracing-subscriber` (`compact` / `json` NDJSON), middleware HTTP `X-Request-Id`, catalogue complet d'événements structurés corrélés (`request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`), et pont opt-in `tracing-opentelemetry` + `opentelemetry-otlp` (`http_protobuf` / `grpc`) suivant les conventions sémantiques OpenTelemetry GenAI (`agent.run` → `gen_ai.chat`, `execute_tool`, `context.compact`, `cron.run`). Voir [OBSERVABILITY.md](./OBSERVABILITY.md).
 
 ---
 

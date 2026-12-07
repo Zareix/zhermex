@@ -34,3 +34,55 @@ pub enum ZhermexError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
+
+impl ZhermexError {
+    /// Low-cardinality classification string suitable for structured logs and metrics.
+    pub fn error_class(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "config",
+            Self::Validation(_) => "validation",
+            Self::NotFound(_) => "not_found",
+            Self::Unauthorized(_) => "unauthorized",
+            Self::Forbidden(_) => "forbidden",
+            Self::Conflict(_) => "conflict",
+            Self::Storage(_) => "storage",
+            Self::Provider(_) => "provider",
+            Self::Tool(_) => "tool",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_class_covers_all_variants() {
+        assert_eq!(ZhermexError::Config("x".into()).error_class(), "config");
+        assert_eq!(
+            ZhermexError::Validation("x".into()).error_class(),
+            "validation"
+        );
+        assert_eq!(
+            ZhermexError::NotFound("x".into()).error_class(),
+            "not_found"
+        );
+        assert_eq!(
+            ZhermexError::Unauthorized("x".into()).error_class(),
+            "unauthorized"
+        );
+        assert_eq!(
+            ZhermexError::Forbidden("x".into()).error_class(),
+            "forbidden"
+        );
+        assert_eq!(ZhermexError::Conflict("x".into()).error_class(), "conflict");
+        assert_eq!(ZhermexError::Storage("x".into()).error_class(), "storage");
+        assert_eq!(ZhermexError::Provider("x".into()).error_class(), "provider");
+        assert_eq!(ZhermexError::Tool("x".into()).error_class(), "tool");
+        assert_eq!(
+            ZhermexError::Io(std::io::Error::other("x")).error_class(),
+            "io"
+        );
+    }
+}

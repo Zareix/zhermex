@@ -665,6 +665,8 @@ mod tests {
             workspace_dir: dir.path().to_path_buf(),
             session_id: Some(current.id.clone()),
             run_id: Some("run-1".to_string()),
+            request_id: None,
+            user_id: None,
             cancel: CancellationToken::new(),
             on_output: None,
         };

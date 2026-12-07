@@ -78,6 +78,12 @@ fn resolve_skill_slug(layout: &ProfileLayout, slug: &str) -> Result<Option<Strin
     }
 }
 
+/// Whether a skill with this slug (or a unique short name) already exists,
+/// so callers can distinguish `skill.created` from `skill.updated`.
+pub fn skill_exists(layout: &ProfileLayout, slug: &str) -> Result<bool> {
+    Ok(resolve_skill_slug(layout, slug)?.is_some())
+}
+
 pub fn read_skill_detail(layout: &ProfileLayout, slug: &str) -> Result<SkillDetail> {
     let slug = resolve_skill_slug(layout, slug)?
         .ok_or_else(|| ZhermexError::NotFound(format!("skill '{slug}' not found")))?;
@@ -307,10 +313,14 @@ impl Tool for SkillManageTool {
         }
     }
 
-    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let parsed: SkillManageArgs = serde_json::from_value(args)
             .map_err(|e| ZhermexError::Validation(format!("invalid skill_manage args: {e}")))?;
         let slug = parsed.name.trim();
+        let req_id = ctx.request_id.as_deref().unwrap_or("-");
+        let run_id = ctx.run_id.as_deref().unwrap_or("-");
+        let session_id = ctx.session_id.as_deref().unwrap_or("-");
+        let user_id = ctx.user_id.as_deref().unwrap_or("-");
 
         let res = match parsed.action {
             SkillAction::Create | SkillAction::Update => {
@@ -345,8 +355,33 @@ impl Tool for SkillManageTool {
                     };
                     format!("---\n{front}---\n\n{body}")
                 };
-                write_skill_content(&self.layout, slug, &final_md)
-                    .map(|d| format!("Saved skill '{}' ({} bytes).", d.slug, d.content.len()))
+                let existed = skill_exists(&self.layout, slug).unwrap_or(false);
+                match write_skill_content(&self.layout, slug, &final_md) {
+                    Ok(d) => {
+                        let event_name = if existed {
+                            "skill.updated"
+                        } else {
+                            "skill.created"
+                        };
+                        tracing::info!(
+                            event = event_name,
+                            request_id = %req_id,
+                            run_id = %run_id,
+                            session_id = %session_id,
+                            profile = %ctx.profile_slug,
+                            user_id = %user_id,
+                            skill_slug = %d.slug,
+                            actor = "tool",
+                            "{event_name}"
+                        );
+                        Ok(format!(
+                            "Saved skill '{}' ({} bytes).",
+                            d.slug,
+                            d.content.len()
+                        ))
+                    }
+                    Err(e) => Err(e),
+                }
             }
             SkillAction::Patch => {
                 let Some(old) = parsed.old_text else {
@@ -365,20 +400,51 @@ impl Tool for SkillManageTool {
                             )))
                         } else {
                             let updated = existing.content.replacen(&old, &new_text, 1);
-                            write_skill_content(&self.layout, slug, &updated)
-                                .map(|d| format!("Patched skill '{}'.", d.slug))
+                            match write_skill_content(&self.layout, slug, &updated) {
+                                Ok(d) => {
+                                    tracing::info!(
+                                        event = "skill.updated",
+                                        request_id = %req_id,
+                                        run_id = %run_id,
+                                        session_id = %session_id,
+                                        profile = %ctx.profile_slug,
+                                        user_id = %user_id,
+                                        skill_slug = %d.slug,
+                                        actor = "tool",
+                                        "skill.updated"
+                                    );
+                                    Ok(format!("Patched skill '{}'.", d.slug))
+                                }
+                                Err(e) => Err(e),
+                            }
                         }
                     }
                     Err(e) => Err(e),
                 }
             }
-            SkillAction::Delete => delete_skill(&self.layout, slug).map(|deleted| {
-                if deleted {
-                    format!("Deleted skill '{slug}'.")
-                } else {
-                    format!("Skill '{slug}' did not exist.")
+            SkillAction::Delete => {
+                // Resolve first so the event carries the full slug, not the short name.
+                let full = resolve_skill_slug(&self.layout, slug)?;
+                match delete_skill(&self.layout, slug) {
+                    Ok(true) => {
+                        let name = full.unwrap_or_else(|| slug.to_string());
+                        tracing::info!(
+                            event = "skill.deleted",
+                            request_id = %req_id,
+                            run_id = %run_id,
+                            session_id = %session_id,
+                            profile = %ctx.profile_slug,
+                            user_id = %user_id,
+                            skill_slug = %name,
+                            actor = "tool",
+                            "skill.deleted"
+                        );
+                        Ok(format!("Deleted skill '{name}'."))
+                    }
+                    Ok(false) => Ok(format!("Skill '{slug}' did not exist.")),
+                    Err(e) => Err(e),
                 }
-            }),
+            }
         };
 
         match res {
@@ -467,6 +533,8 @@ mod tests {
             workspace_dir: _dir.path().to_path_buf(),
             session_id: None,
             run_id: None,
+            request_id: None,
+            user_id: None,
             cancel: CancellationToken::new(),
             on_output: None,
         };

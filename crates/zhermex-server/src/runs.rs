@@ -22,7 +22,6 @@ use zhermex_core::traits::{
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{MessageRecord, ProfileStore, RunRecord, SessionRecord};
 use zhermex_tools::build_builtin_registry;
-use zhermex_tools::notify::build_notifier;
 use zhermex_tools::sessions::SessionLifecycleHook;
 
 use crate::state::AppState;
@@ -305,6 +304,24 @@ impl RunManager {
         session_id: &str,
         parts: Vec<ContentPart>,
     ) -> Result<(String, String)> {
+        self.steer_session_traced(
+            state,
+            profile_slug,
+            session_id,
+            parts,
+            RunTraceContext::default(),
+        )
+        .await
+    }
+
+    pub async fn steer_session_traced(
+        &self,
+        state: AppState,
+        profile_slug: &str,
+        session_id: &str,
+        parts: Vec<ContentPart>,
+        trace: RunTraceContext,
+    ) -> Result<(String, String)> {
         let key = (profile_slug.to_string(), session_id.to_string());
         let run_id = self
             .active_sessions
@@ -322,22 +339,41 @@ impl RunManager {
             .get(&key)
             .cloned();
         if let Some(tx) = sender {
+            let (parts_count, chars) = parts_stats(&parts);
             let req = SteerRequest {
                 message_id: message_id.clone(),
                 parts,
             };
             match tx.send(req) {
-                Ok(()) => return Ok((run_id, message_id)),
+                Ok(()) => {
+                    let req_id = trace.request_id.as_deref().unwrap_or("");
+                    let user_id = trace.user_id.as_deref().unwrap_or("");
+                    tracing::info!(
+                        event = "run.steered",
+                        phase = "requested",
+                        request_id = %req_id,
+                        run_id = %run_id,
+                        session_id = %session_id,
+                        profile = %profile_slug,
+                        user_id = %user_id,
+                        source = "chat",
+                        parts_count,
+                        chars,
+                        "run.steered"
+                    );
+                    return Ok((run_id, message_id));
+                }
                 // Channel closed: the run just ended, recover the message and
                 // fall through to a fresh run so it is never lost.
                 Err(back) => {
                     return self
-                        .start_user_message_run_traced(
+                        .start_user_message_run_inner(
                             state,
                             profile_slug.to_string(),
                             session_id.to_string(),
                             back.0.parts,
-                            RunTraceContext::default(),
+                            trace,
+                            "steer",
                         )
                         .await
                         .map(|(run, msg)| (run.id, msg.id));
@@ -392,6 +428,7 @@ impl RunManager {
                 None,
                 trace_ctx,
                 key.clone(),
+                "retry",
             )
             .await;
         if result.is_err() {
@@ -431,6 +468,40 @@ impl RunManager {
         parts: Vec<ContentPart>,
         trace_ctx: RunTraceContext,
     ) -> Result<(RunRecord, MessageRecord)> {
+        self.start_user_message_run_inner(
+            state,
+            profile_slug,
+            session_id,
+            parts,
+            trace_ctx,
+            "message",
+        )
+        .await
+    }
+
+    /// Cron-triggered run: same mechanics as a user message run, but the
+    /// queued/started log records `trigger = "cron"`.
+    pub async fn start_cron_run_traced(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        session_id: String,
+        parts: Vec<ContentPart>,
+        trace_ctx: RunTraceContext,
+    ) -> Result<(RunRecord, MessageRecord)> {
+        self.start_user_message_run_inner(state, profile_slug, session_id, parts, trace_ctx, "cron")
+            .await
+    }
+
+    async fn start_user_message_run_inner(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        session_id: String,
+        parts: Vec<ContentPart>,
+        trace_ctx: RunTraceContext,
+        trigger: &'static str,
+    ) -> Result<(RunRecord, MessageRecord)> {
         if parts.is_empty() {
             return Err(ZhermexError::Validation(
                 "message content must not be empty".to_string(),
@@ -469,6 +540,7 @@ impl RunManager {
                 Some(parts),
                 trace_ctx,
                 key.clone(),
+                trigger,
             )
             .await;
         if result.is_err() {
@@ -494,11 +566,20 @@ impl RunManager {
         parts: Option<Vec<ContentPart>>,
         trace_ctx: RunTraceContext,
         key: SessionKey,
+        trigger: &'static str,
     ) -> Result<(RunRecord, MessageRecord)> {
         let store = state.profile_store(&profile_slug).await?;
         let session = store
             .get_session(&session_id)?
             .ok_or_else(|| ZhermexError::NotFound(format!("session '{session_id}' not found")))?;
+
+        let run_source: &'static str = if is_cron_session(Some(&session)) {
+            "cron"
+        } else {
+            "chat"
+        };
+        let req_id_str = trace_ctx.request_id.as_deref().unwrap_or("");
+        let user_id_str = trace_ctx.user_id.as_deref().unwrap_or("");
 
         let is_first_message = store.count_messages(&session_id)? == 0;
         let user_msg = match &parts {
@@ -506,6 +587,21 @@ impl RunManager {
                 let attachment_ids = extract_attachment_ids(parts);
                 let msg =
                     store.insert_message(&session_id, None, MessageRole::User, parts, None)?;
+                let (parts_count, chars) = parts_stats(parts);
+                tracing::info!(
+                    event = "message.committed",
+                    request_id = %req_id_str,
+                    run_id = "",
+                    session_id = %session_id,
+                    profile = %profile_slug,
+                    user_id = %user_id_str,
+                    source = %run_source,
+                    message_id = %msg.id,
+                    role = "user",
+                    parts_count,
+                    chars,
+                    "message.committed"
+                );
                 if !attachment_ids.is_empty() {
                     store.link_attachments_to_message(&attachment_ids, &session_id, &msg.id)?;
                 }
@@ -571,13 +667,18 @@ impl RunManager {
             .await
             .insert(run.id.clone(), cancel.clone());
 
-        let run_source = if is_cron_session(Some(&session)) {
-            "cron"
-        } else {
-            "chat"
-        };
-        let req_id_str = trace_ctx.request_id.as_deref().unwrap_or("");
-        let user_id_str = trace_ctx.user_id.as_deref().unwrap_or("");
+        tracing::info!(
+            event = "run.queued",
+            request_id = %req_id_str,
+            run_id = %run.id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            model = %model_name,
+            trigger,
+            "run.queued"
+        );
 
         if let Some((prompt_text, placeholder_title)) = auto_rename_seed {
             let title_manager = self.clone();
@@ -588,6 +689,9 @@ impl RunManager {
             let title_run_id = run.id.clone();
             let title_model = model_name.clone();
             let title_cfg = profile_cfg.clone();
+            let title_source = run_source;
+            let title_req = req_id_str.to_string();
+            let title_user = user_id_str.to_string();
             let title_span = tracing::info_span!(
                 "session.auto_title",
                 run_id = %run.id,
@@ -607,6 +711,9 @@ impl RunManager {
                         title_run_id,
                         title_model,
                         title_cfg,
+                        title_source,
+                        title_req,
+                        title_user,
                         prompt_text,
                         placeholder_title,
                     )
@@ -660,6 +767,7 @@ impl RunManager {
             cancel,
             steer_rx,
             key,
+            trace: trace_ctx,
             run_span,
         });
 
@@ -683,6 +791,7 @@ struct SpawnRunTaskArgs {
     cancel: CancellationToken,
     steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
     key: SessionKey,
+    trace: RunTraceContext,
     run_span: tracing::Span,
 }
 
@@ -705,6 +814,7 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
         cancel,
         steer_rx,
         key,
+        trace,
         run_span,
     } = args;
     let run_span_for_task = run_span.clone();
@@ -721,6 +831,7 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                     &run_model,
                     run_source,
                     &profile_cfg,
+                    &trace,
                     cancel,
                     steer_rx,
                 )
@@ -742,14 +853,24 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                                 .record("gen_ai.usage.output_tokens", u.completion_tokens);
                             run_span_for_task.record("total_tokens", u.total_tokens);
                         }
+                        let req_id = trace.request_id.as_deref().unwrap_or("");
+                        let user_id = trace.user_id.as_deref().unwrap_or("");
+                        let error_class = if summary.status == "failed" {
+                            "tool_iteration_limit"
+                        } else {
+                            ""
+                        };
                         tracing::info!(
                             event = "run.finished",
+                            request_id = %req_id,
                             run_id = %run_id,
                             session_id = %session_id,
                             profile = %profile_slug,
+                            user_id = %user_id,
                             source = %run_source,
                             model = %run_model,
                             status = %summary.status,
+                            error_class,
                             turns = summary.turns_count,
                             duration_ms,
                             ttft_ms = ?summary.ttft_ms,
@@ -765,15 +886,35 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                         run_span_for_task.record("error", tracing::field::display(&err));
                         let session_still_exists =
                             store.get_session(&session_id).ok().flatten().is_some();
+                        let req_id = trace.request_id.as_deref().unwrap_or("");
+                        let user_id = trace.user_id.as_deref().unwrap_or("");
                         if session_still_exists {
                             tracing::error!(
-                                event = "run.finished",
+                                event = "run.failed",
+                                request_id = %req_id,
                                 run_id = %run_id,
                                 session_id = %session_id,
                                 profile = %profile_slug,
+                                user_id = %user_id,
+                                source = %run_source,
+                                model = %run_model,
+                                error_class = err.error_class(),
+                                turns = 0,
+                                duration_ms,
+                                error = %err,
+                                "run.failed"
+                            );
+                            tracing::error!(
+                                event = "run.finished",
+                                request_id = %req_id,
+                                run_id = %run_id,
+                                session_id = %session_id,
+                                profile = %profile_slug,
+                                user_id = %user_id,
                                 source = %run_source,
                                 model = %run_model,
                                 status = "failed",
+                                error_class = err.error_class(),
                                 duration_ms,
                                 error = %err,
                                 "run.finished"
@@ -824,6 +965,11 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                         &latest_title,
                         started_at.elapsed(),
                         failed_err.as_deref(),
+                        &trace,
+                        &profile_slug,
+                        &session_id,
+                        &run_id,
+                        run_source,
                     )
                     .await;
                 }
@@ -854,9 +1000,15 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                 if matches!(terminal_status, Some("completed") | Some("cancelled"))
                     && !is_cron_session(session_record.as_ref())
                     && store.get_session(&session_id).ok().flatten().is_some()
-                    && let Err(err) =
-                        drain_session_queue(&manager, &state, &store, &profile_slug, &session_id)
-                            .await
+                    && let Err(err) = drain_session_queue(
+                        &manager,
+                        &state,
+                        &store,
+                        &profile_slug,
+                        &session_id,
+                        &trace,
+                    )
+                    .await
                 {
                     tracing::warn!(
                         error = %err,
@@ -894,17 +1046,22 @@ async fn execute_run(
     model_name: &str,
     run_source: &str,
     initial_profile_cfg: &ProfileConfig,
+    trace: &RunTraceContext,
     cancel: CancellationToken,
     mut steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
 ) -> Result<RunExecutionSummary> {
+    let req_id_str = trace.request_id.as_deref().unwrap_or("");
+    let user_id_str = trace.user_id.as_deref().unwrap_or("");
     // Turn = one user message through the final assistant response, so the
     // clock covers every LLM call and tool iteration of this run.
     let run_clock = Instant::now();
     tracing::info!(
         event = "run.started",
+        request_id = %req_id_str,
         run_id = %run_id,
         session_id = %session_id,
         profile = %profile_slug,
+        user_id = %user_id_str,
         source = %run_source,
         model = %model_name,
         "run.started"
@@ -931,6 +1088,9 @@ async fn execute_run(
     // Set when the assistant still requests tool calls on the last allowed
     // iteration: the run ends before the model's intent is satisfied.
     let mut tool_cap_hit = false;
+    // True once the assistant produced visible output (text/thinking/tool
+    // calls) or completed a full turn — used by the `run.cancelled` log.
+    let mut had_output = false;
 
     // Current tool-iteration limit (reloaded each turn from the profile config).
     let mut tool_iteration_limit = MAX_TOOL_ITERATIONS;
@@ -946,7 +1106,17 @@ async fn execute_run(
         // cancelled at the same moment.
         let mut steered = false;
         while let Ok(req) = steer_rx.try_recv() {
-            persist_steer(manager, store, profile_slug, session_id, run_id, &req).await?;
+            persist_steer(
+                manager,
+                store,
+                profile_slug,
+                session_id,
+                run_id,
+                &req,
+                trace,
+                run_source,
+            )
+            .await?;
             steered = true;
         }
 
@@ -964,10 +1134,15 @@ async fn execute_run(
         let capture_content = state.config.read().await.observability.otlp.capture_content;
         let provider = resolve_provider(state, &profile_cfg).await?;
         let cron_state = state.clone();
+        let cron_trace = trace.clone();
         let cron_trigger = Arc::new(move |slug: String, cron_id: String| {
             let st = cron_state.clone();
+            let tr = cron_trace.clone();
             tokio::spawn(async move {
-                let _ = st.cron_engine.trigger_now(st.clone(), slug, cron_id).await;
+                let _ = st
+                    .cron_engine
+                    .trigger_now_traced(st.clone(), slug, cron_id, tr)
+                    .await;
             });
         });
 
@@ -1015,76 +1190,169 @@ async fn execute_run(
 
         let threshold =
             resolve_compaction_threshold(&profile_cfg, provider.as_ref(), model_name).await;
-        if threshold > 0
-            && estimate_messages_tokens(&messages) >= threshold
-            && let Some(split) =
-                find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES)
-        {
-            let compact_span = tracing::info_span!(
-                "context.compact",
-                otel.name = "context.compact",
-                profile = %profile_slug,
-                session_id = %session_id,
-                run_id = %run_id,
-                model = %model_name,
-                compacted_messages = split,
-                summary_chars = tracing::field::Empty,
-                duration_ms = tracing::field::Empty,
-            );
-            let compact_started = Instant::now();
-            let compact_result = summarize_messages_with_llm(
-                provider.as_ref(),
-                model_name,
-                session_id,
-                current_summary.as_deref(),
-                &active_records[..split],
-                &cancel,
-            )
-            .instrument(compact_span.clone())
-            .await;
-            compact_span.record("duration_ms", compact_started.elapsed().as_millis() as u64);
-
-            match compact_result {
-                Ok(new_summary) if !new_summary.trim().is_empty() => {
-                    let summary_chars = new_summary.chars().count();
-                    compact_span.record("summary_chars", summary_chars);
-                    let through_id = active_records[split - 1].id.clone();
-                    let _ = store.update_session_summary(session_id, &new_summary, &through_id);
-                    let _ = emit_event(
-                        manager,
-                        store,
-                        profile_slug,
-                        session_id,
-                        run_id,
-                        RunEventKind::ContextCompacted {
-                            compacted_messages: split,
-                            summary_chars,
-                        },
-                    )
-                    .await;
-                    current_summary = Some(new_summary);
-                    current_through_id = Some(through_id);
-                    let remaining_records =
-                        slice_active_history(&history_records, current_through_id.as_deref());
-                    let remaining_history: Vec<ChatMessage> = remaining_records
-                        .iter()
-                        .map(MessageRecord::to_chat_message)
-                        .collect();
-                    messages = ContextBuilder::new(&layout, &profile_cfg)
-                        .build_messages_with_summary(
-                            current_summary.as_deref(),
-                            remaining_history,
-                        )?;
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
+        let estimated_tokens = estimate_messages_tokens(&messages);
+        if threshold > 0 && estimated_tokens >= threshold {
+            match find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES) {
+                Some(split) => {
+                    let compact_span = tracing::info_span!(
+                        "context.compact",
+                        otel.name = "context.compact",
+                        profile = %profile_slug,
                         session_id = %session_id,
-                        "auto-compaction failed; continuing turn without compaction"
+                        run_id = %run_id,
+                        model = %model_name,
+                        compacted_messages = split,
+                        summary_chars = tracing::field::Empty,
+                        duration_ms = tracing::field::Empty,
+                    );
+                    tracing::info!(
+                        event = "context.compaction.started",
+                        request_id = %req_id_str,
+                        run_id = %run_id,
+                        session_id = %session_id,
+                        profile = %profile_slug,
+                        user_id = %user_id_str,
+                        source = %run_source,
+                        mode = "auto",
+                        model = %model_name,
+                        messages_to_compact = split,
+                        estimated_tokens,
+                        threshold_tokens = threshold,
+                        "context.compaction.started"
+                    );
+                    let compact_started = Instant::now();
+                    let compact_result = summarize_messages_with_llm(
+                        provider.as_ref(),
+                        model_name,
+                        session_id,
+                        current_summary.as_deref(),
+                        &active_records[..split],
+                        &cancel,
+                    )
+                    .instrument(compact_span.clone())
+                    .await;
+                    let compact_duration_ms = compact_started.elapsed().as_millis() as u64;
+                    compact_span.record("duration_ms", compact_duration_ms);
+
+                    match compact_result {
+                        Ok(new_summary) if !new_summary.trim().is_empty() => {
+                            let summary_chars = new_summary.chars().count();
+                            compact_span.record("summary_chars", summary_chars);
+                            let through_id = active_records[split - 1].id.clone();
+                            let _ =
+                                store.update_session_summary(session_id, &new_summary, &through_id);
+                            let _ = emit_event(
+                                manager,
+                                store,
+                                profile_slug,
+                                session_id,
+                                run_id,
+                                RunEventKind::ContextCompacted {
+                                    compacted_messages: split,
+                                    summary_chars,
+                                },
+                            )
+                            .await;
+                            tracing::info!(
+                                event = "context.compaction.completed",
+                                request_id = %req_id_str,
+                                run_id = %run_id,
+                                session_id = %session_id,
+                                profile = %profile_slug,
+                                user_id = %user_id_str,
+                                source = %run_source,
+                                mode = "auto",
+                                model = %model_name,
+                                compacted_messages = split,
+                                summary_chars,
+                                duration_ms = compact_duration_ms,
+                                "context.compaction.completed"
+                            );
+                            current_summary = Some(new_summary);
+                            current_through_id = Some(through_id);
+                            let remaining_records = slice_active_history(
+                                &history_records,
+                                current_through_id.as_deref(),
+                            );
+                            let remaining_history: Vec<ChatMessage> = remaining_records
+                                .iter()
+                                .map(MessageRecord::to_chat_message)
+                                .collect();
+                            messages = ContextBuilder::new(&layout, &profile_cfg)
+                                .build_messages_with_summary(
+                                    current_summary.as_deref(),
+                                    remaining_history,
+                                )?;
+                        }
+                        Ok(_) => {
+                            tracing::info!(
+                                event = "context.compaction.skipped",
+                                request_id = %req_id_str,
+                                run_id = %run_id,
+                                session_id = %session_id,
+                                profile = %profile_slug,
+                                user_id = %user_id_str,
+                                source = %run_source,
+                                mode = "auto",
+                                reason = "empty_summary",
+                                model = %model_name,
+                                estimated_tokens,
+                                threshold_tokens = threshold,
+                                "context.compaction.skipped"
+                            );
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                event = "context.compaction.failed",
+                                request_id = %req_id_str,
+                                run_id = %run_id,
+                                session_id = %session_id,
+                                profile = %profile_slug,
+                                user_id = %user_id_str,
+                                source = %run_source,
+                                mode = "auto",
+                                error_class = err.error_class(),
+                                duration_ms = compact_duration_ms,
+                                error = %err,
+                                "context.compaction.failed"
+                            );
+                        }
+                    }
+                }
+                None => {
+                    tracing::info!(
+                        event = "context.compaction.skipped",
+                        request_id = %req_id_str,
+                        run_id = %run_id,
+                        session_id = %session_id,
+                        profile = %profile_slug,
+                        user_id = %user_id_str,
+                        source = %run_source,
+                        mode = "auto",
+                        reason = "no_safe_split",
+                        model = %model_name,
+                        estimated_tokens,
+                        threshold_tokens = threshold,
+                        "context.compaction.skipped"
                     );
                 }
             }
+        } else if threshold > 0 {
+            tracing::debug!(
+                event = "context.compaction.skipped",
+                request_id = %req_id_str,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id_str,
+                source = %run_source,
+                mode = "auto",
+                reason = "below_threshold",
+                model = %model_name,
+                estimated_tokens,
+                threshold_tokens = threshold,
+                "context.compaction.skipped"
+            );
         }
 
         let turn_num = (iteration + 1) as u64;
@@ -1119,6 +1387,21 @@ async fn execute_run(
             has_vision_tool,
         )
         .await;
+
+        tracing::info!(
+            event = "run.iteration",
+            request_id = %req_id_str,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            model = %model_name,
+            iteration = turn_num,
+            message_count = messages.len(),
+            tool_count = registry.definitions().len(),
+            "run.iteration"
+        );
 
         let request = ChatRequest {
             model: model_name.to_string(),
@@ -1177,6 +1460,7 @@ async fn execute_run(
                     if let Some(req) = maybe_steer {
                         persist_steer(
                             manager, store, profile_slug, session_id, run_id, &req,
+                            trace, run_source,
                         )
                         .await?;
                         steered = true;
@@ -1199,6 +1483,7 @@ async fn execute_run(
                         if let Some(req) = maybe_steer {
                             persist_steer(
                                 manager, store, profile_slug, session_id, run_id, &req,
+                                trace, run_source,
                             )
                             .await?;
                             steered = true;
@@ -1321,11 +1606,22 @@ async fn execute_run(
             chat_span.in_scope(|| {
                 tracing::warn!(
                     event = "llm.turn.completed",
+                    request_id = %req_id_str,
+                    run_id = %run_id,
+                    session_id = %session_id,
+                    profile = %profile_slug,
+                    user_id = %user_id_str,
+                    source = %run_source,
                     provider = %provider_name,
                     model = %model_name,
                     turn = turn_num,
                     ttft_ms = ?turn_ttft_ms,
                     duration_ms = turn_duration_ms,
+                    prompt_tokens = 0u64,
+                    completion_tokens = 0u64,
+                    total_tokens = 0u64,
+                    finish_reason = "",
+                    error_class = err.error_class(),
                     error = %err,
                     "llm.turn.completed"
                 );
@@ -1335,6 +1631,7 @@ async fn execute_run(
 
         if !cancelled {
             turns_count += 1;
+            had_output = true;
         }
 
         chat_span.in_scope(|| {
@@ -1348,6 +1645,12 @@ async fn execute_run(
             }
             tracing::info!(
                 event = "llm.turn.completed",
+                request_id = %req_id_str,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id_str,
+                source = %run_source,
                 provider = %provider_name,
                 model = %model_name,
                 turn = turn_num,
@@ -1357,6 +1660,7 @@ async fn execute_run(
                 completion_tokens = turn_usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                 total_tokens = turn_usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
                 finish_reason = ?turn_finish_reason,
+                error_class = "",
                 "llm.turn.completed"
             );
         });
@@ -1409,6 +1713,21 @@ async fn execute_run(
                 &assistant_parts,
                 turn_usage.as_ref(),
             )?;
+            let (parts_count, chars) = parts_stats(&assistant_parts);
+            tracing::info!(
+                event = "message.committed",
+                request_id = %req_id_str,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id_str,
+                source = %run_source,
+                message_id = %committed.id,
+                role = "assistant",
+                parts_count,
+                chars,
+                "message.committed"
+            );
             emit_event(
                 manager,
                 store,
@@ -1421,6 +1740,7 @@ async fn execute_run(
                 },
             )
             .await?;
+            had_output = true;
         }
 
         if steered {
@@ -1503,6 +1823,7 @@ async fn execute_run(
                 &call_id,
                 &name,
                 args_val,
+                trace,
                 cancel.clone(),
             )
             .instrument(tool_span.clone())
@@ -1523,6 +1844,12 @@ async fn execute_run(
                 }
                 tracing::info!(
                     event = "tool.executed",
+                    request_id = %req_id_str,
+                    run_id = %run_id,
+                    session_id = %session_id,
+                    profile = %profile_slug,
+                    user_id = %user_id_str,
+                    source = %run_source,
                     tool_name = %name,
                     mcp_server = ?mcp_server,
                     tool_call_id = %call_id,
@@ -1535,6 +1862,20 @@ async fn execute_run(
             // If the tool deleted the active session itself, stop cleanly without writing
             // further messages or events against the removed row.
             if store.get_session(session_id)?.is_none() {
+                tracing::info!(
+                    event = "run.cancelled",
+                    request_id = %req_id_str,
+                    run_id = %run_id,
+                    session_id = %session_id,
+                    profile = %profile_slug,
+                    user_id = %user_id_str,
+                    source = %run_source,
+                    reason = "session_deleted",
+                    partial_output = had_output,
+                    turns = turns_count,
+                    duration_ms = run_clock.elapsed().as_millis() as u64,
+                    "run.cancelled"
+                );
                 return Ok(RunExecutionSummary {
                     status: "completed",
                     turns_count,
@@ -1583,6 +1924,21 @@ async fn execute_run(
                 &tool_result_parts,
                 None,
             )?;
+            let (parts_count, chars) = parts_stats(&tool_result_parts);
+            tracing::info!(
+                event = "message.committed",
+                request_id = %req_id_str,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id_str,
+                source = %run_source,
+                message_id = %tool_msg.id,
+                role = "tool",
+                parts_count,
+                chars,
+                "message.committed"
+            );
             emit_event(
                 manager,
                 store,
@@ -1603,6 +1959,20 @@ async fn execute_run(
     }
 
     if store.get_session(session_id)?.is_none() {
+        tracing::info!(
+            event = "run.cancelled",
+            request_id = %req_id_str,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            reason = "session_deleted",
+            partial_output = had_output,
+            turns = turns_count,
+            duration_ms = run_clock.elapsed().as_millis() as u64,
+            "run.cancelled"
+        );
         return Ok(RunExecutionSummary {
             status: "completed",
             turns_count,
@@ -1614,12 +1984,36 @@ async fn execute_run(
     // Steers that arrived after the last turn boundary are still persisted so
     // the user's message is never lost (the queue-drain path picks it up).
     while let Ok(req) = steer_rx.try_recv() {
-        persist_steer(manager, store, profile_slug, session_id, run_id, &req).await?;
+        persist_steer(
+            manager,
+            store,
+            profile_slug,
+            session_id,
+            run_id,
+            &req,
+            trace,
+            run_source,
+        )
+        .await?;
     }
 
     let final_usage = has_usage.then_some(total_usage);
     let run_duration_ms = run_clock.elapsed().as_millis() as u64;
     if cancelled {
+        tracing::info!(
+            event = "run.cancelled",
+            request_id = %req_id_str,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            reason = "user_cancelled",
+            partial_output = had_output,
+            turns = turns_count,
+            duration_ms = run_duration_ms,
+            "run.cancelled"
+        );
         store.finish_run_with_metrics(
             run_id,
             "cancelled",
@@ -1648,6 +2042,21 @@ async fn execute_run(
     } else if tool_cap_hit {
         let error = format!(
             "Tool iteration limit reached ({tool_iteration_limit}): the model was still requesting tool calls when the run stopped."
+        );
+        tracing::error!(
+            event = "run.failed",
+            request_id = %req_id_str,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            model = %model_name,
+            error_class = "tool_iteration_limit",
+            turns = turns_count,
+            duration_ms = run_duration_ms,
+            error = %error,
+            "run.failed"
         );
         store.finish_run_with_metrics(
             run_id,
@@ -1724,6 +2133,22 @@ fn extract_attachment_ids(parts: &[ContentPart]) -> Vec<String> {
         .collect()
 }
 
+/// `(part count, total text chars)` of message parts for structured logs —
+/// counts only textual content so no message text is ever logged.
+fn parts_stats(parts: &[ContentPart]) -> (usize, usize) {
+    (
+        parts.len(),
+        parts
+            .iter()
+            .map(|p| match p {
+                ContentPart::Text { text } | ContentPart::Thinking { text } => text.chars().count(),
+                ContentPart::ToolResult { content, .. } => content.chars().count(),
+                _ => 0,
+            })
+            .sum(),
+    )
+}
+
 fn push_cancelled_tool_results(
     out: &mut Vec<ContentPart>,
     remaining: impl Iterator<Item = (String, String, serde_json::Value)>,
@@ -1765,6 +2190,7 @@ async fn execute_single_tool(
     call_id: &str,
     name: &str,
     args: serde_json::Value,
+    trace: &RunTraceContext,
     cancel: CancellationToken,
 ) -> ToolOutput {
     let Some(tool) = registry.get(name) else {
@@ -1835,6 +2261,8 @@ async fn execute_single_tool(
         workspace_dir: workspace_dir.to_path_buf(),
         session_id: Some(session_id.to_string()),
         run_id: Some(run_id.to_string()),
+        request_id: trace.request_id.clone(),
+        user_id: trace.user_id.clone(),
         cancel,
         on_output: Some(Arc::new(move |chunk| {
             let _ = tx.send(chunk);
@@ -1860,12 +2288,18 @@ fn is_cron_session(session: Option<&SessionRecord>) -> bool {
     session.is_some_and(|s| s.source == "cron" || s.cron_id.is_some())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn maybe_notify_long_run(
     state: &AppState,
     profile_cfg: &ProfileConfig,
     session_title: &str,
     elapsed: Duration,
     error: Option<&str>,
+    trace: &RunTraceContext,
+    profile_slug: &str,
+    session_id: &str,
+    run_id: &str,
+    run_source: &str,
 ) {
     let Some(threshold_secs) = profile_cfg.notifications.on_long_run_secs else {
         return;
@@ -1885,9 +2319,8 @@ async fn maybe_notify_long_run(
         return;
     };
 
-    let Ok(notifier) = build_notifier(&cfg) else {
-        return;
-    };
+    let req_id = trace.request_id.as_deref().unwrap_or("");
+    let user_id = trace.user_id.as_deref().unwrap_or("");
 
     let msg = if let Some(err) = error {
         Notification {
@@ -1905,13 +2338,49 @@ async fn maybe_notify_long_run(
         }
     };
 
-    if let Err(e) = notifier.send(msg).await {
-        tracing::warn!(error = %e, notifier = %notifier_name, "failed to send long-run notification");
+    let started = Instant::now();
+    match zhermex_tools::notify::send_notification_checked(&cfg, msg).await {
+        Ok((notifier_kind, status)) => {
+            tracing::info!(
+                event = "notification.sent",
+                request_id = %req_id,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = %run_source,
+                notifier = %notifier_name,
+                notifier_kind = %notifier_kind,
+                trigger = "long_run",
+                status,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "notification.sent"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                event = "notification.failed",
+                request_id = %req_id,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = %run_source,
+                notifier = %notifier_name,
+                trigger = "long_run",
+                error_class = err.error_class(),
+                status = 0u16,
+                duration_ms = started.elapsed().as_millis() as u64,
+                error = %err,
+                "notification.failed"
+            );
+        }
     }
 }
 
 /// Persists a steering user message and emits the convergence events. Called
 /// from the run loop when a steer request reaches a turn boundary.
+#[allow(clippy::too_many_arguments)]
 async fn persist_steer(
     manager: &RunManager,
     store: &ProfileStore,
@@ -1919,7 +2388,12 @@ async fn persist_steer(
     session_id: &str,
     run_id: &str,
     req: &SteerRequest,
+    trace: &RunTraceContext,
+    run_source: &str,
 ) -> Result<()> {
+    let req_id = trace.request_id.as_deref().unwrap_or("");
+    let user_id = trace.user_id.as_deref().unwrap_or("");
+    let (parts_count, chars) = parts_stats(&req.parts);
     let msg = store.insert_message_with_id(
         &req.message_id,
         session_id,
@@ -1928,6 +2402,33 @@ async fn persist_steer(
         &req.parts,
         None,
     )?;
+    tracing::info!(
+        event = "run.steered",
+        phase = "applied",
+        request_id = %req_id,
+        run_id = %run_id,
+        session_id = %session_id,
+        profile = %profile_slug,
+        user_id = %user_id,
+        source = %run_source,
+        parts_count,
+        chars,
+        "run.steered"
+    );
+    tracing::info!(
+        event = "message.committed",
+        request_id = %req_id,
+        run_id = %run_id,
+        session_id = %session_id,
+        profile = %profile_slug,
+        user_id = %user_id,
+        source = %run_source,
+        message_id = %msg.id,
+        role = "user",
+        parts_count,
+        chars,
+        "message.committed"
+    );
     let attachment_ids = extract_attachment_ids(&req.parts);
     if !attachment_ids.is_empty() {
         store.link_attachments_to_message(&attachment_ids, session_id, &msg.id)?;
@@ -1967,6 +2468,7 @@ async fn drain_session_queue(
     store: &ProfileStore,
     profile_slug: &str,
     session_id: &str,
+    trace: &RunTraceContext,
 ) -> Result<bool> {
     if manager.is_session_running(profile_slug, session_id).await {
         return Ok(false);
@@ -1974,14 +2476,27 @@ async fn drain_session_queue(
     let Some(queued) = store.dequeue_first_queued(session_id)? else {
         return Ok(false);
     };
+    let req_id = trace.request_id.as_deref().unwrap_or("");
+    let user_id = trace.user_id.as_deref().unwrap_or("");
+    tracing::info!(
+        event = "message.dequeued",
+        reason = "dispatched",
+        queued_id = %queued.id,
+        request_id = %req_id,
+        session_id = %session_id,
+        profile = %profile_slug,
+        user_id = %user_id,
+        "message.dequeued"
+    );
     // Box::pin breaks the future-type recursion: this function is awaited from
     // the completion task spawned by start_user_message_run_traced itself.
-    let started = Box::pin(manager.start_user_message_run_traced(
+    let started = Box::pin(manager.start_user_message_run_inner(
         state.clone(),
         profile_slug.to_string(),
         session_id.to_string(),
         queued.parts.clone(),
-        RunTraceContext::default(),
+        trace.clone(),
+        "queue_drain",
     ))
     .await;
     match started {
@@ -2018,6 +2533,17 @@ async fn drain_session_queue(
             // The session row (and its queue) may be gone after a delete.
             if store.get_session(session_id)?.is_some() {
                 store.enqueue_message_front(session_id, &queued.parts)?;
+                tracing::info!(
+                    event = "message.queued",
+                    reason = "dispatch_failed",
+                    position = "front",
+                    queued_id = %queued.id,
+                    request_id = %req_id,
+                    session_id = %session_id,
+                    profile = %profile_slug,
+                    user_id = %user_id,
+                    "message.queued"
+                );
             }
             Err(err)
         }
@@ -2030,13 +2556,31 @@ pub async fn drain_session_queue_now(
     profile_slug: &str,
     session_id: &str,
 ) -> Result<bool> {
+    drain_session_queue_now_traced(state, profile_slug, session_id, RunTraceContext::default())
+        .await
+}
+
+pub async fn drain_session_queue_now_traced(
+    state: &AppState,
+    profile_slug: &str,
+    session_id: &str,
+    trace: RunTraceContext,
+) -> Result<bool> {
     let store = state.profile_store(profile_slug).await?;
     if store.get_session(session_id)?.is_none() {
         return Err(ZhermexError::NotFound(format!(
             "session '{session_id}' not found"
         )));
     }
-    drain_session_queue(&state.run_manager, state, &store, profile_slug, session_id).await
+    drain_session_queue(
+        &state.run_manager,
+        state,
+        &store,
+        profile_slug,
+        session_id,
+        &trace,
+    )
+    .await
 }
 
 async fn flush_deltas(
@@ -2230,18 +2774,59 @@ async fn auto_rename_session_in_background(
     run_id: String,
     model_name: String,
     profile_cfg: ProfileConfig,
+    run_source: &'static str,
+    req_id: String,
+    user_id: String,
     first_user_text: String,
     placeholder_title: String,
 ) {
+    let started = Instant::now();
+    // Emits the `session.auto_title` event with the given outcome and returns
+    // from the whole task (every path funnels here so no outcome is unlogged).
+    macro_rules! done {
+        ($level:ident, $outcome:literal, $error_class:expr, error = $err:expr) => {{
+            let duration_ms = started.elapsed().as_millis() as u64;
+            tracing::$level!(
+                event = "session.auto_title",
+                request_id = %req_id,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = %run_source,
+                outcome = $outcome,
+                model = %model_name,
+                error_class = $error_class,
+                duration_ms,
+                error = %$err,
+                "session.auto_title"
+            );
+            return;
+        }};
+        ($level:ident, $outcome:literal, $error_class:expr) => {{
+            let duration_ms = started.elapsed().as_millis() as u64;
+            tracing::$level!(
+                event = "session.auto_title",
+                request_id = %req_id,
+                run_id = %run_id,
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = %run_source,
+                outcome = $outcome,
+                model = %model_name,
+                error_class = $error_class,
+                duration_ms,
+                "session.auto_title"
+            );
+            return;
+        }};
+    }
+
     let provider = match resolve_provider(&state, &profile_cfg).await {
         Ok(p) => p,
         Err(err) => {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %err,
-                "skipping parallel auto-rename: failed to resolve provider"
-            );
-            return;
+            done!(warn, "provider_error", err.error_class(), error = err);
         }
     };
 
@@ -2258,39 +2843,27 @@ async fn auto_rename_session_in_background(
     {
         Ok(Ok(raw)) => sanitize_generated_title(&raw),
         Ok(Err(err)) => {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %err,
-                "parallel auto-rename LLM call failed; keeping fallback title"
-            );
-            return;
+            done!(warn, "llm_error", err.error_class(), error = err);
         }
         Err(_) => {
-            tracing::warn!(
-                session_id = %session_id,
-                "parallel auto-rename timed out; keeping fallback title"
-            );
-            return;
+            done!(warn, "timeout", "timeout");
         }
     };
 
-    if generated.is_empty() || generated == placeholder_title {
-        if generated.is_empty() {
-            tracing::warn!(
-                session_id = %session_id,
-                "parallel auto-rename returned empty title; keeping fallback title"
-            );
-        }
-        return;
+    if generated.is_empty() {
+        done!(warn, "empty_title", "");
+    }
+    if generated == placeholder_title {
+        done!(warn, "skipped", "");
     }
 
     // Never overwrite a manual user rename or an explicit agent rename that happened
     // while title generation was in flight.
     let Ok(Some(current)) = store.get_session(&session_id) else {
-        return;
+        done!(warn, "skipped", "");
     };
     if current.title != placeholder_title && current.title != "New chat" {
-        return;
+        done!(warn, "skipped", "");
     }
 
     if let Ok(Some(updated)) = store.update_session(&session_id, Some(&generated), None, None) {
@@ -2308,7 +2881,9 @@ async fn auto_rename_session_in_background(
             },
         )
         .await;
+        done!(info, "updated", "");
     }
+    done!(warn, "skipped", "");
 }
 
 async fn generate_session_title_with_llm(
@@ -2475,6 +3050,15 @@ pub async fn compact_session_now(
     profile_slug: &str,
     session_id: &str,
 ) -> Result<CompactionOutcome> {
+    compact_session_now_traced(state, profile_slug, session_id, RunTraceContext::default()).await
+}
+
+pub async fn compact_session_now_traced(
+    state: &AppState,
+    profile_slug: &str,
+    session_id: &str,
+    trace: RunTraceContext,
+) -> Result<CompactionOutcome> {
     if state
         .run_manager
         .is_session_running(profile_slug, session_id)
@@ -2498,6 +3082,22 @@ pub async fn compact_session_now(
 
     let Some(split) = find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES)
     else {
+        let req_id = trace.request_id.as_deref().unwrap_or("");
+        let user_id = trace.user_id.as_deref().unwrap_or("");
+        tracing::info!(
+            event = "context.compaction.skipped",
+            request_id = %req_id,
+            run_id = "",
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id,
+            source = "chat",
+            mode = "manual",
+            reason = "no_safe_split",
+            estimated_tokens = 0usize,
+            threshold_tokens = 0usize,
+            "context.compaction.skipped"
+        );
         return Ok(CompactionOutcome {
             compacted: false,
             compacted_messages: 0,
@@ -2513,6 +3113,27 @@ pub async fn compact_session_now(
         .model_override
         .clone()
         .unwrap_or_else(|| profile_cfg.model.name.clone());
+    let threshold_tokens =
+        resolve_compaction_threshold(&profile_cfg, provider.as_ref(), &model_name).await;
+    let estimated_tokens = estimate_session_context_tokens(&store, &layout, &session)?;
+
+    let req_id = trace.request_id.as_deref().unwrap_or("");
+    let user_id = trace.user_id.as_deref().unwrap_or("");
+    tracing::info!(
+        event = "context.compaction.started",
+        request_id = %req_id,
+        run_id = "",
+        session_id = %session_id,
+        profile = %profile_slug,
+        user_id = %user_id,
+        source = "chat",
+        mode = "manual",
+        model = %model_name,
+        messages_to_compact = split,
+        estimated_tokens,
+        threshold_tokens,
+        "context.compaction.started"
+    );
 
     let cancel = CancellationToken::new();
     let compact_span = tracing::info_span!(
@@ -2526,7 +3147,7 @@ pub async fn compact_session_now(
         duration_ms = tracing::field::Empty,
     );
     let compact_started = Instant::now();
-    let new_summary = summarize_messages_with_llm(
+    let new_summary = match summarize_messages_with_llm(
         provider.as_ref(),
         &model_name,
         session_id,
@@ -2535,12 +3156,75 @@ pub async fn compact_session_now(
         &cancel,
     )
     .instrument(compact_span.clone())
-    .await?;
-    compact_span.record("duration_ms", compact_started.elapsed().as_millis() as u64);
-    compact_span.record("summary_chars", new_summary.chars().count());
+    .await
+    {
+        Ok(summary) => summary,
+        Err(err) => {
+            let duration_ms = compact_started.elapsed().as_millis() as u64;
+            compact_span.record("duration_ms", duration_ms);
+            tracing::warn!(
+                event = "context.compaction.failed",
+                request_id = %req_id,
+                run_id = "",
+                session_id = %session_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = "chat",
+                mode = "manual",
+                error_class = err.error_class(),
+                duration_ms,
+                error = %err,
+                "context.compaction.failed"
+            );
+            return Err(err);
+        }
+    };
+    let compact_duration_ms = compact_started.elapsed().as_millis() as u64;
+    compact_span.record("duration_ms", compact_duration_ms);
 
+    if new_summary.trim().is_empty() {
+        tracing::info!(
+            event = "context.compaction.skipped",
+            request_id = %req_id,
+            run_id = "",
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id,
+            source = "chat",
+            mode = "manual",
+            reason = "empty_summary",
+            model = %model_name,
+            estimated_tokens,
+            threshold_tokens,
+            "context.compaction.skipped"
+        );
+        return Ok(CompactionOutcome {
+            compacted: false,
+            compacted_messages: 0,
+            summary: session.summary,
+            summary_through_message_id: session.summary_through_message_id,
+        });
+    }
+
+    let summary_chars = new_summary.chars().count();
+    compact_span.record("summary_chars", summary_chars);
     let through_id = active_records[split - 1].id.clone();
     store.update_session_summary(session_id, &new_summary, &through_id)?;
+    tracing::info!(
+        event = "context.compaction.completed",
+        request_id = %req_id,
+        run_id = "",
+        session_id = %session_id,
+        profile = %profile_slug,
+        user_id = %user_id,
+        source = "chat",
+        mode = "manual",
+        model = %model_name,
+        compacted_messages = split,
+        summary_chars,
+        duration_ms = compact_duration_ms,
+        "context.compaction.completed"
+    );
 
     Ok(CompactionOutcome {
         compacted: true,

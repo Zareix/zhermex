@@ -137,10 +137,12 @@ impl OpenAiCompatProvider {
         headers: &HeaderMap,
         payload: &Value,
         model: &str,
+        session_id: &str,
     ) -> Result<reqwest::Response> {
         const MAX_ATTEMPTS: u32 = 3;
         const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
+        let host = endpoint_host(&self.endpoint);
         let mut attempt: u32 = 0;
         loop {
             attempt += 1;
@@ -159,7 +161,10 @@ impl OpenAiCompatProvider {
                         return Ok(response);
                     }
                     if !is_retryable_status(status) || attempt >= MAX_ATTEMPTS {
-                        return Err(classify_provider_http_error(status, response).await);
+                        return Err(classify_provider_http_error(
+                            status, response, &host, model, session_id, attempt,
+                        )
+                        .await);
                     }
 
                     let retry_after = response
@@ -172,31 +177,72 @@ impl OpenAiCompatProvider {
                         Duration::from_secs(2u64.pow(attempt - 1).min(MAX_BACKOFF.as_secs()))
                     });
                     tracing::warn!(
-                        endpoint = %self.endpoint,
-                        model,
-                        status = status.as_u16(),
+                        event = "provider.retry",
+                        provider = "openai_compat",
+                        endpoint_host = %host,
+                        model = %model,
+                        session_id = %session_id,
                         attempt,
-                        retry_in_secs = wait.as_secs(),
-                        "LLM request failed with retryable status, retrying"
+                        delay_ms = wait.as_millis() as u64,
+                        status = status.as_u16(),
+                        error_class = "provider_http",
+                        "provider.retry"
                     );
                     tokio::time::sleep(wait).await;
                 }
                 Err(e) if attempt < MAX_ATTEMPTS => {
+                    let wait = Duration::from_secs(2u64.pow(attempt - 1));
                     tracing::warn!(
-                        endpoint = %self.endpoint,
-                        model,
-                        error = %e,
+                        event = "provider.retry",
+                        provider = "openai_compat",
+                        endpoint_host = %host,
+                        model = %model,
+                        session_id = %session_id,
                         attempt,
-                        "LLM HTTP request failed, retrying"
+                        delay_ms = wait.as_millis() as u64,
+                        status = 0u16,
+                        error_class = "provider_transport",
+                        error = %e.without_url(),
+                        "provider.retry"
                     );
-                    tokio::time::sleep(Duration::from_secs(2u64.pow(attempt - 1))).await;
+                    tokio::time::sleep(wait).await;
                 }
                 Err(e) => {
-                    return Err(ZhermexError::Provider(format!("HTTP request failed: {e}")));
+                    let err = e.without_url();
+                    tracing::warn!(
+                        event = "provider.error",
+                        provider = "openai_compat",
+                        endpoint_host = %host,
+                        model = %model,
+                        session_id = %session_id,
+                        attempt,
+                        status = 0u16,
+                        error_class = "provider_transport",
+                        error = %err,
+                        "provider.error"
+                    );
+                    return Err(ZhermexError::Provider(format!(
+                        "HTTP request failed: {err}"
+                    )));
                 }
             }
         }
     }
+}
+
+/// Redacted endpoint label for logs: scheme + host[:port] only — strips
+/// userinfo, path and query so credentials embedded in URLs are never logged.
+fn endpoint_host(url: &str) -> String {
+    let trimmed = url.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    if host.is_empty() {
+        return String::new();
+    }
+    format!("{scheme}://{host}")
 }
 
 #[async_trait]
@@ -214,8 +260,9 @@ impl LlmProvider for OpenAiCompatProvider {
             "sending OpenAI-compatible chat request"
         );
 
+        let session_id = req.session_id.as_deref().unwrap_or_default();
         let response = self
-            .send_chat_with_retry(&headers, &payload, &req.model)
+            .send_chat_with_retry(&headers, &payload, &req.model, session_id)
             .await?;
 
         let sse_stream = response.bytes_stream().eventsource();
@@ -718,31 +765,50 @@ fn is_usage_limit_exhausted(message: &str) -> bool {
 async fn classify_provider_http_error(
     status: StatusCode,
     response: reqwest::Response,
+    host: &str,
+    model: &str,
+    session_id: &str,
+    attempt: u32,
 ) -> ZhermexError {
     let body = response.text().await.unwrap_or_default();
     let message = extract_provider_error_message(&body);
     let message: String = message.chars().take(600).collect();
 
-    if status == StatusCode::TOO_MANY_REQUESTS && is_usage_limit_exhausted(&message) {
-        tracing::warn!(status = status.as_u16(), "provider usage limit reached");
-        return ZhermexError::Provider(format!("usage limit reached (HTTP 429): {message}"));
-    }
+    let error_class =
+        if status == StatusCode::TOO_MANY_REQUESTS && is_usage_limit_exhausted(&message) {
+            "usage_limit"
+        } else if status == StatusCode::TOO_MANY_REQUESTS {
+            "rate_limit"
+        } else {
+            "provider_http"
+        };
+    let rendered = if error_class == "usage_limit" {
+        format!("usage limit reached (HTTP 429): {message}")
+    } else {
+        format!("provider returned HTTP {}: {message}", status.as_u16())
+    };
 
     tracing::warn!(
+        event = "provider.error",
+        provider = "openai_compat",
+        endpoint_host = %host,
+        model = %model,
+        session_id = %session_id,
+        attempt,
         status = status.as_u16(),
-        "LLM provider returned non-success HTTP status"
+        error_class,
+        error = %rendered,
+        "provider.error"
     );
-    ZhermexError::Provider(format!(
-        "provider returned HTTP {}: {message}",
-        status.as_u16()
-    ))
+
+    ZhermexError::Provider(rendered)
 }
 
 pub(crate) fn parse_sse_chunk(data: &str) -> Vec<Result<LlmEvent>> {
     let chunk: SseChunk = match serde_json::from_str(data) {
         Ok(c) => c,
         Err(e) => {
-            tracing::debug!(error = %e, raw = %data, "ignoring unparseable SSE chunk");
+            tracing::debug!(error = %e, payload_bytes = data.len(), "ignoring unparseable SSE chunk");
             return Vec::new();
         }
     };
@@ -839,6 +905,21 @@ mod tests {
         assert!(!is_usage_limit_exhausted(
             "rate limit reached, please retry shortly"
         ));
+    }
+
+    #[test]
+    fn endpoint_host_strips_userinfo_path_and_query() {
+        assert_eq!(
+            endpoint_host("https://user:secret@api.example.com/v1/chat?key=abc"),
+            "https://api.example.com"
+        );
+        assert_eq!(
+            endpoint_host("http://localhost:8787/v1"),
+            "http://localhost:8787"
+        );
+        assert_eq!(endpoint_host("https://opencode.ai"), "https://opencode.ai");
+        assert_eq!(endpoint_host("not a url"), "");
+        assert_eq!(endpoint_host(""), "");
     }
 
     #[test]

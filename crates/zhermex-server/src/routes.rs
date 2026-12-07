@@ -1,9 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::Path as FsPath;
-use std::time::Duration;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
 
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Sse;
 use axum::response::sse::{Event, KeepAlive};
@@ -18,7 +22,7 @@ use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::config::{
     GlobalConfig, LogFormat, ModelPricing, ObservabilityConfig, OtlpConfig, OtlpProtocol,
-    ProfileConfig, UploadsConfig,
+    ProfileConfig, UploadsConfig, diff_json_keys,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
@@ -35,10 +39,10 @@ use zhermex_storage::{
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
 use zhermex_tools::memory::MarkdownMemoryStore;
-use zhermex_tools::notify::build_notifier;
+use zhermex_tools::notify::send_notification_checked;
 use zhermex_tools::skills::{
     SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
-    read_skill_detail, write_skill_content,
+    read_skill_detail, skill_exists, write_skill_content,
 };
 
 use crate::attachments::{
@@ -50,8 +54,11 @@ use crate::auth::{
     clear_session_cookie,
 };
 use crate::error::{ApiError, ErrorBody};
-use crate::runs::{RunTraceContext, compact_session_now, drain_session_queue_now, emit_event};
+use crate::runs::{
+    RunTraceContext, compact_session_now_traced, drain_session_queue_now_traced, emit_event,
+};
 use crate::state::AppState;
+use crate::telemetry::RequestId;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -276,6 +283,81 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
 
+/// Extracts the telemetry request id on unauthenticated routes (no AuthContext).
+fn request_id_from_ext(req_id: Option<Extension<RequestId>>) -> String {
+    req_id.map(|Extension(id)| id.0).unwrap_or_default()
+}
+
+fn request_id_of(auth: &AuthContext) -> &str {
+    auth.request_id.as_deref().unwrap_or("")
+}
+
+fn trace_from_auth(auth: &AuthContext) -> RunTraceContext {
+    RunTraceContext {
+        request_id: auth.request_id.clone(),
+        user_id: Some(auth.user.id.clone()),
+    }
+}
+
+/// Emits `stream.disconnected` exactly once when the SSE stream is dropped
+/// (client disconnect, error or completion), together with the event counters
+/// accumulated while the stream was alive.
+struct StreamDisconnectGuard {
+    stream_kind: &'static str,
+    request_id: String,
+    session_id: String,
+    profile: String,
+    user_id: String,
+    after_seq: i64,
+    started: Instant,
+    replayed_events: Arc<AtomicU64>,
+    live_events: Arc<AtomicU64>,
+    lagged_events: Arc<AtomicU64>,
+}
+
+impl StreamDisconnectGuard {
+    fn new(
+        stream_kind: &'static str,
+        request_id: String,
+        session_id: String,
+        profile: String,
+        user_id: String,
+        after_seq: i64,
+    ) -> Self {
+        Self {
+            stream_kind,
+            request_id,
+            session_id,
+            profile,
+            user_id,
+            after_seq,
+            started: Instant::now(),
+            replayed_events: Arc::new(AtomicU64::new(0)),
+            live_events: Arc::new(AtomicU64::new(0)),
+            lagged_events: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+impl Drop for StreamDisconnectGuard {
+    fn drop(&mut self) {
+        tracing::info!(
+            event = "stream.disconnected",
+            stream_kind = self.stream_kind,
+            request_id = %self.request_id,
+            session_id = %self.session_id,
+            profile = %self.profile,
+            user_id = %self.user_id,
+            after_seq = self.after_seq,
+            replayed_events = self.replayed_events.load(Ordering::Relaxed),
+            live_events = self.live_events.load(Ordering::Relaxed),
+            lagged_events = self.lagged_events.load(Ordering::Relaxed),
+            duration_ms = self.started.elapsed().as_millis() as u64,
+            "stream.disconnected"
+        );
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HealthResponse {
     pub status: String,
@@ -400,9 +482,11 @@ pub struct AuthSuccessResponse {
 )]
 async fn auth_setup(
     State(state): State<AppState>,
+    req_id: Option<Extension<RequestId>>,
     jar: CookieJar,
     Json(req): Json<SetupRequest>,
 ) -> Result<(StatusCode, CookieJar, Json<AuthSuccessResponse>), ApiError> {
+    let req_id = request_id_from_ext(req_id);
     if state.global_store.user_count()? > 0 {
         return Err(ApiError(ZhermexError::Conflict(
             "initial setup has already been completed".to_string(),
@@ -436,7 +520,7 @@ async fn auth_setup(
         let cfg = state.config.read().await;
         (cfg.server.cookie_secure, cfg.server.session_ttl_days)
     };
-    let (_session, raw_token) =
+    let (session, raw_token) =
         state
             .global_store
             .create_auth_session(&user.id, "web-setup", Some(ttl_days))?;
@@ -446,6 +530,8 @@ async fn auth_setup(
         cookie_secure,
         ttl_days,
     ));
+
+    tracing::info!(event = "auth.login", request_id = %req_id, user_id = %user.id, profile = %profile.slug, token_id = %session.id, method = "setup", "auth.login");
 
     Ok((
         StatusCode::CREATED,
@@ -477,26 +563,41 @@ pub struct LoginRequest {
 )]
 async fn auth_login(
     State(state): State<AppState>,
+    req_id: Option<Extension<RequestId>>,
     jar: CookieJar,
     Json(req): Json<LoginRequest>,
 ) -> Result<(CookieJar, Json<AuthSuccessResponse>), ApiError> {
-    let mut auth = state
-        .global_store
-        .authenticate(&req.username, &req.password);
+    let req_id = request_id_from_ext(req_id);
+    let username = req.username.trim();
+    if username.is_empty() || req.password.is_empty() {
+        tracing::warn!(event = "auth.login_failed", request_id = %req_id, user_id = "", reason = "empty_credentials", "auth.login_failed");
+        return Err(ApiError(ZhermexError::Unauthorized(
+            "username and password are required".to_string(),
+        )));
+    }
+    let mut auth = state.global_store.authenticate(username, &req.password);
+    let mut method = "password";
     // Local dev fallback: the simulator uses admin/password, but only when the
     // explicit ZHERMEX_DEV_LOGIN=1 opt-in is set on a debug build.
     #[cfg(debug_assertions)]
     if crate::dev_login_enabled()
         && auth.is_err()
-        && req.username.trim() == "admin"
+        && username == "admin"
         && req.password == "password"
     {
+        method = "dev_fallback";
         auth = match state.global_store.get_user_by_username("admin")? {
             Some(user) => Ok(user),
             None => auth,
         };
     }
-    let user = auth?;
+    let user = match auth {
+        Ok(user) => user,
+        Err(err) => {
+            tracing::warn!(event = "auth.login_failed", request_id = %req_id, user_id = "", reason = "invalid_credentials", "auth.login_failed");
+            return Err(ApiError(err));
+        }
+    };
 
     let active_profile = state
         .global_store
@@ -514,7 +615,7 @@ async fn auth_login(
         (cfg.server.cookie_secure, cfg.server.session_ttl_days)
     };
     let label = req.label.as_deref().unwrap_or("web");
-    let (_session, raw_token) =
+    let (session, raw_token) =
         state
             .global_store
             .create_auth_session(&user.id, label, Some(ttl_days))?;
@@ -524,6 +625,8 @@ async fn auth_login(
         cookie_secure,
         ttl_days,
     ));
+
+    tracing::info!(event = "auth.login", request_id = %req_id, user_id = %user.id, profile = %active_profile.slug, token_id = %session.id, method = %method, "auth.login");
 
     Ok((
         jar,
@@ -545,9 +648,11 @@ async fn auth_logout(
     auth: AuthContext,
     jar: CookieJar,
 ) -> Result<(StatusCode, CookieJar), ApiError> {
+    let req_id = request_id_of(&auth);
     state
         .global_store
         .revoke_auth_session_by_token(&auth.raw_token)?;
+    tracing::info!(event = "auth.logout", request_id = %req_id, user_id = %auth.user.id, profile = %auth.active_profile.slug, token_id = %auth.session.id, "auth.logout");
     let cookie_secure = state.config.read().await.server.cookie_secure;
     Ok((
         StatusCode::NO_CONTENT,
@@ -616,6 +721,7 @@ async fn create_token(
     auth: AuthContext,
     Json(req): Json<CreateTokenRequest>,
 ) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
+    let req_id = request_id_of(&auth);
     let label = req.label.trim();
     if label.is_empty() {
         return Err(ApiError(ZhermexError::Validation(
@@ -628,6 +734,8 @@ async fn create_token(
         label,
         req.ttl_days.map(|d| d.clamp(1, 3650)),
     )?;
+
+    tracing::info!(event = "auth.token_created", request_id = %req_id, user_id = %auth.user.id, profile = %auth.active_profile.slug, token_id = %record.id, ttl_days = ?req.ttl_days, "auth.token_created");
 
     Ok((
         StatusCode::CREATED,
@@ -646,6 +754,7 @@ async fn revoke_token(
     auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let req_id = request_id_of(&auth);
     let revoked = state
         .global_store
         .revoke_auth_session_by_id(&auth.user.id, &id)?;
@@ -654,6 +763,7 @@ async fn revoke_token(
             "token not found".to_string(),
         )));
     }
+    tracing::info!(event = "auth.token_revoked", request_id = %req_id, user_id = %auth.user.id, profile = %auth.active_profile.slug, token_id = %id, "auth.token_revoked");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -692,6 +802,7 @@ async fn create_profile(
     auth: AuthContext,
     Json(req): Json<CreateProfileRequest>,
 ) -> Result<(StatusCode, Json<ProfileRecord>), ApiError> {
+    let req_id = request_id_of(&auth);
     let display_name = req.display_name.trim();
     if display_name.is_empty() {
         return Err(ApiError(ZhermexError::Validation(
@@ -706,6 +817,8 @@ async fn create_profile(
         req.avatar.as_ref(),
     )?;
     state.profile_store(&profile.slug).await?;
+
+    tracing::info!(event = "profile.created", request_id = %req_id, user_id = %auth.user.id, profile = %profile.slug, "profile.created");
 
     Ok((StatusCode::CREATED, Json(profile)))
 }
@@ -746,6 +859,7 @@ async fn update_profile(
     Path(slug): Path<String>,
     Json(req): Json<UpdateProfileRequest>,
 ) -> Result<Json<ProfileRecord>, ApiError> {
+    let req_id = request_id_of(&auth);
     let display_name = req
         .display_name
         .as_deref()
@@ -760,7 +874,10 @@ async fn update_profile(
         .update_profile_for_user(&auth.user.id, &slug, display_name, avatar)
         .map_err(ApiError::from)?;
     match updated {
-        Some(profile) => Ok(Json(profile)),
+        Some(profile) => {
+            tracing::info!(event = "profile.updated", request_id = %req_id, user_id = %auth.user.id, profile = %profile.slug, "profile.updated");
+            Ok(Json(profile))
+        }
         None => Err(ApiError(ZhermexError::NotFound(format!(
             "profile '{slug}' not found"
         )))),
@@ -858,6 +975,7 @@ async fn create_session(
     auth: AuthContext,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<SessionRecord>), ApiError> {
+    let req_id = request_id_of(&auth);
     let title = req
         .title
         .as_deref()
@@ -875,6 +993,7 @@ async fn create_session(
     {
         session = updated;
     }
+    tracing::info!(event = "session.created", request_id = %req_id, session_id = %session.id, profile = %auth.active_profile.slug, user_id = %auth.user.id, source = %session.source, "session.created");
     Ok((StatusCode::CREATED, Json(session)))
 }
 
@@ -1011,6 +1130,7 @@ async fn delete_session(
     auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let req_id = request_id_of(&auth);
     let slug = &auth.active_profile.slug;
     state.run_manager.cancel_session(slug, &id).await;
     let store = state.profile_store(slug).await?;
@@ -1019,6 +1139,7 @@ async fn delete_session(
     let mut storage_names = store.list_session_attachment_storage_names(&id)?;
     let mut deleted = store.delete_session(&id)?;
     // Not in the active profile: try the user's other profiles (all-sessions sidebar).
+    let mut deleted_profile = slug.clone();
     if !deleted {
         for profile in state.global_store.list_profiles_for_user(&auth.user.id)? {
             if profile.slug == *slug {
@@ -1031,6 +1152,7 @@ async fn delete_session(
             }
             if profile_store.delete_session(&id)? {
                 deleted = true;
+                deleted_profile = profile.slug.clone();
                 uploads_dir = state
                     .home
                     .profile(&profile.slug)
@@ -1055,6 +1177,7 @@ async fn delete_session(
             }
         }
     }
+    tracing::info!(event = "session.deleted", request_id = %req_id, session_id = %id, profile = %deleted_profile, user_id = %auth.user.id, "session.deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1150,6 +1273,16 @@ async fn send_message(
             )
             .await;
         }
+        // Size metrics only: message content is never logged.
+        let parts_count = parts.len();
+        let chars = parts
+            .iter()
+            .map(|p| match p {
+                ContentPart::Text { text } => text.chars().count(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        tracing::info!(event = "message.queued", request_id = request_id_of(&auth), session_id = %id, profile = %auth.active_profile.slug, user_id = %auth.user.id, queued_id = %queued.id, parts_count, chars, position = "back", "message.queued");
         return Ok((
             StatusCode::ACCEPTED,
             Json(SendMessageResponse {
@@ -1251,7 +1384,7 @@ async fn steer_session(
 
     let (run_id, message_id) = state
         .run_manager
-        .steer_session(state.clone(), &slug, &id, parts)
+        .steer_session_traced(state.clone(), &slug, &id, parts, trace_from_auth(&auth))
         .await?;
 
     Ok((
@@ -1381,6 +1514,7 @@ async fn delete_session_queue(
             "queued message '{message_id}' not found"
         ))));
     }
+    tracing::info!(event = "message.dequeued", request_id = request_id_of(&auth), session_id = %id, profile = %auth.active_profile.slug, user_id = %auth.user.id, queued_id = %message_id, reason = "deleted", "message.dequeued");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1399,13 +1533,14 @@ async fn drain_session_queue(
     auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<Json<QueueDrainResponse>, ApiError> {
-    let slug = auth.active_profile.slug;
+    let slug = auth.active_profile.slug.clone();
     if state.run_manager.is_session_running(&slug, &id).await {
         return Err(ApiError(ZhermexError::Conflict(
             "a run is already in progress for this session".to_string(),
         )));
     }
-    let drained = drain_session_queue_now(&state, &slug, &id).await?;
+    let drained =
+        drain_session_queue_now_traced(&state, &slug, &id, trace_from_auth(&auth)).await?;
     let run_id = state.run_manager.active_run_id(&slug, &id).await;
     Ok(Json(QueueDrainResponse { drained, run_id }))
 }
@@ -1431,7 +1566,7 @@ async fn stream_session(
     headers: HeaderMap,
     Query(query): Query<StreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
-    let slug = auth.active_profile.slug;
+    let slug = auth.active_profile.slug.clone();
     let store = state.profile_store(&slug).await?;
     if store.get_session(&id)?.is_none() {
         return Err(ApiError(ZhermexError::NotFound(format!(
@@ -1449,16 +1584,35 @@ async fn stream_session(
         })
         .unwrap_or(0);
 
+    let req_id = request_id_of(&auth).to_string();
+    let profile_slug = slug.clone();
+    let session_id = id.clone();
+    let user_id = auth.user.id.clone();
+    tracing::info!(event = "stream.connected", stream_kind = "session", request_id = %req_id, session_id = %session_id, profile = %profile_slug, user_id = %user_id, after_seq, "stream.connected");
+
     // Subscribe BEFORE querying SQLite so zero live events can be missed between replay and live tailing.
     let mut rx = state.run_manager.subscribe(&slug, &id).await;
     let initial_replay = store.list_events_after(&id, after_seq)?;
 
+    let disconnect_guard = StreamDisconnectGuard::new(
+        "session",
+        req_id,
+        session_id,
+        profile_slug,
+        user_id,
+        after_seq,
+    );
+
     let stream = async_stream::stream! {
+        // Dropped together with the stream on client disconnect, emitting
+        // `stream.disconnected` with the final counters.
+        let _disconnect_guard = disconnect_guard;
         let mut last_sent_seq = after_seq;
 
         for ev in initial_replay {
             if ev.seq > last_sent_seq {
                 last_sent_seq = ev.seq;
+                _disconnect_guard.replayed_events.fetch_add(1, Ordering::Relaxed);
                 if let Some(sse) = serialize_sse(&ev) {
                     yield Ok(sse);
                 }
@@ -1468,6 +1622,7 @@ async fn stream_session(
         loop {
             match rx.recv().await {
                 Ok(ev) => {
+                    _disconnect_guard.live_events.fetch_add(1, Ordering::Relaxed);
                     // Ephemeral events carry seq 0: forward them without
                     // advancing the replay cursor.
                     if ev.seq == 0 {
@@ -1481,7 +1636,8 @@ async fn stream_session(
                         }
                     }
                 }
-                Err(RecvError::Lagged(_)) => {
+                Err(RecvError::Lagged(n)) => {
+                    _disconnect_guard.lagged_events.fetch_add(n, Ordering::Relaxed);
                     if let Ok(missed) = store.list_events_after(&id, last_sent_seq) {
                         for ev in missed {
                             if ev.seq > last_sent_seq {
@@ -1526,6 +1682,11 @@ async fn stream_activities(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let req_id = request_id_of(&auth).to_string();
+    let profile_slug = auth.active_profile.slug.clone();
+    let user_id = auth.user.id.clone();
+    tracing::info!(event = "stream.connected", stream_kind = "activity", request_id = %req_id, session_id = "", profile = %profile_slug, user_id = %user_id, after_seq = 0i64, "stream.connected");
+
     // All sessions are listed across profiles in the sidebar, so stream the
     // activity of every profile of the user, merged into one channel.
     let profiles = state.global_store.list_profiles_for_user(&auth.user.id)?;
@@ -1564,7 +1725,11 @@ async fn stream_activities(
     }
     drop(tx);
 
+    let disconnect_guard =
+        StreamDisconnectGuard::new("activity", req_id, String::new(), profile_slug, user_id, 0);
+
     let stream = async_stream::stream! {
+        let _disconnect_guard = disconnect_guard;
         // Initial snapshot of every active session so a freshly connected client
         // converges immediately; later updates arrive through the merged channel.
         for (session_id, activity) in initial {
@@ -1575,6 +1740,7 @@ async fn stream_activities(
             }));
         }
         while let Some(snapshot) = merged.recv().await {
+            _disconnect_guard.live_events.fetch_add(1, Ordering::Relaxed);
             yield Ok(serialize_activity(&snapshot));
         }
     };
@@ -1728,11 +1894,15 @@ async fn put_memory(
     Path(target): Path<String>,
     Json(req): Json<PutMemoryRequest>,
 ) -> Result<Json<MemoryResponse>, ApiError> {
+    let req_id = request_id_of(&auth);
+    let target_str = target.clone();
     let target = parse_memory_target(&target)?;
     let layout = state.home.profile(&auth.active_profile.slug)?;
     let store = MarkdownMemoryStore::new(layout);
     store.write(target, &req.content).await?;
     let chars = req.content.chars().count();
+    // Length only: memory content is never logged.
+    tracing::info!(event = "memory.updated", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, target = %target_str, chars, actor = "api", "memory.updated");
     let recommended_chars = store.recommended_chars_for(target);
     Ok(Json(MemoryResponse {
         target,
@@ -1788,8 +1958,16 @@ async fn put_skill(
     Path(name): Path<String>,
     Json(req): Json<PutSkillRequest>,
 ) -> Result<Json<SkillDetail>, ApiError> {
+    let req_id = request_id_of(&auth);
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    Ok(Json(write_skill_content(&layout, &name, &req.content)?))
+    let existed = skill_exists(&layout, &name).unwrap_or(false);
+    let detail = write_skill_content(&layout, &name, &req.content)?;
+    if existed {
+        tracing::info!(event = "skill.updated", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", "skill.updated");
+    } else {
+        tracing::info!(event = "skill.created", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", "skill.created");
+    }
+    Ok(Json(detail))
 }
 
 #[utoipa::path(
@@ -1803,12 +1981,14 @@ async fn delete_skill(
     auth: AuthContext,
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let req_id = request_id_of(&auth);
     let layout = state.home.profile(&auth.active_profile.slug)?;
     if !remove_skill_dir(&layout, &name)? {
         return Err(ApiError(ZhermexError::NotFound(format!(
             "skill '{name}' not found"
         ))));
     }
+    tracing::info!(event = "skill.deleted", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %name, actor = "api", "skill.deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1907,7 +2087,9 @@ async fn put_config(
     Json(req): Json<PutConfigRequest>,
 ) -> Result<Json<ConfigResponse>, ApiError> {
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    match req.scope.as_str() {
+    let req_id = request_id_of(&auth);
+    let scope_str = req.scope.clone();
+    let (changed_keys, backup_str) = match req.scope.as_str() {
         "profile" => {
             let parsed: ProfileConfig = if let Some(p) = req.profile {
                 p
@@ -1922,7 +2104,17 @@ async fn put_config(
                     "either 'profile' or 'yaml' is required".to_string(),
                 )));
             };
-            parsed.save(&layout.config_path(), Some(&layout.backups_dir()))?;
+            let before = ProfileConfig::load_or_create(&layout.config_path())?;
+            let before_val = serde_json::to_value(&before)
+                .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
+            let after_val = serde_json::to_value(&parsed)
+                .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
+            let changed_keys = diff_json_keys(&before_val, &after_val).join(",");
+            let backup_path = parsed.save(&layout.config_path(), Some(&layout.backups_dir()))?;
+            let backup_str = backup_path
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            (changed_keys, backup_str)
         }
         "global" => {
             if auth.user.role != UserRole::Admin {
@@ -1943,10 +2135,13 @@ async fn put_config(
                     "either 'global' or 'yaml' is required".to_string(),
                 )));
             };
-            {
+            let before_val = {
                 let existing = state.config.read().await;
+                let val = serde_json::to_value(&*existing)
+                    .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
                 preserve_redacted_secrets(&existing, &mut parsed);
-            }
+                val
+            };
             if parsed.uploads.max_file_bytes == 0
                 || parsed.uploads.max_files_per_message == 0
                 || parsed.uploads.max_message_total_bytes == 0
@@ -1955,15 +2150,26 @@ async fn put_config(
                     "uploads limits must be greater than zero".to_string(),
                 )));
             }
-            parsed.save(&state.home.config_path(), Some(&state.home.backups_dir()))?;
+            let backup_path =
+                parsed.save(&state.home.config_path(), Some(&state.home.backups_dir()))?;
+            let after_val = serde_json::to_value(&parsed)
+                .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
+            let changed_keys = diff_json_keys(&before_val, &after_val).join(",");
+            let backup_str = backup_path
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
             *state.config.write().await = parsed;
+            (changed_keys, backup_str)
         }
         _ => {
             return Err(ApiError(ZhermexError::Validation(
                 "scope must be 'profile' or 'global'".to_string(),
             )));
         }
-    }
+    };
+
+    // Key names only: config values are never logged (secrets).
+    tracing::info!(event = "config.patched", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, scope = %scope_str, changed_keys = %changed_keys, backup_path = %backup_str, actor = "api", "config.patched");
 
     get_config(State(state), auth).await
 }
@@ -2022,22 +2228,60 @@ async fn test_notify(
         }
     };
 
-    let notifier = build_notifier(&cfg)?;
-    notifier
-        .send(Notification {
-            title: req.title.unwrap_or_else(|| "Zhermex Test".to_string()),
-            body: req
-                .body
-                .unwrap_or_else(|| "Webhook notification is working.".to_string()),
-            url: None,
-            group: Some("Zhermex".to_string()),
-        })
-        .await?;
-
-    Ok(Json(TestNotifyResponse {
-        sent: true,
-        notifier: name,
-    }))
+    let req_id = request_id_of(&auth).to_string();
+    let started = Instant::now();
+    let msg = Notification {
+        title: req.title.unwrap_or_else(|| "Zhermex Test".to_string()),
+        body: req
+            .body
+            .unwrap_or_else(|| "Webhook notification is working.".to_string()),
+        url: None,
+        group: Some("Zhermex".to_string()),
+    };
+    match send_notification_checked(&cfg, msg).await {
+        Ok((notifier_kind, status_code)) => {
+            tracing::info!(
+                event = "notification.sent",
+                trigger = "test",
+                notifier = %name,
+                notifier_kind,
+                status = status_code,
+                duration_ms = started.elapsed().as_millis() as u64,
+                request_id = %req_id,
+                run_id = "",
+                session_id = "",
+                profile = %auth.active_profile.slug,
+                user_id = %auth.user.id,
+                source = "chat",
+                "notification.sent"
+            );
+            Ok(Json(TestNotifyResponse {
+                sent: true,
+                notifier: name,
+            }))
+        }
+        Err(err) => {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            tracing::warn!(
+                event = "notification.failed",
+                trigger = "test",
+                notifier = %name,
+                notifier_kind = "webhook",
+                error_class = err.error_class(),
+                error = %err,
+                status = 0u16,
+                duration_ms,
+                request_id = %req_id,
+                run_id = "",
+                session_id = "",
+                profile = %auth.active_profile.slug,
+                user_id = %auth.user.id,
+                source = "chat",
+                "notification.failed"
+            );
+            Err(ApiError::from(err))
+        }
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -2339,7 +2583,12 @@ async fn run_cron_now(
 ) -> Result<(StatusCode, Json<TriggerCronResponse>), ApiError> {
     state
         .cron_engine
-        .trigger_now(state.clone(), auth.active_profile.slug, id.clone())
+        .trigger_now_traced(
+            state.clone(),
+            auth.active_profile.slug.clone(),
+            id.clone(),
+            trace_from_auth(&auth),
+        )
         .await?;
     Ok((
         StatusCode::ACCEPTED,
@@ -2373,7 +2622,13 @@ async fn compact_session(
     auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<Json<CompactSessionResponse>, ApiError> {
-    let outcome = compact_session_now(&state, &auth.active_profile.slug, &id).await?;
+    let outcome = compact_session_now_traced(
+        &state,
+        &auth.active_profile.slug,
+        &id,
+        trace_from_auth(&auth),
+    )
+    .await?;
     Ok(Json(CompactSessionResponse {
         compacted: outcome.compacted,
         compacted_messages: outcome.compacted_messages,
@@ -2460,7 +2715,7 @@ async fn get_usage_stats(
         }
     };
 
-    let slug = auth.active_profile.slug;
+    let slug = auth.active_profile.slug.clone();
     let store = state.profile_store(&slug).await?;
     let pricing = state
         .config

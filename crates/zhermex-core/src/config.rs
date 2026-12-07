@@ -496,7 +496,11 @@ impl GlobalConfig {
         Ok(cfg)
     }
 
-    pub fn save(&self, path: &Path, backup_dir: Option<&Path>) -> Result<()> {
+    pub fn save(
+        &self,
+        path: &Path,
+        backup_dir: Option<&Path>,
+    ) -> Result<Option<std::path::PathBuf>> {
         save_yaml_atomic(self, path, backup_dir)
     }
 }
@@ -514,7 +518,11 @@ impl ProfileConfig {
             .map_err(|e| ZhermexError::Config(format!("failed to parse {}: {e}", path.display())))
     }
 
-    pub fn save(&self, path: &Path, backup_dir: Option<&Path>) -> Result<()> {
+    pub fn save(
+        &self,
+        path: &Path,
+        backup_dir: Option<&Path>,
+    ) -> Result<Option<std::path::PathBuf>> {
         save_yaml_atomic(self, path, backup_dir)
     }
 }
@@ -523,11 +531,12 @@ pub fn save_yaml_atomic<T: Serialize>(
     value: &T,
     path: &Path,
     backup_dir: Option<&Path>,
-) -> Result<()> {
+) -> Result<Option<std::path::PathBuf>> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
+    let mut created_backup = None;
     if path.exists()
         && let Some(backups) = backup_dir
     {
@@ -538,7 +547,8 @@ pub fn save_yaml_atomic<T: Serialize>(
             .unwrap_or("config.yaml");
         let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
         let backup_path = backups.join(format!("{stem}.{stamp}.bak"));
-        std::fs::copy(path, backup_path)?;
+        std::fs::copy(path, &backup_path)?;
+        created_backup = Some(backup_path);
     }
 
     let yaml = serde_yaml_ng::to_string(value)
@@ -553,7 +563,59 @@ pub fn save_yaml_atomic<T: Serialize>(
     };
     std::fs::write(&tmp_path, yaml)?;
     std::fs::rename(&tmp_path, path)?;
-    Ok(())
+    Ok(created_backup)
+}
+
+/// Computes the sorted dotted paths of keys whose values changed, were added,
+/// or were removed between two JSON documents. Only key names are returned;
+/// values (which may contain secrets) are never included.
+pub fn diff_json_keys(before: &serde_json::Value, after: &serde_json::Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    collect_diff_keys("", before, after, &mut keys);
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+fn collect_diff_keys(
+    prefix: &str,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    out: &mut Vec<String>,
+) {
+    if before == after {
+        return;
+    }
+    match (before, after) {
+        (serde_json::Value::Object(b_map), serde_json::Value::Object(a_map)) => {
+            for (k, b_val) in b_map {
+                let path = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                match a_map.get(k) {
+                    Some(a_val) => collect_diff_keys(&path, b_val, a_val, out),
+                    None => out.push(path),
+                }
+            }
+            for k in a_map.keys() {
+                if !b_map.contains_key(k) {
+                    let path = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    out.push(path);
+                }
+            }
+        }
+        _ => {
+            if !prefix.is_empty() {
+                out.push(prefix.to_string());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -752,5 +814,47 @@ uploads:
         assert_eq!(filename, "report.pdf");
         assert_eq!(mime_type, "application/pdf");
         assert_eq!(size_bytes, 12_345);
+    }
+
+    #[test]
+    fn diff_json_keys_tracks_nested_changes_without_values() {
+        let before = serde_json::json!({
+            "providers": {
+                "openai": { "api_key": "sk-old-secret", "model": "gpt-4o" }
+            },
+            "removed": true,
+            "unchanged": "same"
+        });
+        let after = serde_json::json!({
+            "providers": {
+                "openai": { "api_key": "sk-new-secret", "model": "gpt-4o" }
+            },
+            "added": { "nested": "value-secret" },
+            "unchanged": "same"
+        });
+
+        let keys = diff_json_keys(&before, &after);
+        assert_eq!(keys, vec!["added", "providers.openai.api_key", "removed"]);
+        let joined = keys.join(",");
+        assert!(!joined.contains("sk-old-secret"));
+        assert!(!joined.contains("sk-new-secret"));
+        assert!(!joined.contains("value-secret"));
+    }
+
+    #[test]
+    fn save_yaml_atomic_returns_backup_path() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.yaml");
+        let backup_dir = dir.path().join("backups");
+
+        let cfg = GlobalConfig::default();
+        // Initial save: file does not exist yet -> no backup created.
+        assert!(cfg.save(&cfg_path, Some(&backup_dir)).unwrap().is_none());
+
+        // Second save: existing file backed up -> returns Some(backup_path).
+        let backup = cfg.save(&cfg_path, Some(&backup_dir)).unwrap();
+        let backup_path = backup.expect("expected backup path on overwrite");
+        assert!(backup_path.is_file());
+        assert!(backup_path.starts_with(&backup_dir));
     }
 }

@@ -8,7 +8,7 @@ use zhermex_storage::{AuthTokenRecord, ProfileRecord, UserRecord};
 
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::telemetry::RequestId;
+use crate::telemetry::{RequestAuthInfo, RequestId};
 
 pub const SESSION_COOKIE_NAME: &str = "zhermex_session";
 pub const PROFILE_HEADER_NAME: &str = "x-zhermex-profile";
@@ -90,6 +90,9 @@ impl FromRequestParts<AppState> for AuthContext {
             })?;
 
         let request_id = parts.extensions.get::<RequestId>().map(|r| r.0.clone());
+        if let Some(auth_info) = parts.extensions.get::<RequestAuthInfo>() {
+            auth_info.record(&user.id, &active_profile.slug);
+        }
 
         let current_span = tracing::Span::current();
         current_span.record("user_id", tracing::field::display(&user.id));

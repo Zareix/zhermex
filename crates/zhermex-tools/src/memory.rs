@@ -179,7 +179,7 @@ impl Tool for MemoryWriteTool {
         }
     }
 
-    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let parsed: MemoryWriteArgs = serde_json::from_value(args)
             .map_err(|e| ZhermexError::Validation(format!("invalid memory_write args: {e}")))?;
 
@@ -216,6 +216,24 @@ impl Tool for MemoryWriteTool {
                 } else {
                     String::new()
                 };
+                // Never log memory content — only which file changed and its size.
+                let req_id = ctx.request_id.as_deref().unwrap_or("-");
+                let run_id = ctx.run_id.as_deref().unwrap_or("-");
+                let session_id = ctx.session_id.as_deref().unwrap_or("-");
+                let user_id = ctx.user_id.as_deref().unwrap_or("-");
+                let target_str = format!("{:?}", parsed.target);
+                tracing::info!(
+                    event = "memory.updated",
+                    request_id = %req_id,
+                    run_id = %run_id,
+                    session_id = %session_id,
+                    profile = %ctx.profile_slug,
+                    user_id = %user_id,
+                    target = %target_str,
+                    chars = len,
+                    actor = "tool",
+                    "memory.updated"
+                );
                 Ok(ToolOutput {
                     content: format!("Updated {:?} ({len} chars).{note}", parsed.target),
                     is_error: false,

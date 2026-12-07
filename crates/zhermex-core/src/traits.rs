@@ -139,6 +139,8 @@ pub struct ToolContext {
     pub workspace_dir: PathBuf,
     pub session_id: Option<String>,
     pub run_id: Option<String>,
+    pub request_id: Option<String>,
+    pub user_id: Option<String>,
     pub cancel: CancellationToken,
     pub on_output: Option<ToolOutputCallback>,
 }

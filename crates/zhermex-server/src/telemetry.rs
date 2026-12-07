@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::Request;
@@ -26,6 +27,24 @@ pub const MAX_CAPTURED_CONTENT_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone)]
 pub struct RequestId(pub String);
+
+/// Populated by `AuthContext` during request handling so `http.request.completed`
+/// can include authenticated `user_id` and `profile` directly as event fields.
+#[derive(Debug, Clone, Default)]
+pub struct RequestAuthInfo(pub Arc<OnceLock<(String, String)>>);
+
+impl RequestAuthInfo {
+    pub fn record(&self, user_id: &str, profile: &str) {
+        let _ = self.0.set((user_id.to_string(), profile.to_string()));
+    }
+
+    pub fn get(&self) -> (&str, &str) {
+        self.0
+            .get()
+            .map(|(u, p)| (u.as_str(), p.as_str()))
+            .unwrap_or(("", ""))
+    }
+}
 
 /// Holds the active OpenTelemetry `SdkTracerProvider` (when OTLP is enabled)
 /// and flushes/shuts it down cleanly when dropped.
@@ -218,7 +237,9 @@ pub async fn request_correlation_middleware(mut req: Request, next: Next) -> Res
         .map(str::to_string);
 
     let request_id = incoming_id.unwrap_or_else(|| Uuid::now_v7().to_string());
+    let auth_info = RequestAuthInfo::default();
     req.extensions_mut().insert(RequestId(request_id.clone()));
+    req.extensions_mut().insert(auth_info.clone());
 
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
@@ -244,10 +265,15 @@ pub async fn request_correlation_middleware(mut req: Request, next: Next) -> Res
     span.record("status", status);
     span.record("latency_ms", latency_ms);
 
+    let (user_id, profile) = auth_info.get();
+
     span.in_scope(|| {
         if status >= 500 {
             tracing::error!(
+                event = "http.request.completed",
                 request_id = %request_id,
+                user_id = %user_id,
+                profile = %profile,
                 method = %method,
                 path = %path,
                 status,
@@ -256,7 +282,10 @@ pub async fn request_correlation_middleware(mut req: Request, next: Next) -> Res
             );
         } else if is_api {
             tracing::info!(
+                event = "http.request.completed",
                 request_id = %request_id,
+                user_id = %user_id,
+                profile = %profile,
                 method = %method,
                 path = %path,
                 status,
@@ -265,7 +294,10 @@ pub async fn request_correlation_middleware(mut req: Request, next: Next) -> Res
             );
         } else {
             tracing::debug!(
+                event = "http.request.completed",
                 request_id = %request_id,
+                user_id = %user_id,
+                profile = %profile,
                 method = %method,
                 path = %path,
                 status,
@@ -347,5 +379,65 @@ mod tests {
         if std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").is_err() {
             assert!(build_otlp_tracer_provider(&cfg).is_err());
         }
+    }
+
+    #[test]
+    fn json_format_exposes_top_level_event_and_correlation_fields() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buf = BufWriter::default();
+        let make = {
+            let b = buf.clone();
+            move || b.clone()
+        };
+
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(make)
+                .with_target(true)
+                .with_ansi(false)
+                .json()
+                .flatten_event(true)
+                .with_current_span(true)
+                .with_span_list(false),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                event = "run.started",
+                request_id = "req-test-1",
+                run_id = "run-test-1",
+                session_id = "sess-test-1",
+                profile = "default",
+                user_id = "user-test-1",
+                source = "chat",
+                "run.started"
+            );
+        });
+
+        let raw = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let line = raw.lines().next().expect("expected one JSON log line");
+        let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(parsed["event"], "run.started");
+        assert_eq!(parsed["request_id"], "req-test-1");
+        assert_eq!(parsed["run_id"], "run-test-1");
+        assert_eq!(parsed["session_id"], "sess-test-1");
+        assert_eq!(parsed["profile"], "default");
+        assert_eq!(parsed["user_id"], "user-test-1");
+        assert_eq!(parsed["source"], "chat");
     }
 }

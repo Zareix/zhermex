@@ -126,8 +126,13 @@ impl ProfileStore {
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
+        let profile_slug = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
         store.migrate()?;
-        store.mark_orphaned_runs_failed()?;
+        store.mark_orphaned_runs_failed(profile_slug)?;
         Ok(store)
     }
 
@@ -346,23 +351,61 @@ impl ProfileStore {
     }
 
     /// Marks stale `running`/`queued` runs from an unclean shutdown as `failed`.
-    fn mark_orphaned_runs_failed(&self) -> Result<()> {
+    fn mark_orphaned_runs_failed(&self, profile_slug: &str) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().expect("state db mutex poisoned");
-        conn.execute(
-            "UPDATE runs
-             SET status = 'failed', finished_at = ?1, error = 'server restarted while run was active'
-             WHERE status IN ('running', 'queued')",
-            params![now],
-        )
-        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        conn.execute(
-            "UPDATE cron_runs
-             SET status = 'failed', finished_at = ?1, output_excerpt = COALESCE(output_excerpt, 'server restarted while cron run was active')
-             WHERE status = 'running'",
-            params![now],
-        )
-        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let recovered_runs = conn
+            .execute(
+                "UPDATE runs
+                 SET status = 'failed', finished_at = ?1, error = 'server restarted while run was active'
+                 WHERE status IN ('running', 'queued')",
+                params![now],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if recovered_runs > 0 {
+            tracing::warn!(
+                event = "run.failed",
+                request_id = "",
+                run_id = "",
+                session_id = "",
+                profile = %profile_slug,
+                user_id = "",
+                source = "startup",
+                model = "",
+                error_class = "orphaned_startup_recovery",
+                turns = 0u64,
+                duration_ms = 0u64,
+                recovered_runs,
+                error = "server restarted while run was active",
+                "run.failed"
+            );
+        }
+        let recovered_crons = conn
+            .execute(
+                "UPDATE cron_runs
+                 SET status = 'failed', finished_at = ?1, output_excerpt = COALESCE(output_excerpt, 'server restarted while cron run was active')
+                 WHERE status = 'running'",
+                params![now],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if recovered_crons > 0 {
+            tracing::warn!(
+                event = "cron.failed",
+                request_id = "",
+                profile = %profile_slug,
+                user_id = "",
+                source = "startup",
+                cron_id = "",
+                cron_name = "",
+                kind = "",
+                error_class = "orphaned_startup_recovery",
+                duration_ms = 0u64,
+                exit_code = -1i32,
+                recovered_runs = recovered_crons,
+                error = "server restarted while cron run was active",
+                "cron.failed"
+            );
+        }
         Ok(())
     }
 

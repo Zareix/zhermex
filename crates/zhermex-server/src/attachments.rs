@@ -157,6 +157,7 @@ pub async fn upload_attachment(
     auth: AuthContext,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
+    let req_id = auth.request_id.as_deref().unwrap_or("");
     // UploadsConfig is Copy: read it without holding the config lock.
     let max_file_bytes = state.config.read().await.uploads.max_file_bytes.max(1);
     let layout = state.home.profile(&auth.active_profile.slug)?;
@@ -191,6 +192,7 @@ pub async fn upload_attachment(
                     if size_bytes + chunk.len() as u64 > max_file_bytes {
                         drop(out_file);
                         let _ = tokio::fs::remove_file(&temp_path).await;
+                        tracing::warn!(event = "attachment.rejected", request_id = %req_id, profile = %auth.active_profile.slug, user_id = %auth.user.id, reason = "too_large", mime_type = declared_mime.as_deref().unwrap_or(""), size_bytes, "attachment.rejected");
                         return Ok(too_large_response(max_file_bytes));
                     }
                     if head_len < MAGIC_SNIFF_LEN {
@@ -220,12 +222,14 @@ pub async fn upload_attachment(
 
     if !file_field_seen {
         discard_temp(&temp_path).await;
+        tracing::warn!(event = "attachment.rejected", request_id = %req_id, profile = %auth.active_profile.slug, user_id = %auth.user.id, reason = "missing_file_field", mime_type = "", size_bytes = 0u64, "attachment.rejected");
         return Err(ApiError(ZhermexError::Validation(
             "multipart field 'file' is required".to_string(),
         )));
     }
     if size_bytes == 0 {
         discard_temp(&temp_path).await;
+        tracing::warn!(event = "attachment.rejected", request_id = %req_id, profile = %auth.active_profile.slug, user_id = %auth.user.id, reason = "empty_file", mime_type = declared_mime.as_deref().unwrap_or(""), size_bytes = 0u64, "attachment.rejected");
         return Err(ApiError(ZhermexError::Validation(
             "uploaded file is empty".to_string(),
         )));
@@ -264,6 +268,9 @@ pub async fn upload_attachment(
         return Err(ApiError::from(err));
     }
     let record = record.expect("checked above");
+
+    // Metadata only: file content and the original filename are never logged.
+    tracing::info!(event = "attachment.uploaded", request_id = %req_id, profile = %auth.active_profile.slug, user_id = %auth.user.id, attachment_id = %record.id, mime_type = %record.mime_type, size_bytes = record.size_bytes, "attachment.uploaded");
 
     Ok((
         StatusCode::CREATED,
@@ -351,6 +358,7 @@ pub async fn delete_attachment(
     auth: AuthContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let req_id = auth.request_id.as_deref().unwrap_or("");
     let layout = state.home.profile(&auth.active_profile.slug)?;
     let store = state.profile_store(&auth.active_profile.slug).await?;
     let rec = store.get_attachment(&id)?.ok_or_else(|| {
@@ -369,6 +377,7 @@ pub async fn delete_attachment(
             "attachment '{id}' not found"
         ))));
     }
+    tracing::info!(event = "attachment.deleted", request_id = %req_id, profile = %auth.active_profile.slug, user_id = %auth.user.id, attachment_id = %id, "attachment.deleted");
     let path = layout.uploads_dir().join(&rec.storage_name);
     if let Err(err) = tokio::fs::remove_file(&path).await
         && err.kind() != std::io::ErrorKind::NotFound

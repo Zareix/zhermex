@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::Method;
@@ -28,36 +28,11 @@ impl WebhookNotifier {
             })?;
         Ok(Self { client, config })
     }
-}
 
-pub fn build_notifier(cfg: &NotifierConfig) -> Result<Arc<dyn Notifier>> {
-    match cfg.kind {
-        NotifierKind::Webhook => Ok(Arc::new(WebhookNotifier::from_config(cfg.clone())?)),
-    }
-}
-
-pub fn render_template(template: &str, msg: &Notification) -> String {
-    let title_json = serde_json::to_string(&msg.title).unwrap_or_else(|_| "\"\"".to_string());
-    let body_json = serde_json::to_string(&msg.body).unwrap_or_else(|_| "\"\"".to_string());
-    let group_raw = msg.group.as_deref().unwrap_or("Zhermex");
-    let group_json = serde_json::to_string(group_raw).unwrap_or_else(|_| "\"Zhermex\"".to_string());
-    let url_raw = msg.url.as_deref().unwrap_or("");
-    let url_json = serde_json::to_string(url_raw).unwrap_or_else(|_| "\"\"".to_string());
-
-    template
-        .replace("{{title | json}}", &title_json)
-        .replace("{{body | json}}", &body_json)
-        .replace("{{group | json}}", &group_json)
-        .replace("{{url | json}}", &url_json)
-        .replace("{{title}}", &msg.title)
-        .replace("{{body}}", &msg.body)
-        .replace("{{group}}", group_raw)
-        .replace("{{url}}", url_raw)
-}
-
-#[async_trait]
-impl Notifier for WebhookNotifier {
-    async fn send(&self, msg: Notification) -> Result<()> {
+    /// Sends the notification and returns the HTTP status code on success.
+    /// Errors never carry the webhook URL (`without_url`) so secrets in the
+    /// configured URL cannot leak into logs.
+    pub async fn send_checked(&self, msg: Notification) -> Result<u16> {
         let resolved_url = interpolate_env(&self.config.url);
         if resolved_url.trim().is_empty() {
             return Err(ZhermexError::Config(
@@ -111,9 +86,9 @@ impl Notifier for WebhookNotifier {
         let resp = req
             .send()
             .await
-            .map_err(|e| ZhermexError::Tool(format!("webhook send failed: {e}")))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
+            .map_err(|e| ZhermexError::Tool(format!("webhook send failed: {}", e.without_url())))?;
+        let status = resp.status();
+        if !status.is_success() {
             let err_body = resp.text().await.unwrap_or_default();
             return Err(ZhermexError::Tool(format!(
                 "webhook returned HTTP {}: {}",
@@ -122,7 +97,53 @@ impl Notifier for WebhookNotifier {
             )));
         }
 
-        Ok(())
+        Ok(status.as_u16())
+    }
+}
+
+pub fn build_notifier(cfg: &NotifierConfig) -> Result<Arc<dyn Notifier>> {
+    match cfg.kind {
+        NotifierKind::Webhook => Ok(Arc::new(WebhookNotifier::from_config(cfg.clone())?)),
+    }
+}
+
+pub fn render_template(template: &str, msg: &Notification) -> String {
+    let title_json = serde_json::to_string(&msg.title).unwrap_or_else(|_| "\"\"".to_string());
+    let body_json = serde_json::to_string(&msg.body).unwrap_or_else(|_| "\"\"".to_string());
+    let group_raw = msg.group.as_deref().unwrap_or("Zhermex");
+    let group_json = serde_json::to_string(group_raw).unwrap_or_else(|_| "\"Zhermex\"".to_string());
+    let url_raw = msg.url.as_deref().unwrap_or("");
+    let url_json = serde_json::to_string(url_raw).unwrap_or_else(|_| "\"\"".to_string());
+
+    template
+        .replace("{{title | json}}", &title_json)
+        .replace("{{body | json}}", &body_json)
+        .replace("{{group | json}}", &group_json)
+        .replace("{{url | json}}", &url_json)
+        .replace("{{title}}", &msg.title)
+        .replace("{{body}}", &msg.body)
+        .replace("{{group}}", group_raw)
+        .replace("{{url}}", url_raw)
+}
+
+/// Sends via the configured notifier and returns `(kind, http_status)`.
+pub async fn send_notification_checked(
+    cfg: &NotifierConfig,
+    msg: Notification,
+) -> Result<(&'static str, u16)> {
+    match cfg.kind {
+        NotifierKind::Webhook => {
+            let notifier = WebhookNotifier::from_config(cfg.clone())?;
+            let status = notifier.send_checked(msg).await?;
+            Ok(("webhook", status))
+        }
+    }
+}
+
+#[async_trait]
+impl Notifier for WebhookNotifier {
+    async fn send(&self, msg: Notification) -> Result<()> {
+        self.send_checked(msg).await.map(|_| ())
     }
 }
 
@@ -169,18 +190,22 @@ impl Tool for NotifyTool {
         }
     }
 
-    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let parsed: NotifyArgs = serde_json::from_value(args)
             .map_err(|e| ZhermexError::Validation(format!("invalid notify args: {e}")))?;
 
         let notifier_name = parsed.notifier.or_else(|| self.default_notifier.clone());
 
-        let notifier_cfg = {
+        let (notifier_label, notifier_cfg) = {
             let global = self.global_cfg.read().await;
-            if let Some(ref name) = notifier_name {
-                global.notifiers.get(name).cloned()
-            } else {
-                global.notifiers.values().next().cloned()
+            match notifier_name.as_deref() {
+                Some(name) => (name.to_string(), global.notifiers.get(name).cloned()),
+                None => global
+                    .notifiers
+                    .iter()
+                    .next()
+                    .map(|(k, v)| (k.clone(), Some(v.clone())))
+                    .unwrap_or_else(|| (String::from("-"), None)),
             }
         };
 
@@ -193,7 +218,6 @@ impl Tool for NotifyTool {
             });
         };
 
-        let notifier = build_notifier(&cfg)?;
         let msg = Notification {
             title: parsed.title,
             body: parsed.body,
@@ -201,15 +225,57 @@ impl Tool for NotifyTool {
             group: parsed.group,
         };
 
-        match notifier.send(msg).await {
-            Ok(()) => Ok(ToolOutput {
-                content: "Notification sent.".to_string(),
-                is_error: false,
-            }),
-            Err(e) => Ok(ToolOutput {
-                content: format!("Failed to send notification: {e}"),
-                is_error: true,
-            }),
+        // Never log title/body/url/headers — only routing metadata and status.
+        let req_id = ctx.request_id.as_deref().unwrap_or("-");
+        let run_id = ctx.run_id.as_deref().unwrap_or("-");
+        let session_id = ctx.session_id.as_deref().unwrap_or("-");
+        let user_id = ctx.user_id.as_deref().unwrap_or("-");
+        let started = Instant::now();
+        match send_notification_checked(&cfg, msg).await {
+            Ok((notifier_kind, status)) => {
+                tracing::info!(
+                    event = "notification.sent",
+                    request_id = %req_id,
+                    run_id = %run_id,
+                    session_id = %session_id,
+                    profile = %ctx.profile_slug,
+                    user_id = %user_id,
+                    source = "chat",
+                    notifier = %notifier_label,
+                    notifier_kind,
+                    trigger = "tool",
+                    status,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "notification.sent"
+                );
+                Ok(ToolOutput {
+                    content: "Notification sent.".to_string(),
+                    is_error: false,
+                })
+            }
+            Err(ref e) => {
+                tracing::warn!(
+                    event = "notification.failed",
+                    request_id = %req_id,
+                    run_id = %run_id,
+                    session_id = %session_id,
+                    profile = %ctx.profile_slug,
+                    user_id = %user_id,
+                    source = "chat",
+                    notifier = %notifier_label,
+                    notifier_kind = "webhook",
+                    trigger = "tool",
+                    status = 0u16,
+                    error_class = e.error_class(),
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    error = %e,
+                    "notification.failed"
+                );
+                Ok(ToolOutput {
+                    content: format!("Failed to send notification: {e}"),
+                    is_error: true,
+                })
+            }
         }
     }
 }

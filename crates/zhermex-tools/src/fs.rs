@@ -411,6 +411,8 @@ mod tests {
             workspace_dir: dir.to_path_buf(),
             session_id: None,
             run_id: None,
+            request_id: None,
+            user_id: None,
             cancel: CancellationToken::new(),
             on_output: None,
         }

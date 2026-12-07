@@ -13,9 +13,10 @@ use zhermex_core::traits::{ContentPart, MessageRole, Notification};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{CronNotifyPolicy, CronPayload, CronRecord, compute_next_run};
 use zhermex_tools::fs::resolve_path;
-use zhermex_tools::notify::build_notifier;
+use zhermex_tools::notify::send_notification_checked;
 use zhermex_tools::skills::read_skill_detail;
 
+use crate::runs::RunTraceContext;
 use crate::state::AppState;
 
 const SCHEDULER_TICK_SECS: u64 = 15;
@@ -86,12 +87,16 @@ impl CronEngine {
                     .map(|dt| dt.to_rfc3339());
                 let _ = store.set_cron_next_run(&cron.id, next_iso.as_deref());
 
-                if let Err(err) = self
-                    .spawn_execution(state.clone(), profile.slug.clone(), cron, false)
-                    .await
-                {
-                    tracing::debug!(error = %err, "skipped overlapping scheduled cron execution");
-                }
+                // Overlap skips are logged as `cron.skipped` inside spawn_execution.
+                let _ = self
+                    .spawn_execution(
+                        state.clone(),
+                        profile.slug.clone(),
+                        cron,
+                        false,
+                        RunTraceContext::default(),
+                    )
+                    .await;
             }
         }
         Ok(())
@@ -104,6 +109,16 @@ impl CronEngine {
         profile_slug: String,
         cron_id: String,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        self.trigger_now_traced(state, profile_slug, cron_id, RunTraceContext::default())
+    }
+
+    pub fn trigger_now_traced(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        cron_id: String,
+        trace: RunTraceContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
         let engine = self.clone();
         Box::pin(async move {
             let store = state.profile_store(&profile_slug).await?;
@@ -111,7 +126,7 @@ impl CronEngine {
                 .get_cron(&cron_id)?
                 .ok_or_else(|| ZhermexError::NotFound(format!("cron '{cron_id}' not found")))?;
             engine
-                .spawn_execution(state, profile_slug, cron, true)
+                .spawn_execution(state, profile_slug, cron, true, trace)
                 .await
         })
     }
@@ -122,11 +137,27 @@ impl CronEngine {
         profile_slug: String,
         cron: CronRecord,
         is_manual: bool,
+        trace: RunTraceContext,
     ) -> Result<()> {
         let key = (profile_slug.clone(), cron.id.clone());
         {
             let mut active = self.active_crons.write().await;
             if active.contains(&key) {
+                let req_id = trace.request_id.as_deref().unwrap_or("");
+                let user_id = trace.user_id.as_deref().unwrap_or("");
+                tracing::info!(
+                    event = "cron.skipped",
+                    request_id = %req_id,
+                    profile = %profile_slug,
+                    user_id = %user_id,
+                    source = "cron",
+                    cron_id = %cron.id,
+                    cron_name = %cron.name,
+                    kind = %cron.kind.as_str(),
+                    is_manual,
+                    reason = "overlap",
+                    "cron.skipped"
+                );
                 return Err(ZhermexError::Conflict(format!(
                     "cron '{}' is already running",
                     cron.name
@@ -139,6 +170,7 @@ impl CronEngine {
         let cron_span = tracing::info_span!(
             "cron.run",
             otel.name = "cron.run",
+            request_id = trace.request_id.as_deref().unwrap_or(""),
             cron_id = %cron.id,
             cron_name = %cron.name,
             "cron.kind" = %cron.kind.as_str(),
@@ -152,39 +184,72 @@ impl CronEngine {
         let fut: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(
             async move {
                 let started = Instant::now();
-                let outcome = execute_cron(&state, &profile_slug, &cron, is_manual).await;
+                let outcome = execute_cron(&state, &profile_slug, &cron, is_manual, &trace).await;
                 let duration_ms = started.elapsed().as_millis() as u64;
                 cron_span_inner.record("duration_ms", duration_ms);
+                let req_id = trace.request_id.as_deref().unwrap_or("");
+                let user_id = trace.user_id.as_deref().unwrap_or("");
                 match outcome {
-                    Ok(summary) => {
+                    Ok(summary) if summary.status != "failed" => {
                         cron_span_inner.record("status", summary.status);
                         if let Some(code) = summary.exit_code {
                             cron_span_inner.record("exit_code", code);
                         }
                         tracing::info!(
                             event = "cron.completed",
+                            request_id = %req_id,
                             profile = %profile_slug,
+                            user_id = %user_id,
+                            source = "cron",
                             cron_id = %cron.id,
                             cron_name = %cron.name,
                             kind = %cron.kind.as_str(),
+                            is_manual,
                             status = %summary.status,
                             duration_ms,
                             exit_code = ?summary.exit_code,
                             "cron.completed"
                         );
                     }
-                    Err(err) => {
-                        cron_span_inner.record("status", "failed");
+                    Ok(summary) => {
+                        cron_span_inner.record("status", summary.status);
+                        if let Some(code) = summary.exit_code {
+                            cron_span_inner.record("exit_code", code);
+                        }
                         tracing::warn!(
-                            event = "cron.completed",
+                            event = "cron.failed",
+                            request_id = %req_id,
                             profile = %profile_slug,
+                            user_id = %user_id,
+                            source = "cron",
                             cron_id = %cron.id,
                             cron_name = %cron.name,
                             kind = %cron.kind.as_str(),
-                            status = "failed",
+                            is_manual,
+                            error_class = "",
                             duration_ms,
+                            exit_code = ?summary.exit_code,
+                            error = "cron run finished with status 'failed'",
+                            "cron.failed"
+                        );
+                    }
+                    Err(err) => {
+                        cron_span_inner.record("status", "failed");
+                        tracing::warn!(
+                            event = "cron.failed",
+                            request_id = %req_id,
+                            profile = %profile_slug,
+                            user_id = %user_id,
+                            source = "cron",
+                            cron_id = %cron.id,
+                            cron_name = %cron.name,
+                            kind = %cron.kind.as_str(),
+                            is_manual,
+                            error_class = err.error_class(),
+                            duration_ms,
+                            exit_code = tracing::field::Empty,
                             error = %err,
-                            "cron execution failed unexpectedly"
+                            "cron.failed"
                         );
                     }
                 }
@@ -208,7 +273,22 @@ async fn execute_cron(
     profile_slug: &str,
     cron: &CronRecord,
     is_manual: bool,
+    trace: &RunTraceContext,
 ) -> Result<CronOutcome> {
+    let req_id = trace.request_id.as_deref().unwrap_or("");
+    let user_id = trace.user_id.as_deref().unwrap_or("");
+    tracing::info!(
+        event = "cron.started",
+        request_id = %req_id,
+        profile = %profile_slug,
+        user_id = %user_id,
+        source = "cron",
+        cron_id = %cron.id,
+        cron_name = %cron.name,
+        kind = %cron.kind.as_str(),
+        is_manual,
+        "cron.started"
+    );
     let store = state.profile_store(profile_slug).await?;
     let layout = state.home.profile(profile_slug)?;
     let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
@@ -256,7 +336,17 @@ async fn execute_cron(
                 next_run_iso.as_deref(),
             )?;
 
-            maybe_notify_cron(state, &profile_cfg, cron, status, is_error, &trimmed_out).await;
+            maybe_notify_cron(
+                state,
+                profile_slug,
+                &profile_cfg,
+                cron,
+                trace,
+                status,
+                is_error,
+                &trimmed_out,
+            )
+            .await;
             Ok(CronOutcome { status, exit_code })
         }
         CronPayload::Prompt {
@@ -300,6 +390,20 @@ async fn execute_cron(
                         None,
                         next_run_iso.as_deref(),
                     )?;
+                    tracing::info!(
+                        event = "cron.skipped",
+                        request_id = %req_id,
+                        profile = %profile_slug,
+                        user_id = %user_id,
+                        source = "cron",
+                        cron_id = %cron.id,
+                        cron_name = %cron.name,
+                        kind = %cron.kind.as_str(),
+                        is_manual,
+                        reason = "preflight",
+                        exit_code = ?exit_code,
+                        "cron.skipped"
+                    );
                     return Ok(CronOutcome {
                         status: "skipped",
                         exit_code,
@@ -334,11 +438,12 @@ async fn execute_cron(
 
             let started = state
                 .run_manager
-                .start_user_message_run(
+                .start_cron_run_traced(
                     state.clone(),
                     profile_slug.to_string(),
                     session.id.clone(),
                     vec![ContentPart::Text { text: full_prompt }],
+                    trace.clone(),
                 )
                 .await;
 
@@ -356,7 +461,17 @@ async fn execute_cron(
                         None,
                         next_run_iso.as_deref(),
                     )?;
-                    maybe_notify_cron(state, &profile_cfg, cron, "failed", true, &err_str).await;
+                    maybe_notify_cron(
+                        state,
+                        profile_slug,
+                        &profile_cfg,
+                        cron,
+                        trace,
+                        "failed",
+                        true,
+                        &err_str,
+                    )
+                    .await;
                     return Ok(CronOutcome {
                         status: "failed",
                         exit_code: None,
@@ -427,7 +542,17 @@ async fn execute_cron(
                 next_run_iso.as_deref(),
             )?;
 
-            maybe_notify_cron(state, &profile_cfg, cron, status, is_error, &excerpt).await;
+            maybe_notify_cron(
+                state,
+                profile_slug,
+                &profile_cfg,
+                cron,
+                trace,
+                status,
+                is_error,
+                &excerpt,
+            )
+            .await;
             Ok(CronOutcome {
                 status,
                 exit_code: None,
@@ -479,10 +604,13 @@ async fn run_shell_command(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn maybe_notify_cron(
     state: &AppState,
+    profile_slug: &str,
     profile_cfg: &ProfileConfig,
     cron: &CronRecord,
+    trace: &RunTraceContext,
     status: &str,
     is_error: bool,
     output: &str,
@@ -516,28 +644,68 @@ async fn maybe_notify_cron(
         return;
     };
 
-    if let Ok(notifier) = build_notifier(&cfg) {
-        let default_title = if is_error {
-            format!("Cron failed: {}", cron.name)
-        } else {
-            format!("Cron {status}: {}", cron.name)
-        };
-        let (title, body) = if output.trim().is_empty() {
-            (
-                default_title,
-                format!("Cron '{}' finished with status '{status}'.", cron.name),
-            )
-        } else {
-            format_cron_notification(default_title, output)
-        };
-        let _ = notifier
-            .send(Notification {
-                title,
-                body,
-                url: None,
-                group: Some("Zhermex Crons".to_string()),
-            })
-            .await;
+    let default_title = if is_error {
+        format!("Cron failed: {}", cron.name)
+    } else {
+        format!("Cron {status}: {}", cron.name)
+    };
+    let (title, body) = if output.trim().is_empty() {
+        (
+            default_title,
+            format!("Cron '{}' finished with status '{status}'.", cron.name),
+        )
+    } else {
+        format_cron_notification(default_title, output)
+    };
+
+    let req_id = trace.request_id.as_deref().unwrap_or("");
+    let user_id = trace.user_id.as_deref().unwrap_or("");
+    let started = Instant::now();
+    match send_notification_checked(
+        &cfg,
+        Notification {
+            title,
+            body,
+            url: None,
+            group: Some("Zhermex Crons".to_string()),
+        },
+    )
+    .await
+    {
+        Ok((notifier_kind, notif_status)) => {
+            tracing::info!(
+                event = "notification.sent",
+                request_id = %req_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = "cron",
+                cron_id = %cron.id,
+                session_id = "",
+                run_id = "",
+                notifier_kind = %notifier_kind,
+                trigger = "cron",
+                status = notif_status,
+                duration_ms = started.elapsed().as_millis() as u64,
+                "notification.sent"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                event = "notification.failed",
+                request_id = %req_id,
+                profile = %profile_slug,
+                user_id = %user_id,
+                source = "cron",
+                cron_id = %cron.id,
+                session_id = "",
+                run_id = "",
+                trigger = "cron",
+                error_class = err.error_class(),
+                duration_ms = started.elapsed().as_millis() as u64,
+                error = %err,
+                "notification.failed"
+            );
+        }
     }
 }
 

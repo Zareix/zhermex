@@ -214,16 +214,21 @@ impl Tool for ConfigPatchTool {
         }
     }
 
-    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let parsed: ConfigPatchArgs = serde_json::from_value(args)
             .map_err(|e| ZhermexError::Validation(format!("invalid config_patch args: {e}")))?;
         let scope = parsed.scope.unwrap_or(ConfigScope::Profile);
+        let scope_str = match scope {
+            ConfigScope::Profile => "profile",
+            ConfigScope::Global => "global",
+        };
 
-        match scope {
+        let (before_val, after_val, backup_path, content) = match scope {
             ConfigScope::Profile => {
                 let current = ProfileConfig::load_or_create(&self.layout.config_path())?;
-                let mut val = serde_json::to_value(&current)
+                let before_val = serde_json::to_value(&current)
                     .map_err(|e| ZhermexError::Config(e.to_string()))?;
+                let mut val = before_val.clone();
                 deep_merge(&mut val, parsed.patch);
                 let updated: ProfileConfig = match serde_json::from_value(val) {
                     Ok(c) => c,
@@ -234,14 +239,19 @@ impl Tool for ConfigPatchTool {
                         });
                     }
                 };
-                updated.save(&self.layout.config_path(), Some(&self.layout.backups_dir()))?;
-                Ok(ToolOutput {
-                    content: format!(
+                let backup_path =
+                    updated.save(&self.layout.config_path(), Some(&self.layout.backups_dir()))?;
+                let after_val = serde_json::to_value(&updated)
+                    .map_err(|e| ZhermexError::Config(e.to_string()))?;
+                (
+                    before_val,
+                    after_val,
+                    backup_path,
+                    format!(
                         "Validated, backed up, and saved {}.",
                         self.layout.config_path().display()
                     ),
-                    is_error: false,
-                })
+                )
             }
             ConfigScope::Global => {
                 // Re-read from disk so manual edits made after startup are preserved.
@@ -252,8 +262,9 @@ impl Tool for ConfigPatchTool {
                     Some(cfg) => cfg,
                     None => self.global_cfg.read().await.clone(),
                 };
-                let mut val = serde_json::to_value(&current)
+                let before_val = serde_json::to_value(&current)
                     .map_err(|e| ZhermexError::Config(e.to_string()))?;
+                let mut val = before_val.clone();
                 deep_merge(&mut val, parsed.patch);
                 let updated: GlobalConfig = match serde_json::from_value(val) {
                     Ok(c) => c,
@@ -264,17 +275,51 @@ impl Tool for ConfigPatchTool {
                         });
                     }
                 };
-                updated.save(&self.home.config_path(), Some(&self.home.backups_dir()))?;
+                let backup_path =
+                    updated.save(&self.home.config_path(), Some(&self.home.backups_dir()))?;
+                let after_val = serde_json::to_value(&updated)
+                    .map_err(|e| ZhermexError::Config(e.to_string()))?;
                 *self.global_cfg.write().await = updated;
-                Ok(ToolOutput {
-                    content: format!(
+                (
+                    before_val,
+                    after_val,
+                    backup_path,
+                    format!(
                         "Validated, backed up, saved, and reloaded {}.",
                         self.home.config_path().display()
                     ),
-                    is_error: false,
-                })
+                )
             }
-        }
+        };
+
+        // Only changed key paths are logged — never config values.
+        let changed_keys = zhermex_core::config::diff_json_keys(&before_val, &after_val).join(",");
+        let backup_str = backup_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let req_id = ctx.request_id.as_deref().unwrap_or("-");
+        let run_id = ctx.run_id.as_deref().unwrap_or("-");
+        let session_id = ctx.session_id.as_deref().unwrap_or("-");
+        let user_id = ctx.user_id.as_deref().unwrap_or("-");
+        tracing::info!(
+            event = "config.patched",
+            request_id = %req_id,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %ctx.profile_slug,
+            user_id = %user_id,
+            scope = scope_str,
+            changed_keys = %changed_keys,
+            backup_path = %backup_str,
+            actor = "tool",
+            "config.patched"
+        );
+
+        Ok(ToolOutput {
+            content,
+            is_error: false,
+        })
     }
 }
 
