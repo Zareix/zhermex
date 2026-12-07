@@ -309,8 +309,10 @@ async fn structured_logs_cover_lifecycle_and_redact_secrets() {
                     serde_json::json!({
                         "name": "obs-fail-cron",
                         "schedule": "0 0 * * *",
-                        "kind": "script",
-                        "payload": "exit 1"
+                        "payload": {
+                            "kind": "script",
+                            "command": "exit 1"
+                        }
                     })
                     .to_string(),
                 ))
