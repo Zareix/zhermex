@@ -226,16 +226,16 @@ function SessionRow({
           </View>
 
           <View layout={{ flex: 1, gap: 2 }}>
-            <Text fontSize={16} fontWeight="semibold" color={colors.text} numberOfLines={1}>
+            <Text fontSize={16} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
               {session.title || 'Untitled session'}
             </Text>
-            <Text fontSize={13} color={colors.textMuted} numberOfLines={1}>
+            <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {subtitle}
             </Text>
           </View>
 
           <View layout={{ alignItems: 'flex-end', gap: 4, minWidth: 36 }}>
-            <Text fontSize={13} color={colors.textMuted}>
+            <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {relativeTime}
             </Text>
             {session.is_running ? (
@@ -244,7 +244,7 @@ function SessionRow({
                   layout={{ width: 7, height: 7 }}
                   style={{ background: colors.accent, cornerRadius: 4 }}
                 />
-                <Text fontSize={11} fontWeight="medium" color={colors.accent}>
+                <Text fontSize={11} fontWeight="medium" color={colors.accent} numberOfLines={1} iosRenderer="core-text">
                   Live
                 </Text>
               </View>
@@ -261,7 +261,7 @@ function SessionRow({
           }}
           gestureRecognizers={menuTap}
         >
-          <Text fontSize={15} fontWeight="bold" color={colors.textMuted} style={{ opacity: 0.6 }}>
+          <Text fontSize={15} fontWeight="bold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" style={{ opacity: 0.6 }}>
             ⋯
           </Text>
         </View>
@@ -331,10 +331,10 @@ function SearchResultRow({
         </View>
 
         <View layout={{ flex: 1, gap: 3 }}>
-          <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1}>
+          <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             {row.result.session_title || 'Untitled session'}
           </Text>
-          <Text fontSize={13} lineHeight={18} color={colors.textMuted} numberOfLines={2}>
+          <Text fontSize={13} lineHeight={18} color={colors.textMuted} numberOfLines={2} iosRenderer="label">
             {row.snippet}
           </Text>
         </View>
@@ -608,7 +608,7 @@ export function SessionsScreen() {
             gap: 10,
           }}
         >
-          <Text fontSize={13} fontWeight="medium" color={colors.textMuted}>
+          <Text fontSize={13} fontWeight="medium" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
             {item.data.label}
           </Text>
           <View
@@ -628,7 +628,7 @@ export function SessionsScreen() {
       searchResult: ({ item }) => <SearchResultRow row={item.data} onOpen={openSessionById} />,
       empty: ({ item }) => (
         <View layout={{ paddingHorizontal: 28, paddingVertical: 72, alignItems: 'center' }}>
-          <Text fontSize={15} color={colors.textMuted} textAlign="center">
+          <Text fontSize={15} color={colors.textMuted} textAlign="center" iosRenderer="label">
             {item.data.message}
           </Text>
         </View>
@@ -673,7 +673,7 @@ export function SessionsScreen() {
           }}
         >
           <View layout={{ flex: 1 }}>
-            <Text fontSize={28} fontWeight="bold" color={colors.text}>
+            <Text fontSize={28} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
               Chats
             </Text>
             <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
@@ -689,15 +689,15 @@ export function SessionsScreen() {
                 style={{ background: colors.surfaceMuted, cornerRadius: 12 }}
                 gestureRecognizers={profileChipTap}
               >
-                <Text fontSize={12} fontWeight="medium" color={colors.text} numberOfLines={1}>
+                <Text fontSize={12} fontWeight="medium" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                   {activeProfile?.display_name ?? 'Profile'}
                 </Text>
-                <Text fontSize={10} color={colors.textMuted}>
+                <Text fontSize={10} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   ▾
                 </Text>
               </View>
               {filterActive && (
-                <Text fontSize={12} color={colors.textMuted}>
+                <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   Crons hidden
                 </Text>
               )}
@@ -829,7 +829,7 @@ export function SessionsScreen() {
             cornerRadius: 12,
           }}
         >
-          <Text fontSize={13} color={colors.error}>
+          <Text fontSize={13} color={colors.error} iosRenderer="label">
             {error}
           </Text>
         </View>

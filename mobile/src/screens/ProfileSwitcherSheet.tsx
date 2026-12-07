@@ -49,10 +49,11 @@ function ProfileRow({
             fontWeight={selected ? 'semibold' : 'regular'}
             color={colors.text}
             numberOfLines={1}
+            iosRenderer="core-text"
           >
             {profile.display_name}
           </Text>
-          <Text fontSize={13} color={colors.textMuted} layout={{ marginTop: 2 }}>
+          <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 2 }}>
             {profile.slug}
           </Text>
         </View>
@@ -60,6 +61,8 @@ function ProfileRow({
           fontSize={14}
           fontWeight="semibold"
           color={selected ? colors.success : colors.textMuted}
+          numberOfLines={1}
+          iosRenderer="core-text"
         >
           {selected ? 'Active' : 'Switch'}
         </Text>
@@ -78,10 +81,10 @@ export function ProfileSwitcherSheet() {
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
       <View layout={{ paddingTop: 20, paddingHorizontal: 16, paddingBottom: 12 }}>
-        <Text fontSize={22} fontWeight="bold" color={colors.text}>
+        <Text fontSize={22} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
           Switch profile
         </Text>
-        <Text fontSize={13} color={colors.textMuted} layout={{ marginTop: 2 }}>
+        <Text fontSize={13} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 2 }}>
           Chats, crons and settings follow the active profile.
         </Text>
       </View>

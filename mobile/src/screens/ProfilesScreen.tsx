@@ -47,14 +47,14 @@ function ProfileRow({
         gestureRecognizers={tap}
       >
         <View layout={{ flex: 1 }}>
-          <Text fontSize={16} fontWeight={selected ? 'semibold' : 'regular'} color={colors.text}>
+          <Text fontSize={16} fontWeight={selected ? 'semibold' : 'regular'} color={colors.text} numberOfLines={1} iosRenderer="core-text">
             {profile.display_name}
           </Text>
-          <Text fontSize={13} color={colors.textMuted} layout={{ marginTop: 2 }}>
+          <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 2 }}>
             {profile.slug}
           </Text>
         </View>
-        <Text fontSize={14} fontWeight="semibold" color={selected ? colors.success : colors.textMuted}>
+        <Text fontSize={14} fontWeight="semibold" color={selected ? colors.success : colors.textMuted} numberOfLines={1} iosRenderer="core-text">
           {selected ? 'Active' : 'Select'}
         </Text>
       </View>
@@ -144,7 +144,7 @@ export function ProfilesScreen() {
               cornerRadius: 16,
             }}
           >
-            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               CREATE NEW PROFILE
             </Text>
             <TextInput
@@ -179,13 +179,13 @@ export function ProfilesScreen() {
           </View>
 
           {flash ? (
-            <Text fontSize={13} color={colors.success}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label">
               {flash}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}

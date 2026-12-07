@@ -183,7 +183,7 @@ const CodeBlockView = memo(function CodeBlockView({
         }}
         style={{ background: colors.codeHeaderBg }}
       >
-        <Text fontSize={11} fontWeight="semibold" color={colors.textMuted} numberOfLines={1}>
+        <Text fontSize={11} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
           {headerLabel}
         </Text>
         <View
@@ -203,6 +203,8 @@ const CodeBlockView = memo(function CodeBlockView({
             fontSize={11}
             fontWeight="semibold"
             color={copied ? colors.success : colors.textMuted}
+            numberOfLines={1}
+            iosRenderer="core-text"
           >
             {copied ? 'Copied ✓' : 'Copy'}
           </Text>
@@ -399,6 +401,7 @@ const ImageBlockView = memo(function ImageBlockView({ url, alt, colors }: ImageB
       <Image
         image={loader}
         recyclingKey={url}
+        androidEnableHardwareBitmap
         resizeMode="contain"
         layout={{ width: '100%', height: 200 }}
       />
@@ -521,7 +524,7 @@ const MarkdownBlockView = memo(
                     }}
                   >
                     {item.checked ? (
-                      <Text fontSize={11} fontWeight="bold" color={0xffffffff}>
+                      <Text fontSize={11} fontWeight="bold" color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
                         ✓
                       </Text>
                     ) : null}
@@ -531,6 +534,8 @@ const MarkdownBlockView = memo(
                     fontSize={15}
                     lineHeight={22}
                     color={colors.textMuted}
+                    numberOfLines={1}
+                    iosRenderer="core-text"
                     layout={{ minWidth: block.ordered ? 20 : 12 }}
                   >
                     {marker}

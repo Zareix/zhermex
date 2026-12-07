@@ -124,13 +124,13 @@ export function ObservabilityScreen() {
           </View>
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}
 
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading usage & system health…
             </Text>
           ) : null}
@@ -146,23 +146,23 @@ export function ObservabilityScreen() {
                   cornerRadius: 16,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   USAGE SUMMARY
                 </Text>
-                <Text fontSize={22} fontWeight="bold" color={colors.text}>
+                <Text fontSize={22} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                   {`${formatTokens(stats.totals.total_tokens)} tokens`}
                 </Text>
-                <Text fontSize={13} color={colors.textMuted}>
+                <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                   {`${formatTokens(stats.totals.prompt_tokens)} prompt · ${formatTokens(stats.totals.completion_tokens)} completion`}
                 </Text>
-                <Text fontSize={13} color={colors.text}>
+                <Text fontSize={13} color={colors.text} iosRenderer="label">
                   {`${stats.totals.runs_total} runs (${stats.totals.runs_completed} ok, ${stats.totals.runs_failed} failed) · ${stats.totals.turns_total} turns`}
                 </Text>
-                <Text fontSize={13} color={colors.textMuted}>
+                <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                   {`Avg TTFT: ${formatMs(stats.totals.avg_ttft_ms)} · Avg run: ${formatMs(stats.totals.avg_duration_ms)}`}
                 </Text>
                 {stats.totals.estimated_cost_usd != null ? (
-                  <Text fontSize={13} fontWeight="semibold" color={colors.text}>
+                  <Text fontSize={13} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                     {`Estimated cost: ${formatUsd(stats.totals.estimated_cost_usd)}`}
                   </Text>
                 ) : null}
@@ -177,13 +177,13 @@ export function ObservabilityScreen() {
                   cornerRadius: 16,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   CHAT VS. CRONS
                 </Text>
-                <Text fontSize={14} color={colors.text}>
+                <Text fontSize={14} color={colors.text} iosRenderer="label">
                   {`Chat: ${stats.by_source.chat.runs} runs · ${formatTokens(stats.by_source.chat.total_tokens)} tokens`}
                 </Text>
-                <Text fontSize={14} color={colors.text}>
+                <Text fontSize={14} color={colors.text} iosRenderer="label">
                   {`Crons: ${stats.by_source.cron.runs} runs · ${formatTokens(stats.by_source.cron.total_tokens)} tokens`}
                 </Text>
               </View>
@@ -197,20 +197,20 @@ export function ObservabilityScreen() {
                   cornerRadius: 16,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   MODELS
                 </Text>
                 {stats.by_model.length === 0 ? (
-                  <Text fontSize={13} color={colors.textMuted}>
+                  <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                     No model runs recorded in this window.
                   </Text>
                 ) : (
                   stats.by_model.map((m) => (
                     <View key={m.model} layout={{ gap: 2 }}>
-                      <Text fontSize={14} fontWeight="semibold" color={colors.text}>
+                      <Text fontSize={14} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                         {m.model}
                       </Text>
-                      <Text fontSize={12} color={colors.textMuted}>
+                      <Text fontSize={12} color={colors.textMuted} iosRenderer="label">
                         {`${m.runs} runs · ${formatTokens(m.total_tokens)} tokens · TTFT ${formatMs(m.avg_ttft_ms)}${m.estimated_cost_usd != null ? ` · ${formatUsd(m.estimated_cost_usd)}` : ''}`}
                       </Text>
                     </View>
@@ -227,22 +227,23 @@ export function ObservabilityScreen() {
                   cornerRadius: 16,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   TOOLS & MCP CALLS
                 </Text>
                 {stats.tools.length === 0 ? (
-                  <Text fontSize={13} color={colors.textMuted}>
+                  <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                     No tool calls recorded in this window.
                   </Text>
                 ) : (
                   stats.tools.slice(0, 12).map((t) => (
                     <View key={`${t.tool_name}-${t.mcp_server ?? ''}`} layout={{ gap: 2 }}>
-                      <Text fontSize={14} fontWeight="medium" color={colors.text}>
+                      <Text fontSize={14} fontWeight="medium" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                         {t.mcp_server ? `${t.tool_name} (${t.mcp_server})` : t.tool_name}
                       </Text>
                       <Text
                         fontSize={12}
                         color={t.errors > 0 ? colors.error : colors.textMuted}
+                        iosRenderer="label"
                       >
                         {`${t.calls} calls · ${t.errors} err · avg ${formatMs(t.avg_duration_ms)}`}
                       </Text>
@@ -262,28 +263,28 @@ export function ObservabilityScreen() {
                 cornerRadius: 16,
               }}
             >
-              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                 SYSTEM HEALTH
               </Text>
-              <Text fontSize={14} color={colors.text}>
+              <Text fontSize={14} color={colors.text} iosRenderer="label">
                 {`Zhermex v${health.version} · Uptime ${formatUptime(health.uptime_secs)}`}
               </Text>
-              <Text fontSize={13} color={colors.textMuted}>
+              <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                 {`Active runs: ${health.active_runs.profile_count} profile / ${health.active_runs.total_count} total`}
               </Text>
-              <Text fontSize={13} color={colors.textMuted}>
+              <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                 {`Storage: ${formatBytes(health.storage.profile_db_bytes)} state.db · ${formatBytes(health.storage.global_db_bytes)} global.db`}
               </Text>
-              <Text fontSize={13} color={colors.textMuted}>
+              <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                 {`Data: ${health.storage.profile_sessions_count} sessions · ${health.storage.profile_messages_count} messages · ${health.storage.profile_runs_count} runs`}
               </Text>
-              <Text fontSize={13} color={colors.textMuted}>
+              <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                 {`MCP: ${health.mcp.connected}/${health.mcp.enabled} connected (${health.mcp.failed} failed)`}
               </Text>
-              <Text fontSize={13} color={colors.textMuted}>
+              <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                 {`Crons: ${health.crons.enabled}/${health.crons.total} enabled · ${health.crons.running} running`}
               </Text>
-              <Text fontSize={13} color={colors.textMuted}>
+              <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
                 {`Telemetry: logs=${health.observability.log_format} · OTLP=${health.observability.otlp_enabled ? health.observability.otlp_protocol : 'off'}`}
               </Text>
             </View>

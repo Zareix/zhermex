@@ -51,6 +51,8 @@ function TargetSegment({
         fontSize={13}
         fontWeight={selected ? 'semibold' : 'medium'}
         color={selected ? colors.text : colors.textMuted}
+        numberOfLines={1}
+        iosRenderer="core-text"
       >
         {label}
       </Text>
@@ -158,7 +160,7 @@ export function MemoryScreen() {
               justifyContent: 'space-between',
             }}
           >
-            <Text fontSize={12} color={overBudget ? colors.warning : colors.textMuted}>
+            <Text fontSize={12} color={overBudget ? colors.warning : colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {`${currentChars} / ${recommended} recommended chars`}
             </Text>
             <GlassButton
@@ -171,19 +173,19 @@ export function MemoryScreen() {
           </View>
 
           {savedMsg ? (
-            <Text fontSize={13} color={colors.success}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label">
               {savedMsg}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}
 
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading…
             </Text>
           ) : (

@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "attachmentpicker"
+  ],
+  "apple": {
+    "moduleName": "AttachmentPicker"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "attachmentpicker"
+    ],
+    "cxxLibName": "AttachmentPicker"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

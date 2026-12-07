@@ -138,7 +138,7 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
           }}
         >
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading job details…
             </Text>
           ) : null}
@@ -152,7 +152,7 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                 cornerRadius: 12,
               }}
             >
-              <Text fontSize={13} color={colors.error}>
+              <Text fontSize={13} color={colors.error} iosRenderer="label">
                 {error}
               </Text>
             </View>
@@ -167,7 +167,7 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                 cornerRadius: 12,
               }}
             >
-              <Text fontSize={13} color={colors.success}>
+              <Text fontSize={13} color={colors.success} iosRenderer="label">
                 {flash}
               </Text>
             </View>
@@ -190,25 +190,25 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                     justifyContent: 'space-between',
                   }}
                 >
-                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                     {`${cron.kind.toUpperCase()} · ${cron.enabled ? 'ACTIVE' : 'PAUSED'}`}
                   </Text>
-                  <Text fontSize={12} color={colors.textMuted}>
+                  <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                     {`Notify: ${cron.notify_policy}`}
                   </Text>
                 </View>
 
-                <Text fontSize={17} fontWeight="semibold" color={colors.text}>
+                <Text fontSize={17} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                   {`${cron.schedule} (${cron.timezone})`}
                 </Text>
 
-                <Text fontSize={13} color={colors.textMuted}>
+                <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   {`Next run: ${formatRunDate(cron.next_run_at)}`}
                 </Text>
 
                 <View layout={{ height: 1 }} style={{ background: colors.border }} />
 
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   {cron.payload.kind === 'prompt' ? 'PROMPT' : 'COMMAND'}
                 </Text>
                 <SelectableText
@@ -222,10 +222,10 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
 
                 {cron.payload.kind === 'prompt' && cron.payload.preflight ? (
                   <View layout={{ marginTop: 4 }}>
-                    <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                    <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                       PREFLIGHT
                     </Text>
-                    <Text fontSize={13} color={colors.textMuted} layout={{ marginTop: 2 }}>
+                    <Text fontSize={13} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 2 }}>
                       {cron.payload.preflight}
                     </Text>
                   </View>
@@ -273,7 +273,7 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
               </View>
 
               <View layout={{ marginTop: 6, gap: 8 }}>
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   {`RECENT RUNS (${detail.runs.length})`}
                 </Text>
 
@@ -286,7 +286,7 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                       cornerRadius: 14,
                     }}
                   >
-                    <Text fontSize={14} color={colors.textMuted}>
+                    <Text fontSize={14} color={colors.textMuted} iosRenderer="label">
                       No runs recorded yet.
                     </Text>
                   </View>
@@ -320,16 +320,16 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                               layout={{ width: 8, height: 8 }}
                               style={{ background: dotColor, cornerRadius: 4 }}
                             />
-                            <Text fontSize={14} fontWeight="semibold" color={colors.text}>
+                            <Text fontSize={14} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                               {run.status}
                             </Text>
                             {run.exit_code !== null ? (
-                              <Text fontSize={12} color={colors.textMuted}>
+                              <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                                 {`(exit ${run.exit_code})`}
                               </Text>
                             ) : null}
                           </View>
-                          <Text fontSize={12} color={colors.textMuted}>
+                          <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                             {formatRunDate(run.started_at)}
                           </Text>
                         </View>

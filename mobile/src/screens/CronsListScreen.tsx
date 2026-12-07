@@ -86,6 +86,7 @@ function CronCard({
               fontWeight="semibold"
               color={colors.text}
               numberOfLines={1}
+              iosRenderer="core-text"
               layout={{ flex: 1 }}
             >
               {cron.name}
@@ -95,7 +96,7 @@ function CronCard({
             layout={{ paddingHorizontal: 8, paddingVertical: 3 }}
             style={{ background: colors.surfaceMuted, cornerRadius: 8 }}
           >
-            <Text fontSize={11} fontWeight="semibold" color={colors.textMuted}>
+            <Text fontSize={11} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {cron.kind}
             </Text>
           </View>
@@ -109,13 +110,15 @@ function CronCard({
             gap: 8,
           }}
         >
-          <Text fontSize={13} color={colors.textMuted} numberOfLines={1} layout={{ flex: 1 }}>
+          <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
             {`${cron.schedule} · ${cron.timezone}`}
           </Text>
           <Text
             fontSize={12}
             fontWeight="medium"
             color={cron.last_status === 'error' ? colors.error : colors.textMuted}
+            numberOfLines={1}
+            iosRenderer="core-text"
           >
             {lastStatusText}
           </Text>
@@ -212,7 +215,7 @@ export function CronsListScreen() {
       cron: ({ item }) => <CronCard cron={item.data} onOpen={openDetail} />,
       empty: ({ item }) => (
         <View layout={{ paddingHorizontal: 28, paddingVertical: 64, alignItems: 'center' }}>
-          <Text fontSize={15} lineHeight={21} color={colors.textMuted} textAlign="center">
+          <Text fontSize={15} lineHeight={21} color={colors.textMuted} textAlign="center" iosRenderer="label">
             {item.data.message}
           </Text>
         </View>
@@ -243,11 +246,11 @@ export function CronsListScreen() {
         style={{ background: colors.background }}
       >
         <View layout={{ flex: 1 }}>
-          <Text fontSize={28} fontWeight="bold" color={colors.text}>
+          <Text fontSize={28} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             Crons
           </Text>
           {activeProfile ? (
-            <Text fontSize={13} color={colors.textMuted} layout={{ marginTop: 2 }}>
+            <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 2 }}>
               {`Profile · ${activeProfile.display_name}`}
             </Text>
           ) : null}
@@ -266,7 +269,7 @@ export function CronsListScreen() {
             cornerRadius: 12,
           }}
         >
-          <Text fontSize={13} color={colors.error}>
+          <Text fontSize={13} color={colors.error} iosRenderer="label">
             {error}
           </Text>
         </View>

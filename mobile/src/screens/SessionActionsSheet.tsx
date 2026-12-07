@@ -105,7 +105,7 @@ export function SessionActionsSheet({ route }: SessionActionsSheetProps) {
             paddingBottom: insets.bottom + keyboardInset + 24,
           }}
         >
-          <Text fontSize={22} fontWeight="bold" color={colors.text}>
+          <Text fontSize={22} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             Session options
           </Text>
 
@@ -117,7 +117,7 @@ export function SessionActionsSheet({ route }: SessionActionsSheetProps) {
               cornerRadius: 14,
             }}
           >
-            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               RENAME SESSION
             </Text>
             <TextInput
@@ -167,13 +167,13 @@ export function SessionActionsSheet({ route }: SessionActionsSheetProps) {
           </View>
 
           {feedback ? (
-            <Text fontSize={13} color={colors.success} layout={{ marginTop: 14 }}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label" layout={{ marginTop: 14 }}>
               {feedback}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error} layout={{ marginTop: 14 }}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label" layout={{ marginTop: 14 }}>
               {error}
             </Text>
           ) : null}

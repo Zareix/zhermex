@@ -28,7 +28,7 @@ export function SendChoiceSheet() {
             paddingBottom: insets.bottom + 24,
           }}
         >
-          <Text fontSize={22} fontWeight="bold" color={colors.text}>
+          <Text fontSize={22} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             Send while running
           </Text>
 
@@ -50,6 +50,7 @@ export function SendChoiceSheet() {
             fontSize={13}
             lineHeight={18}
             color={colors.textMuted}
+            iosRenderer="label"
             layout={{ marginTop: 14 }}
           >
             Steering interrupts the current response and continues the same run with your message.

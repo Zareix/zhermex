@@ -55,6 +55,8 @@ function PolicyPill({
         fontSize={12}
         fontWeight="semibold"
         color={selected ? colors.accentText : colors.textMuted}
+        numberOfLines={1}
+        iosRenderer="core-text"
       >
         {policy}
       </Text>
@@ -192,7 +194,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
         layout={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}
         style={{ background: colors.background }}
       >
-        <Text fontSize={14} color={colors.textMuted}>
+        <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
           Loading cron…
         </Text>
       </View>
@@ -210,7 +212,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
             gap: 14,
           }}
         >
-          <Text fontSize={22} fontWeight="bold" color={colors.text}>
+          <Text fontSize={22} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             {isEditing ? 'Edit cron' : 'New cron'}
           </Text>
 
@@ -223,7 +225,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
             }}
           >
             <View>
-              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                 NAME
               </Text>
               <TextInput
@@ -241,7 +243,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
 
             <View layout={{ flexDirection: 'row', gap: 10 }}>
               <View layout={{ flex: 1 }}>
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   SCHEDULE
                 </Text>
                 <TextInput
@@ -257,7 +259,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
                 />
               </View>
               <View layout={{ flex: 1 }}>
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   TIMEZONE
                 </Text>
                 <TextInput
@@ -294,6 +296,8 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
                   fontSize={14}
                   fontWeight={kind === 'prompt' ? 'semibold' : 'medium'}
                   color={kind === 'prompt' ? colors.text : colors.textMuted}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
                 >
                   Prompt (Agent)
                 </Text>
@@ -310,6 +314,8 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
                   fontSize={14}
                   fontWeight={kind === 'script' ? 'semibold' : 'medium'}
                   color={kind === 'script' ? colors.text : colors.textMuted}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
                 >
                   Script (0 token)
                 </Text>
@@ -319,7 +325,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
             {kind === 'prompt' ? (
               <View layout={{ gap: 10 }}>
                 <View>
-                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                     PROMPT
                   </Text>
                   <TextInput
@@ -337,7 +343,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
                   />
                 </View>
                 <View>
-                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                     PREFLIGHT COMMAND (OPTIONAL)
                   </Text>
                   <TextInput
@@ -357,7 +363,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
             ) : (
               <View layout={{ gap: 10 }}>
                 <View>
-                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                     SHELL COMMAND
                   </Text>
                   <TextInput
@@ -375,7 +381,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
                   />
                 </View>
                 <View>
-                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                  <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                     WORKING DIRECTORY (OPTIONAL)
                   </Text>
                   <TextInput
@@ -395,7 +401,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
             )}
 
             <View>
-              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                 NOTIFY POLICY
               </Text>
               <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
@@ -412,7 +418,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
           </View>
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}

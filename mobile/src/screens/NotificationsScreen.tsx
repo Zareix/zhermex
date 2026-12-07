@@ -62,7 +62,7 @@ export function NotificationsScreen() {
           }}
         >
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading configuration…
             </Text>
           ) : config ? (
@@ -75,16 +75,16 @@ export function NotificationsScreen() {
                   cornerRadius: 16,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   NOTIFICATIONS (BARK / WEBHOOK)
                 </Text>
-                <Text fontSize={15} color={colors.text}>
+                <Text fontSize={15} color={colors.text} iosRenderer="label">
                   {`Default notifier: ${config.profile.notifications.default_notifier ?? 'none'}`}
                 </Text>
-                <Text fontSize={14} color={colors.textMuted}>
+                <Text fontSize={14} color={colors.textMuted} iosRenderer="label">
                   {`Configured notifiers: ${config.notifiers.length > 0 ? config.notifiers.join(', ') : 'none'}`}
                 </Text>
-                <Text fontSize={14} color={colors.textMuted}>
+                <Text fontSize={14} color={colors.textMuted} iosRenderer="label">
                   {`Long run alert: ${config.profile.notifications.on_long_run_secs ?? 0}s · Cron failure: ${config.profile.notifications.on_cron_failure ? 'on' : 'off'}`}
                 </Text>
 
@@ -107,16 +107,16 @@ export function NotificationsScreen() {
                   cornerRadius: 16,
                 }}
               >
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   WEB TOOLS
                 </Text>
-                <Text fontSize={15} color={colors.text}>
+                <Text fontSize={15} color={colors.text} numberOfLines={1} iosRenderer="core-text">
                   {`web_fetch: ${config.profile.tools.web_fetch.provider}`}
                 </Text>
-                <Text fontSize={15} color={colors.text}>
+                <Text fontSize={15} color={colors.text} numberOfLines={1} iosRenderer="core-text">
                   {`web_search: ${config.profile.tools.web_search.provider}`}
                 </Text>
-                <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 2 }}>
+                <Text fontSize={12} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 2 }}>
                   Edit providers, notifiers, or web backends in Config (YAML).
                 </Text>
               </View>
@@ -124,13 +124,13 @@ export function NotificationsScreen() {
           ) : null}
 
           {flash ? (
-            <Text fontSize={13} color={colors.success}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label">
               {flash}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}

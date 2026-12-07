@@ -75,17 +75,17 @@ function ModelOptionRow({
         gestureRecognizers={tap}
       >
         <View layout={{ flex: 1 }}>
-          <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1}>
+          <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             {option.title}
           </Text>
           {option.subtitle.length > 0 ? (
-            <Text fontSize={12} color={colors.textMuted} numberOfLines={1} layout={{ marginTop: 2 }}>
+            <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 2 }}>
               {option.subtitle}
             </Text>
           ) : null}
         </View>
         {option.selected ? (
-          <Text fontSize={13} fontWeight="semibold" color={colors.success}>
+          <Text fontSize={13} fontWeight="semibold" color={colors.success} numberOfLines={1} iosRenderer="core-text">
             Active
           </Text>
         ) : null}
@@ -245,7 +245,7 @@ export function ModelPickerSheet({ route }: ModelPickerSheetProps) {
       ),
       empty: ({ item }) => (
         <View layout={{ padding: 32, alignItems: 'center' }}>
-          <Text fontSize={14} color={colors.textMuted} textAlign="center">
+          <Text fontSize={14} color={colors.textMuted} textAlign="center" iosRenderer="label">
             {item.data.message}
           </Text>
         </View>
@@ -257,7 +257,7 @@ export function ModelPickerSheet({ route }: ModelPickerSheetProps) {
   return (
     <View layout={{ flex: 1 }} style={{ background: colors.background }}>
       <View layout={{ paddingTop: 20, paddingHorizontal: 16, paddingBottom: 10, gap: 10 }}>
-        <Text fontSize={22} fontWeight="bold" color={colors.text}>
+        <Text fontSize={22} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
           Select model
         </Text>
         <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -288,14 +288,14 @@ export function ModelPickerSheet({ route }: ModelPickerSheetProps) {
               }}
               gestureRecognizers={clearFilterTap}
             >
-              <Text fontSize={15} fontWeight="semibold" color={colors.text}>
+              <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                 ✕
               </Text>
             </View>
           ) : null}
         </View>
         {error ? (
-          <Text fontSize={13} color={colors.error}>
+          <Text fontSize={13} color={colors.error} iosRenderer="label">
             {error}
           </Text>
         ) : null}

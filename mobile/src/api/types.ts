@@ -247,6 +247,8 @@ export interface ProviderModelInfo {
   id: string
   name: string | null
   owned_by: string | null
+  /** Whether the model accepts image inputs; null/undefined when unknown. */
+  supports_vision?: boolean | null
 }
 
 export interface ProviderModelsResponse {
@@ -311,6 +313,9 @@ export interface McpServerStatus {
 export interface ConfigFullResponse {
   profile: {
     model: ModelConfig
+    /** Fallback vision-capable model: attachments stay allowed even when the
+     * active model cannot see images (the server downgrades to text context). */
+    vision_model?: ModelConfig | null
     notifications: {
       default_notifier: string | null
       on_long_run_secs: number | null
@@ -321,10 +326,22 @@ export interface ConfigFullResponse {
       web_search: { provider: string; url: string; command: string }
     }
   }
+  /** Only the uploads limits matter client-side; other globals are server-only. */
+  global?: {
+    uploads?: UploadsConfig
+  }
   profile_yaml: string
   global_yaml: string
   providers: string[]
   notifiers: string[]
+}
+
+export interface UploadsConfig {
+  max_file_bytes: number
+  max_files_per_message: number
+  max_message_total_bytes: number
+  max_inline_text_bytes: number
+  max_inline_total_bytes: number
 }
 
 export interface TestNotifyResponse {
@@ -392,6 +409,13 @@ export type ContentPart =
   | { type: 'image_url'; url: string }
   | { type: 'tool_call'; id: string; name: string; arguments: unknown }
   | { type: 'tool_result'; tool_call_id: string; content: string; is_error: boolean }
+  | {
+      type: 'attachment'
+      id: string
+      filename: string
+      mime_type: string
+      size_bytes: number
+    }
 
 export interface TokenUsage {
   prompt_tokens: number
@@ -444,6 +468,16 @@ export interface SendMessageResponse {
 export interface SteerResponse {
   run_id: string
   message_id: string
+}
+
+export interface AttachmentUploadResponse {
+  id: string
+  filename: string
+  mime_type: string
+  size_bytes: number
+  is_image: boolean
+  created_at: string
+  url: string
 }
 
 export interface QueuedMessageRecord {

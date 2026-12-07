@@ -54,22 +54,22 @@ function NavRow({
         gestureRecognizers={tap}
       >
         <View layout={{ flex: 1 }}>
-          <Text fontSize={16} fontWeight="medium" color={colors.text}>
+          <Text fontSize={16} fontWeight="medium" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             {title}
           </Text>
           {subtitle ? (
-            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 2 }}>
+            <Text fontSize={12} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 2 }}>
               {subtitle}
             </Text>
           ) : null}
         </View>
         <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           {value ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {value}
             </Text>
           ) : null}
-          <Text fontSize={16} fontWeight="semibold" color={colors.textMuted}>
+          <Text fontSize={16} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
             ›
           </Text>
         </View>
@@ -127,7 +127,7 @@ export function SettingsScreen() {
             gap: 18,
           }}
         >
-          <Text fontSize={30} fontWeight="bold" color={colors.text}>
+          <Text fontSize={30} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             Settings
           </Text>
 
@@ -146,7 +146,7 @@ export function SettingsScreen() {
                 justifyContent: 'space-between',
               }}
             >
-              <Text fontSize={18} fontWeight="semibold" color={colors.text}>
+              <Text fontSize={18} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                 {user ? `@${user.username}` : 'Signed in'}
               </Text>
               <GlassButton
@@ -156,10 +156,10 @@ export function SettingsScreen() {
                 onPress={() => void runHealthCheck()}
               />
             </View>
-            <Text fontSize={13} color={colors.textMuted}>
+            <Text fontSize={13} color={colors.textMuted} iosRenderer="label">
               {serverUrl}
             </Text>
-            <Text fontSize={13} color={statusColor} layout={{ marginTop: 2 }}>
+            <Text fontSize={13} color={statusColor} iosRenderer="label" layout={{ marginTop: 2 }}>
               {statusLabel}
             </Text>
           </View>
@@ -169,6 +169,8 @@ export function SettingsScreen() {
               fontSize={12}
               fontWeight="semibold"
               color={colors.textMuted}
+              numberOfLines={1}
+              iosRenderer="core-text"
               layout={{ paddingHorizontal: 4 }}
             >
               AGENT & WORKSPACE
@@ -220,6 +222,8 @@ export function SettingsScreen() {
               fontSize={12}
               fontWeight="semibold"
               color={colors.textMuted}
+              numberOfLines={1}
+              iosRenderer="core-text"
               layout={{ paddingHorizontal: 4 }}
             >
               ACCOUNT & ACCESS

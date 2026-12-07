@@ -16,6 +16,8 @@ import type {
   CronsStackParamList,
   SettingsStackParamList,
 } from './navigation/types'
+import { AttachmentPickerSheet } from './screens/AttachmentPickerSheet'
+import { AttachmentPreviewSheet } from './screens/AttachmentPreviewSheet'
 import { ChatScreen } from './screens/ChatScreen'
 import { ConfigYamlScreen } from './screens/ConfigYamlScreen'
 import { CronDetailScreen } from './screens/CronDetailScreen'
@@ -94,6 +96,24 @@ function ChatTabNavigator() {
           headerShown: false,
           sheetAllowedDetents: [0.45, 0.8],
           sheetGrabberVisible: true,
+        }}
+      />
+      <ChatStack.Screen
+        name="AttachmentPicker"
+        component={AttachmentPickerSheet}
+        options={{
+          presentation: 'modal',
+          headerShown: false,
+          sheetAllowedDetents: [0.4, 0.65],
+          sheetGrabberVisible: true,
+        }}
+      />
+      <ChatStack.Screen
+        name="AttachmentPreview"
+        component={AttachmentPreviewSheet}
+        options={{
+          presentation: 'modal',
+          headerShown: false,
         }}
       />
     </ChatStack.Navigator>
@@ -191,10 +211,10 @@ function BootScreen() {
       layout={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}
       style={{ background: colors.background }}
     >
-      <Text fontSize={28} fontWeight="bold" color={colors.text}>
+      <Text fontSize={28} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
         Zhermex
       </Text>
-      <Text fontSize={14} color={colors.textMuted} layout={{ marginTop: 8 }}>
+      <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 8 }}>
         Connecting…
       </Text>
     </View>

@@ -102,7 +102,7 @@ export function TokensScreen() {
               cornerRadius: 16,
             }}
           >
-            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               NEW API TOKEN (365 DAYS)
             </Text>
             <TextInput
@@ -134,28 +134,28 @@ export function TokensScreen() {
                 cornerRadius: 14,
               }}
             >
-              <Text fontSize={12} fontWeight="semibold" color={colors.success}>
+              <Text fontSize={12} fontWeight="semibold" color={colors.success} numberOfLines={1} iosRenderer="core-text">
                 TOKEN CREATED (SHOWN ONCE)
               </Text>
-              <Text fontSize={13} color={colors.text}>
+              <Text fontSize={13} color={colors.text} iosRenderer="label">
                 {createdToken}
               </Text>
             </View>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}
 
           <View layout={{ gap: 8 }}>
-            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {`ACTIVE TOKENS (${tokens.length})`}
             </Text>
 
             {loading ? (
-              <Text fontSize={14} color={colors.textMuted}>
+              <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                 Loading tokens…
               </Text>
             ) : (
@@ -177,10 +177,10 @@ export function TokensScreen() {
                   }}
                 >
                   <View layout={{ flex: 1 }}>
-                    <Text fontSize={15} fontWeight="semibold" color={colors.text}>
+                    <Text fontSize={15} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                       {token.label || 'Session token'}
                     </Text>
-                    <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 2 }}>
+                    <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 2 }}>
                       {token.expires_at
                         ? `Expires ${new Date(token.expires_at).toLocaleDateString()}`
                         : 'No expiration'}

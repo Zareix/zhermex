@@ -69,19 +69,19 @@ export function McpScreen() {
           />
 
           {flash ? (
-            <Text fontSize={13} color={colors.success}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label">
               {flash}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}
 
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading MCP servers…
             </Text>
           ) : servers.length === 0 ? (
@@ -93,7 +93,7 @@ export function McpScreen() {
                 cornerRadius: 14,
               }}
             >
-              <Text fontSize={14} color={colors.textMuted}>
+              <Text fontSize={14} color={colors.textMuted} iosRenderer="label">
                 No MCP servers configured in this profile. Add them under Config (YAML).
               </Text>
             </View>
@@ -130,17 +130,17 @@ export function McpScreen() {
                         layout={{ width: 8, height: 8 }}
                         style={{ background: dotColor, cornerRadius: 4 }}
                       />
-                      <Text fontSize={16} fontWeight="semibold" color={colors.text}>
+                      <Text fontSize={16} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
                         {srv.name}
                       </Text>
                     </View>
-                    <Text fontSize={12} color={colors.textMuted}>
+                    <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                       {srv.transport}
                     </Text>
                   </View>
 
                   {srv.error ? (
-                    <Text fontSize={13} color={colors.error}>
+                    <Text fontSize={13} color={colors.error} iosRenderer="label">
                       {srv.error}
                     </Text>
                   ) : null}

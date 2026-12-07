@@ -127,7 +127,7 @@ export function SkillEditorScreen({ route }: SkillEditorScreenProps) {
         >
           {isNew ? (
             <View>
-              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                 SKILL SLUG
               </Text>
               <TextInput
@@ -145,25 +145,25 @@ export function SkillEditorScreen({ route }: SkillEditorScreenProps) {
           ) : null}
 
           {files.length > 0 ? (
-            <Text fontSize={12} color={colors.textMuted}>
+            <Text fontSize={12} color={colors.textMuted} iosRenderer="label">
               {`Files: ${files.join(', ')}`}
             </Text>
           ) : null}
 
           {savedMsg ? (
-            <Text fontSize={13} color={colors.success}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label">
               {savedMsg}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}
 
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading SKILL.md…
             </Text>
           ) : (

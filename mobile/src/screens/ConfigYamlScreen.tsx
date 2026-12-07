@@ -125,6 +125,8 @@ export function ConfigYamlScreen() {
                 fontSize={13}
                 fontWeight={scope === 'profile' ? 'semibold' : 'medium'}
                 color={scope === 'profile' ? colors.text : colors.textMuted}
+                numberOfLines={1}
+                iosRenderer="core-text"
               >
                 profile.yaml
               </Text>
@@ -141,6 +143,8 @@ export function ConfigYamlScreen() {
                 fontSize={13}
                 fontWeight={scope === 'global' ? 'semibold' : 'medium'}
                 color={scope === 'global' ? colors.text : colors.textMuted}
+                numberOfLines={1}
+                iosRenderer="core-text"
               >
                 config.yaml
               </Text>
@@ -154,7 +158,7 @@ export function ConfigYamlScreen() {
               justifyContent: 'space-between',
             }}
           >
-            <Text fontSize={12} color={colors.textMuted}>
+            <Text fontSize={12} color={colors.textMuted} iosRenderer="label">
               Auto-backup & schema validation enabled
             </Text>
             <GlassButton
@@ -167,19 +171,19 @@ export function ConfigYamlScreen() {
           </View>
 
           {flash ? (
-            <Text fontSize={13} color={colors.success}>
+            <Text fontSize={13} color={colors.success} iosRenderer="label">
               {flash}
             </Text>
           ) : null}
 
           {error ? (
-            <Text fontSize={13} color={colors.error}>
+            <Text fontSize={13} color={colors.error} iosRenderer="label">
               {error}
             </Text>
           ) : null}
 
           {loading ? (
-            <Text fontSize={14} color={colors.textMuted}>
+            <Text fontSize={14} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               Loading YAML…
             </Text>
           ) : (

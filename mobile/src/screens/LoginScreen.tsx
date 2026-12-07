@@ -104,10 +104,10 @@ export function LoginScreen() {
             paddingBottom: insets.bottom + keyboardInset + 32,
           }}
         >
-          <Text fontSize={34} fontWeight="bold" color={colors.text}>
+          <Text fontSize={34} fontWeight="bold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             Zhermex
           </Text>
-          <Text fontSize={15} color={colors.textMuted} layout={{ marginTop: 6 }}>
+          <Text fontSize={15} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 6 }}>
             Sign in to your Zhermex server. Your Bearer token is stored in the iOS Keychain.
           </Text>
 
@@ -119,7 +119,7 @@ export function LoginScreen() {
               borderColor: colors.border,
             }}
           >
-            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+            <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               SERVER URL
             </Text>
             <TextInput
@@ -134,7 +134,7 @@ export function LoginScreen() {
               onTextChanged={(c) => setServerUrl(c.text)}
             />
             {insecureTransport ? (
-              <Text fontSize={12} color={colors.warning} layout={{ marginTop: 6 }}>
+              <Text fontSize={12} color={colors.warning} iosRenderer="label" layout={{ marginTop: 6 }}>
                 Plain HTTP sends your password and token unencrypted. Use an https:// URL.
               </Text>
             ) : null}
@@ -153,6 +153,7 @@ export function LoginScreen() {
                   }
                   layout={{ flex: 1 }}
                   numberOfLines={2}
+                  iosRenderer="label"
                 >
                   {healthText}
                 </Text>
@@ -185,6 +186,8 @@ export function LoginScreen() {
                 fontSize={14}
                 fontWeight={mode === 'password' ? 'semibold' : 'medium'}
                 color={mode === 'password' ? colors.text : colors.textMuted}
+                numberOfLines={1}
+                iosRenderer="core-text"
               >
                 Password
               </Text>
@@ -201,6 +204,8 @@ export function LoginScreen() {
                 fontSize={14}
                 fontWeight={mode === 'token' ? 'semibold' : 'medium'}
                 color={mode === 'token' ? colors.text : colors.textMuted}
+                numberOfLines={1}
+                iosRenderer="core-text"
               >
                 API Token
               </Text>
@@ -217,7 +222,7 @@ export function LoginScreen() {
           >
             {mode === 'password' ? (
               <View>
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   USERNAME
                 </Text>
                 <TextInput
@@ -237,6 +242,8 @@ export function LoginScreen() {
                   fontSize={12}
                   fontWeight="semibold"
                   color={colors.textMuted}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
                   layout={{ marginTop: 14 }}
                 >
                   PASSWORD
@@ -256,7 +263,7 @@ export function LoginScreen() {
               </View>
             ) : (
               <View>
-                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted}>
+                <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                   PERSONAL BEARER TOKEN
                 </Text>
                 <TextInput
@@ -271,14 +278,14 @@ export function LoginScreen() {
                   }}
                   onTextChanged={(c) => setApiToken(c.text)}
                 />
-                <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 8 }}>
+                <Text fontSize={12} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 8 }}>
                   Generate a long-lived token in Zhermex Web under Settings → API Tokens.
                 </Text>
               </View>
             )}
 
             {error ? (
-              <Text fontSize={13} color={colors.error} layout={{ marginTop: 12 }}>
+              <Text fontSize={13} color={colors.error} iosRenderer="label" layout={{ marginTop: 12 }}>
                 {error}
               </Text>
             ) : null}

@@ -60,7 +60,7 @@ function SkillRow({
         gestureRecognizers={tap}
       >
         <View layout={{ flex: 1 }}>
-          <Text fontSize={16} fontWeight="semibold" color={colors.text} numberOfLines={1}>
+          <Text fontSize={16} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
             {skill.name || skill.slug}
           </Text>
           {skill.description ? (
@@ -69,13 +69,14 @@ function SkillRow({
               lineHeight={18}
               color={colors.textMuted}
               numberOfLines={2}
+              iosRenderer="label"
               layout={{ marginTop: 3 }}
             >
               {skill.description}
             </Text>
           ) : null}
         </View>
-        <Text fontSize={16} fontWeight="semibold" color={colors.textMuted}>
+        <Text fontSize={16} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
           ›
         </Text>
       </View>
@@ -159,7 +160,7 @@ export function SkillsListScreen() {
       skill: ({ item }) => <SkillRow skill={item.data} onOpen={openSkill} />,
       empty: ({ item }) => (
         <View layout={{ paddingHorizontal: 28, paddingVertical: 56, alignItems: 'center' }}>
-          <Text fontSize={15} lineHeight={21} color={colors.textMuted} textAlign="center">
+          <Text fontSize={15} lineHeight={21} color={colors.textMuted} textAlign="center" iosRenderer="label">
             {item.data.message}
           </Text>
         </View>
@@ -188,7 +189,7 @@ export function SkillsListScreen() {
           justifyContent: 'space-between',
         }}
       >
-        <Text fontSize={13} color={colors.textMuted}>
+        <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
           agentskills.io · SKILL.md
         </Text>
         <GlassButton
@@ -203,7 +204,7 @@ export function SkillsListScreen() {
 
       {error ? (
         <View layout={{ paddingHorizontal: 16, paddingTop: 10 }}>
-          <Text fontSize={13} color={colors.error}>
+          <Text fontSize={13} color={colors.error} iosRenderer="label">
             {error}
           </Text>
         </View>

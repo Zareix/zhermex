@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BotAvatarView } from "app-botavatar";
+import { HorizontalScrollView } from "app-horizontalscroll";
 import { SelectableText } from "app-selectabletext";
 import { ThinkingOrbView } from "app-thinkingorb";
 import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
@@ -20,17 +21,21 @@ import {
   type ListRenderers,
 } from "nitro-ui-renderer";
 import type { TextInput as NativeTextInput } from "nitro-ui-renderer/hybrids";
-import { formatNetworkError, zhermexApi } from "../api/client";
+import { DEFAULT_UPLOADS_CONFIG, formatNetworkError, zhermexApi } from "../api/client";
 import { useSessionStream } from "../api/stream";
 import type {
+  AttachmentUploadResponse,
   ContentPart,
   LiveToolCall,
   MessageRecord,
   QueuedMessageRecord,
   RunRecord,
   SessionRecord,
+  UploadsConfig,
 } from "../api/types";
+import type { PickedAttachment } from "app-attachmentpicker";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
+import paperclipIcon from "../assets/icons/paperclip.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import { CollapsibleBlock } from "../components/CollapsibleBlock";
 import { GlassButton } from "../components/GlassButton";
@@ -38,6 +43,15 @@ import { MarkdownView } from "../components/MarkdownView";
 import { ToolIcon } from "../components/ToolIcon";
 import { useAuth } from "../context/AuthContext";
 import { chatBridge } from "../lib/chatBridge";
+import {
+  attachmentBridge,
+  attachmentPicker,
+  attachmentsFromParts,
+  formatBytes,
+  getLocalImageLoader,
+  getRemoteAttachmentLoader,
+  type MessageAttachmentInfo,
+} from "../lib/attachments";
 import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
 import { orbStateForTool, profileAvatarOf } from "../lib/profileAvatar";
 import {
@@ -61,7 +75,7 @@ interface ChatScreenProps {
 
 type ChatRowTypes = {
   summary: { summary: string; open: boolean };
-  user: { id: string; text: string };
+  user: { id: string; text: string; attachments: MessageAttachmentInfo[] };
   assistant: {
     id: string;
     thinking: string[];
@@ -84,21 +98,49 @@ type ChatRowTypes = {
   anchor: { epoch: number };
 };
 
-/** Plain text preview of a queued message's first text part. */
+/** A picked file kept in the composer until the message is sent or removed. */
+interface DraftAttachment {
+  localId: string;
+  path: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  isImage: boolean;
+  status: "uploading" | "ready" | "error";
+  record?: AttachmentUploadResponse;
+  error?: string;
+}
+
+/** Plain preview of a queued message: attachment count + first text parts. */
 function queuedPreview(q: QueuedMessageRecord): string {
-  return (
-    q.parts
-      .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
-      .map((p) => p.text)
-      .join(" ")
-      .trim() || "(attachment)"
-  );
+  const text = q.parts
+    .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
+    .map((p) => p.text)
+    .join(" ")
+    .trim();
+  const attachmentCount = q.parts.filter((p) => p.type === "attachment").length;
+  const segments: string[] = [];
+  if (attachmentCount > 0) segments.push(`📎 ${attachmentCount}`);
+  if (text.length > 0) segments.push(text);
+  return segments.join(" · ") || "(empty)";
 }
 
 function createChatSource() {  return createListDataSource<ChatRowTypes>({
     isContentEqualByType: {
       summary: (a, b) => a.data.summary === b.data.summary && a.data.open === b.data.open,
-      user: (a, b) => a.data.id === b.data.id && a.data.text === b.data.text,
+      user: (a, b) =>
+        a.data.id === b.data.id &&
+        a.data.text === b.data.text &&
+        a.data.attachments.length === b.data.attachments.length &&
+        a.data.attachments.every((att, idx) => {
+          const other = b.data.attachments[idx];
+          return (
+            att.id === other?.id &&
+            att.localPath === other?.localPath &&
+            att.filename === other?.filename &&
+            att.sizeBytes === other?.sizeBytes
+          );
+        }),
       assistant: (a, b) =>
         a.data.id === b.data.id &&
         a.data.text === b.data.text &&
@@ -134,6 +176,67 @@ function createChatSource() {  return createListDataSource<ChatRowTypes>({
   });
 }
 
+/** Tappable image thumbnail in a committed user message row. */
+function UserAttachmentImage({ attachment }: { attachment: MessageAttachmentInfo }) {
+  const { colors } = useTheme();
+  const navigation = useNavigation<StackNavigationProp<ChatStackParamList>>();
+
+  const tap = useMemo(() => {
+    const gesture = new TapGestureRecognizer();
+    gesture.onTap = () => {
+      navigation.push("AttachmentPreview", {
+        id: attachment.id,
+        localPath: attachment.localPath,
+        filename: attachment.filename,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+      });
+    };
+    return [gesture];
+  }, [attachment, navigation]);
+
+  const loader = attachment.localPath
+    ? getLocalImageLoader(attachment.localPath)
+    : attachment.id
+      ? getRemoteAttachmentLoader(attachment.id)
+      : null;
+  if (!loader) return null;
+
+  return (
+    <View
+      layout={{ width: 110, height: 110, overflow: "hidden" }}
+      style={{ background: colors.surfaceMuted, cornerRadius: 14 }}
+      gestureRecognizers={tap}
+    >
+      <Image
+        image={loader}
+        resizeMode="cover"
+        recyclingKey={attachment.localPath ?? attachment.id ?? attachment.filename}
+        androidEnableHardwareBitmap
+        layout={{ width: 110, height: 110 }}
+      />
+    </View>
+  );
+}
+
+/** Compact non-image file card in a committed user message row. */
+function UserAttachmentFile({ attachment }: { attachment: MessageAttachmentInfo }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      layout={{ paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1, maxWidth: "84%" }}
+      style={{ background: colors.surfaceMuted, borderColor: colors.border, cornerRadius: 14 }}
+    >
+      <Text fontSize={13} fontWeight="medium" color={colors.text} numberOfLines={2} iosRenderer="label">
+        {attachment.filename}
+      </Text>
+      <Text fontSize={11} color={colors.textMuted} iosRenderer="label" layout={{ marginTop: 2 }}>
+        {attachment.sizeBytes > 0 ? formatBytes(attachment.sizeBytes) : attachment.mimeType}
+      </Text>
+    </View>
+  );
+}
+
 export function ChatScreen({ route }: ChatScreenProps) {
   const insets = useSafeAreaInsets();
   const keyboardInset = useKeyboardInset();
@@ -165,6 +268,11 @@ export function ChatScreen({ route }: ChatScreenProps) {
   // Auto-follow state: false while the user scrolled away from the live bottom.
   const [following, setFollowing] = useState(true);
   const [expandedBlocks, setExpandedBlocks] = useState<Record<string, boolean>>({});
+  const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [uploadsConfig, setUploadsConfig] = useState<UploadsConfig>(DEFAULT_UPLOADS_CONFIG);
+  const [supportsVision, setSupportsVision] = useState<boolean | null>(null);
+  const [hasVisionFallback, setHasVisionFallback] = useState(false);
 
   const inputRef = useRef<NativeTextInput | null>(null);
   const followTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,6 +286,16 @@ export function ChatScreen({ route }: ChatScreenProps) {
   expandedRef.current = expandedBlocks;
   const keyboardOpenRef = useRef(keyboardInset > 0);
   keyboardOpenRef.current = keyboardInset > 0;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const draftAttachmentsRef = useRef<DraftAttachment[]>([]);
+  draftAttachmentsRef.current = draftAttachments;
+  const uploadsRef = useRef(uploadsConfig);
+  uploadsRef.current = uploadsConfig;
+  const supportsVisionRef = useRef(supportsVision);
+  supportsVisionRef.current = supportsVision;
+  const hasVisionFallbackRef = useRef(hasVisionFallback);
+  hasVisionFallbackRef.current = hasVisionFallback;
 
   const dismissKeyboardTap = useMemo(() => {
     const tap = new TapGestureRecognizer();
@@ -223,9 +341,37 @@ export function ChatScreen({ route }: ChatScreenProps) {
       .getConfig()
       .then((cfg) => {
         setDefaultModelLabel(cfg.profile.model.name);
+        // Attachment limits + vision fallback for the composer (issue #28).
+        if (cfg.global?.uploads) setUploadsConfig(cfg.global.uploads);
+        setHasVisionFallback(Boolean(cfg.profile.vision_model));
       })
       .catch(() => {
         // Non-fatal
+      });
+  }, []);
+
+  // Vision capability of the effective model (override or profile default).
+  const refreshVision = useCallback((modelOverride: string | null) => {
+    void zhermexApi
+      .getConfig()
+      .then((cfg) => {
+        const model = modelOverride ?? cfg.profile.model.name;
+        if (!model) {
+          setSupportsVision(null);
+          return undefined;
+        }
+        return zhermexApi
+          .listProviderModels(cfg.profile.model.provider)
+          .then((res) => {
+            setSupportsVision(
+              res.supported
+                ? (res.models.find((m) => m.id === model)?.supports_vision ?? null)
+                : null,
+            );
+          });
+      })
+      .catch(() => {
+        // Non-fatal: keep the previous capability
       });
   }, []);
 
@@ -263,6 +409,8 @@ export function ChatScreen({ route }: ChatScreenProps) {
     setLoading(false);
     setFollowing(true);
     setDraft("");
+    setDraftAttachments([]);
+    setAttachmentNotice(null);
     inputRef.current?.setText("");
     navigation.setOptions({ title: "New chat" });
     loadDefaultModel();
@@ -326,12 +474,13 @@ export function ChatScreen({ route }: ChatScreenProps) {
   useEffect(() => {
     const unsubscribe = navigation.addListener("focus", () => {
       loadDefaultModel();
+      refreshVision(activeModelRef.current);
       if (sessionId) {
         void loadSessionDetail(sessionId, false);
       }
     });
     return unsubscribe;
-  }, [loadDefaultModel, loadSessionDetail, navigation, sessionId]);
+  }, [loadDefaultModel, loadSessionDetail, navigation, refreshVision, sessionId]);
 
   const refreshMessages = useCallback(() => {
     if (!sessionId) return;
@@ -507,10 +656,15 @@ export function ChatScreen({ route }: ChatScreenProps) {
             .map((p) => p.text)
             .join("\n")
             .trim();
+          const attachments = attachmentsFromParts(msg.parts);
           rows.push({
             type: "user",
             key: `u-${msg.id}`,
-            data: { id: msg.id, text: text || "(attachment)" },
+            data: {
+              id: msg.id,
+              text: text || (attachments.length > 0 ? "" : "(attachment)"),
+              attachments,
+            },
           });
           continue;
         }
@@ -628,9 +782,30 @@ export function ChatScreen({ route }: ChatScreenProps) {
     async (
       rawText: string,
       override?: { targetSessionId?: string; modelOverride?: string | null },
+      attachments: DraftAttachment[] = [],
     ) => {
       const text = rawText.trim();
-      if (text.length === 0 || sending) return;
+      const used = attachments.filter((d) => d.record);
+      if ((text.length === 0 && used.length === 0) || sending) return;
+
+      const parts: ContentPart[] = [];
+      if (text.length > 0) parts.push({ type: "text", text });
+      for (const d of used) {
+        if (!d.record) continue;
+        parts.push({
+          type: "attachment",
+          id: d.record.id,
+          filename: d.record.filename,
+          mime_type: d.record.mime_type,
+          size_bytes: d.record.size_bytes,
+        });
+      }
+      // Removes temp files of sent drafts and drops them from the strip.
+      const clearUsed = () => {
+        for (const d of used) attachmentPicker.removeTempFile(d.path);
+        const usedIds = new Set(used.map((d) => d.localId));
+        setDraftAttachments((prev) => prev.filter((d) => !usedIds.has(d.localId)));
+      };
 
       setSending(true);
       setError(null);
@@ -663,7 +838,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           session_id: targetSessionId,
           run_id: null,
           role: "user",
-          parts: [{ type: "text", text }],
+          parts,
           usage: null,
           created_at: new Date().toISOString(),
         };
@@ -674,12 +849,14 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
         if (runningRef.current && targetSessionId) {
           // Steer the active run instead of failing with 409 (issue #16).
-          await zhermexApi.steerSession(targetSessionId, text);
+          await zhermexApi.steerSession(targetSessionId, { parts });
+          clearUsed();
           return;
         }
 
-        const sent = await zhermexApi.sendMessage(targetSessionId, text);
+        const sent = await zhermexApi.sendMessage(targetSessionId, { parts });
         setInitialActiveRunId(sent.run_id);
+        clearUsed();
       } catch (err) {
         if (optimisticId !== null) {
           const failedId = optimisticId;
@@ -696,25 +873,45 @@ export function ChatScreen({ route }: ChatScreenProps) {
   );
 
   const handleSend = useCallback(async () => {
-    await sendText(draft);
-  }, [draft, sendText]);
+    await sendText(
+      draft,
+      undefined,
+      draftAttachments.filter((d) => d.status === "ready"),
+    );
+  }, [draft, draftAttachments, sendText]);
 
   // Queue the draft for after the current run (issue #17).
   const handleQueue = useCallback(async () => {
     const text = draft.trim();
-    if (text.length === 0 || !sessionId) return;
+    const used = draftAttachments.filter((d) => d.status === "ready" && d.record);
+    if ((text.length === 0 && used.length === 0) || !sessionId) return;
+    const parts: ContentPart[] = [];
+    if (text.length > 0) parts.push({ type: "text", text });
+    for (const d of used) {
+      if (!d.record) continue;
+      parts.push({
+        type: "attachment",
+        id: d.record.id,
+        filename: d.record.filename,
+        mime_type: d.record.mime_type,
+        size_bytes: d.record.size_bytes,
+      });
+    }
     setDraft("");
     inputRef.current?.setText("");
     await Keyboard.dismiss();
     try {
-      await zhermexApi.sendMessage(sessionId, text, { queue: true });
+      await zhermexApi.sendMessage(sessionId, { parts }, { queue: true });
+      for (const d of used) attachmentPicker.removeTempFile(d.path);
+      const usedIds = new Set(used.map((d) => d.localId));
+      setDraftAttachments((prev) => prev.filter((d) => !usedIds.has(d.localId)));
       fetchQueue();
     } catch (err) {
       setError(formatNetworkError(err));
       setDraft(text);
       inputRef.current?.setText(text);
     }
-  }, [draft, fetchQueue, sessionId]);
+  }, [draft, draftAttachments, fetchQueue, sessionId]);
 
   const removeQueued = useCallback(
     async (messageId: string) => {
@@ -746,6 +943,155 @@ export function ChatScreen({ route }: ChatScreenProps) {
     void handleQueue();
   };
   runningRef.current = Boolean(stream.isRunning && stream.activeRunId);
+
+  // ----- Attachments (issue #28) -------------------------------------------
+
+  const startUpload = useCallback((item: PickedAttachment) => {
+    const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setDraftAttachments((prev) => [
+      ...prev,
+      {
+        localId,
+        path: item.path,
+        filename: item.filename,
+        mimeType: item.mimeType,
+        sizeBytes: item.sizeBytes,
+        isImage: item.isImage,
+        status: "uploading",
+      },
+    ]);
+    void zhermexApi
+      .uploadAttachment(item, sessionIdRef.current)
+      .then((record) => {
+        // Removed while uploading: the server record is now an orphan.
+        if (!draftAttachmentsRef.current.some((d) => d.localId === localId)) {
+          void zhermexApi.deleteAttachment(record.id).catch(() => {});
+          attachmentPicker.removeTempFile(item.path);
+          return;
+        }
+        setDraftAttachments((prev) =>
+          prev.map((d) => (d.localId === localId ? { ...d, status: "ready", record } : d)),
+        );
+      })
+      .catch((err) => {
+        setDraftAttachments((prev) => prev.filter((d) => d.localId !== localId));
+        attachmentPicker.removeTempFile(item.path);
+        setAttachmentNotice(formatNetworkError(err));
+      });
+  }, []);
+
+  const handleIncomingFiles = useCallback(
+    (items: PickedAttachment[]) => {
+      if (items.length === 0) return;
+      const visionBlocked = supportsVisionRef.current === false && !hasVisionFallbackRef.current;
+      const limits = uploadsRef.current;
+      const current = draftAttachmentsRef.current;
+      let slots = limits.max_files_per_message - current.length;
+      let totalBytes = current.reduce((sum, d) => sum + d.sizeBytes, 0);
+      const accepted: PickedAttachment[] = [];
+      let notice: string | null = null;
+
+      for (const item of items) {
+        if (slots <= 0) {
+          notice = `Maximum ${limits.max_files_per_message} attachments per message`;
+          attachmentPicker.removeTempFile(item.path);
+          continue;
+        }
+        if (item.sizeBytes > limits.max_file_bytes) {
+          notice = `"${item.filename}" exceeds the ${formatBytes(limits.max_file_bytes)} limit`;
+          attachmentPicker.removeTempFile(item.path);
+          continue;
+        }
+        if (totalBytes + item.sizeBytes > limits.max_message_total_bytes) {
+          notice = `Total attachments exceed ${formatBytes(limits.max_message_total_bytes)}`;
+          attachmentPicker.removeTempFile(item.path);
+          continue;
+        }
+        if (item.isImage && visionBlocked) {
+          notice = "Current model does not support images";
+          attachmentPicker.removeTempFile(item.path);
+          continue;
+        }
+        accepted.push(item);
+        slots -= 1;
+        totalBytes += item.sizeBytes;
+      }
+
+      if (notice) setAttachmentNotice(notice);
+      for (const item of accepted) startUpload(item);
+    },
+    [startUpload],
+  );
+
+  const handleIncomingFilesRef = useRef(handleIncomingFiles);
+  handleIncomingFilesRef.current = handleIncomingFiles;
+
+  const removeDraftAttachment = useCallback((localId: string) => {
+    const target = draftAttachmentsRef.current.find((d) => d.localId === localId);
+    setDraftAttachments((prev) => prev.filter((d) => d.localId !== localId));
+    setAttachmentNotice(null);
+    if (!target) return;
+    if (target.record) {
+      void zhermexApi.deleteAttachment(target.record.id).catch(() => {});
+    }
+    attachmentPicker.removeTempFile(target.path);
+  }, []);
+
+  const draftRemoveGestures = useMemo(() => {
+    const map = new Map<string, TapGestureRecognizer[]>();
+    for (const d of draftAttachments) {
+      const tap = new TapGestureRecognizer();
+      tap.onTap = () => removeDraftAttachment(d.localId);
+      map.set(d.localId, [tap]);
+    }
+    return map;
+  }, [draftAttachments, removeDraftAttachment]);
+
+  // Native paste hook: UITextView paste with image/file content in the
+  // clipboard feeds straight into the attachment pipeline.
+  useEffect(() => {
+    attachmentPicker.setOnPasteAttachments((items) => handleIncomingFilesRef.current(items));
+    return () => {
+      attachmentPicker.setOnPasteAttachments(undefined);
+    };
+  }, []);
+
+  // Picker sheet actions: the sheet pops itself first, then we present the
+  // native picker from here.
+  useEffect(() => {
+    return attachmentBridge.subscribeActions((action) => {
+      const slots = uploadsRef.current.max_files_per_message - draftAttachmentsRef.current.length;
+      if (slots <= 0) {
+        setAttachmentNotice(
+          `Maximum ${uploadsRef.current.max_files_per_message} attachments per message`,
+        );
+        return;
+      }
+      const pick =
+        action === "pick_images"
+          ? attachmentPicker.pickImages(slots)
+          : action === "pick_files"
+            ? attachmentPicker.pickFiles(slots)
+            : attachmentPicker.readClipboardAttachments();
+      void pick
+        .then((items) => handleIncomingFilesRef.current(items))
+        .catch(() => {
+          // User cancelled or the system picker failed: nothing to clean up.
+        });
+    });
+  }, []);
+
+  // Unmount: temp files of unsent drafts + orphaned server records.
+  useEffect(() => {
+    return () => {
+      for (const d of draftAttachmentsRef.current) {
+        if (d.record) void zhermexApi.deleteAttachment(d.record.id).catch(() => {});
+        attachmentPicker.removeTempFile(d.path);
+      }
+    };
+  }, []);
+
+  // ----- End attachments ----------------------------------------------------
 
   useEffect(() => {
     const nonce = route.params?.nonce;
@@ -814,11 +1160,24 @@ export function ChatScreen({ route }: ChatScreenProps) {
   }, [stream.activeRunId]);
 
   const activeModel = session?.model_override ?? pendingModelOverride;
+  const activeModelRef = useRef<string | null>(activeModel);
+  activeModelRef.current = activeModel;
+
+  useEffect(() => {
+    refreshVision(activeModel);
+  }, [activeModel, refreshVision]);
+
   const isRunningRun = Boolean(stream.isRunning && stream.activeRunId);
-  const canSend = !sending && draft.trim().length > 0;
-  // While a run is active: empty input shows the stop button; typing switches
-  // back to the classic send button, which steers (tap) / queues (long-press).
-  const stopMode = isRunningRun && draft.trim().length === 0;
+  const readyAttachments = draftAttachments.filter((d) => d.status === "ready" && d.record);
+  const isUploadingAttachments = draftAttachments.some((d) => d.status === "uploading");
+  const canSend =
+    !sending &&
+    (draft.trim().length > 0 || readyAttachments.length > 0) &&
+    !isUploadingAttachments;
+  // While a run is active: empty input shows the stop button; typing (or
+  // ready attachments) switches back to the send button, which steers (tap) /
+  // queues (long-press).
+  const stopMode = isRunningRun && !canSend;
 
   const modelChipTap = useMemo(() => {
     const tap = new TapGestureRecognizer();
@@ -840,6 +1199,24 @@ export function ChatScreen({ route }: ChatScreenProps) {
     };
     return [tap];
   }, [navigation]);
+
+  const attachChipTap = useMemo(() => {
+    const tap = new TapGestureRecognizer();
+    tap.onTap = () => {
+      void Keyboard.dismiss();
+      navigation.push("AttachmentPicker", {
+        supportsVision,
+        hasVisionFallback,
+      });
+    };
+    return [tap];
+  }, [hasVisionFallback, navigation, supportsVision]);
+
+  const noticeDismissTap = useMemo(() => {
+    const tap = new TapGestureRecognizer();
+    tap.onTap = () => setAttachmentNotice(null);
+    return [tap];
+  }, []);
 
   const queueChipGestures = useMemo(() => {
     const map = new Map<string, TapGestureRecognizer[]>();
@@ -900,21 +1277,51 @@ export function ChatScreen({ route }: ChatScreenProps) {
           />
         </View>
       ),
-      user: ({ item }) => (
-        <View layout={{ paddingHorizontal: 16, paddingVertical: 6, alignItems: "flex-end" }}>
-          <View
-            layout={{ maxWidth: "84%", paddingHorizontal: 15, paddingVertical: 10 }}
-            style={{
-              background: colors.userBubble,
-              cornerRadius: 20,
-            }}
-          >
-            <SelectableText fontSize={16} lineHeight={22} color={colors.userBubbleText}>
-              {item.data.text}
-            </SelectableText>
+      user: ({ item }) => {
+        const { text, attachments } = item.data;
+        const images = attachments.filter((a) => a.isImage);
+        const files = attachments.filter((a) => !a.isImage);
+        return (
+          <View layout={{ paddingHorizontal: 16, paddingVertical: 6, alignItems: "flex-end" }}>
+            {images.length > 0 ? (
+              <HorizontalScrollView
+                showsHorizontalScrollIndicator={false}
+                layout={{ marginBottom: files.length > 0 || text.length > 0 ? 6 : 0 }}
+              >
+                <View layout={{ flexDirection: "row", gap: 8 }}>
+                  {images.map((att) => (
+                    <UserAttachmentImage
+                      key={att.id ?? att.localPath ?? att.filename}
+                      attachment={att}
+                    />
+                  ))}
+                </View>
+              </HorizontalScrollView>
+            ) : null}
+            {files.map((att) => (
+              <View
+                key={att.id ?? att.localPath ?? att.filename}
+                layout={{ marginBottom: text.length > 0 ? 6 : 0 }}
+              >
+                <UserAttachmentFile attachment={att} />
+              </View>
+            ))}
+            {text.length > 0 ? (
+              <View
+                layout={{ maxWidth: "84%", paddingHorizontal: 15, paddingVertical: 10 }}
+                style={{
+                  background: colors.userBubble,
+                  cornerRadius: 20,
+                }}
+              >
+                <SelectableText fontSize={16} lineHeight={22} color={colors.userBubbleText}>
+                  {text}
+                </SelectableText>
+              </View>
+            ) : null}
           </View>
-        </View>
-      ),
+        );
+      },
       assistant: ({ item }) => (
         <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
           {item.data.thinking.map((text, idx) => {
@@ -967,7 +1374,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
           {item.data.text.length > 0 ? <MarkdownView content={item.data.text} /> : null}
 
           {item.data.durationLabel ? (
-            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 6 }}>
+            <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 6 }}>
               {item.data.durationLabel}
             </Text>
           ) : null}
@@ -1031,14 +1438,20 @@ export function ChatScreen({ route }: ChatScreenProps) {
               layout={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 }}
             >
               <ThinkingOrbView state="composing" size={14} layout={{ width: 14, height: 14 }} />
-              <Text fontSize={14} color={colors.textMuted}>
+              <Text fontSize={14} color={colors.textMuted} iosRenderer="label">
                 {item.data.activeModel ? `Running (${item.data.activeModel})…` : "Thinking…"}
               </Text>
             </View>
           ) : null}
 
           {item.data.elapsedLabel ? (
-            <Text fontSize={12} color={colors.textMuted} layout={{ marginTop: 6 }}>
+            <Text
+              fontSize={12}
+              color={colors.textMuted}
+              numberOfLines={1}
+              iosRenderer="core-text"
+              layout={{ marginTop: 6 }}
+            >
               {item.data.elapsedLabel}
             </Text>
           ) : null}
@@ -1063,7 +1476,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
       empty: ({ item }) => (
         <View layout={{ paddingVertical: 72, paddingHorizontal: 28, alignItems: "center" }}>
           {item.data.title ? (
-            <Text fontSize={19} fontWeight="semibold" color={colors.text} textAlign="center">
+            <Text fontSize={19} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text" textAlign="center">
               {item.data.title}
             </Text>
           ) : null}
@@ -1072,6 +1485,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
             lineHeight={20}
             color={colors.textMuted}
             textAlign="center"
+            iosRenderer="label"
             layout={{ marginTop: item.data.title ? 8 : 0 }}
           >
             {item.data.subtitle}
@@ -1141,7 +1555,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
               layout={{ width: 72, height: 72, marginBottom: 10 }}
             />
           ) : null}
-          <Text fontSize={34} fontWeight="semibold" color={colors.text} textAlign="center">
+          <Text fontSize={34} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text" textAlign="center">
             Zhermex
           </Text>
           <Text
@@ -1149,6 +1563,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
             lineHeight={20}
             color={colors.textMuted}
             textAlign="center"
+            iosRenderer="label"
             layout={{ marginTop: 8 }}
           >
             Ask anything and zhermex will get it done.
@@ -1203,6 +1618,34 @@ export function ChatScreen({ route }: ChatScreenProps) {
             </LiquidGlassView>
           </View>
         ) : null}
+        {attachmentNotice ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              marginBottom: 8,
+            }}
+          >
+            <View
+              layout={{ flex: 1, padding: 10, borderWidth: 1 }}
+              style={{ background: colors.surface, borderColor: colors.error, cornerRadius: 12 }}
+            >
+              <SelectableText fontSize={13} color={colors.error}>
+                {attachmentNotice}
+              </SelectableText>
+            </View>
+            <View
+              layout={{ paddingHorizontal: 10, paddingVertical: 8 }}
+              style={{ background: colors.surfaceMuted, cornerRadius: 12 }}
+              gestureRecognizers={noticeDismissTap}
+            >
+              <Text fontSize={13} fontWeight="semibold" color={colors.text} numberOfLines={1} iosRenderer="core-text">
+                ✕
+              </Text>
+            </View>
+          </View>
+        ) : null}
         <LiquidGlassView
           effect="regular"
           style={{
@@ -1245,6 +1688,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                       fontSize={12}
                       color={colors.text}
                       numberOfLines={1}
+                      iosRenderer="core-text"
                       layout={{ maxWidth: 160, flexShrink: 1 }}
                     >
                       {queuedPreview(q)}
@@ -1253,7 +1697,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                       layout={{ paddingHorizontal: 3 }}
                       gestureRecognizers={queueChipGestures.get(q.id) ?? []}
                     >
-                      <Text fontSize={13} color={colors.textMuted}>
+                      <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                         ×
                       </Text>
                     </View>
@@ -1269,6 +1713,80 @@ export function ChatScreen({ route }: ChatScreenProps) {
               )}
             </View>
           )}
+
+          <HorizontalScrollView
+            showsHorizontalScrollIndicator={false}
+            layout={{ marginBottom: 8 }}
+          >
+            <View layout={{ flexDirection: "row", gap: 8 }}>
+              {draftAttachments.map((item) =>
+                item.isImage ? (
+                  <View
+                    key={item.localId}
+                    layout={{ width: 64, height: 64, overflow: "hidden" }}
+                    style={{ background: colors.surfaceMuted, cornerRadius: 10 }}
+                  >
+                    <Image
+                      image={getLocalImageLoader(item.path)}
+                      resizeMode="cover"
+                      recyclingKey={item.path}
+                      androidEnableHardwareBitmap
+                      layout={{ width: 64, height: 64 }}
+                    />
+                    <View
+                      layout={{
+                        position: "absolute",
+                        right: 2,
+                        bottom: 2,
+                        width: 18,
+                        height: 18,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                      style={{ background: colors.userBubble, cornerRadius: 9 }}
+                      gestureRecognizers={draftRemoveGestures.get(item.localId) ?? []}
+                    >
+                      <Text fontSize={11} color={colors.userBubbleText} numberOfLines={1} iosRenderer="core-text">
+                        ×
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <View
+                    key={item.localId}
+                    layout={{ width: 150, paddingVertical: 8, paddingHorizontal: 10 }}
+                    style={{ background: colors.surfaceMuted, cornerRadius: 10 }}
+                  >
+                    <View
+                      layout={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}
+                    >
+                      <Text
+                        fontSize={13}
+                        fontWeight="medium"
+                        color={colors.text}
+                        numberOfLines={2}
+                        iosRenderer="label"
+                        layout={{ flexShrink: 1 }}
+                      >
+                        {item.filename}
+                      </Text>
+                      <View
+                        layout={{ paddingHorizontal: 4 }}
+                        gestureRecognizers={draftRemoveGestures.get(item.localId) ?? []}
+                      >
+                        <Text fontSize={13} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
+                          ×
+                        </Text>
+                      </View>
+                    </View>
+                    <Text fontSize={11} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 2 }}>
+                      {item.status === "uploading" ? "Uploading…" : formatBytes(item.sizeBytes)}
+                    </Text>
+                  </View>
+                ),
+              )}
+            </View>
+          </HorizontalScrollView>
 
           <TextInput
             ref={inputRef}
@@ -1294,61 +1812,89 @@ export function ChatScreen({ route }: ChatScreenProps) {
             }}
           >
             <View
-              layout={{
-                flexDirection: "row",
-                alignItems: "center",
-                paddingHorizontal: 10,
-                paddingVertical: 7,
-                gap: 6,
-                flexShrink: 1,
-              }}
-              style={{
-                cornerRadius: 16,
-              }}
-              gestureRecognizers={profileChipTap}
+              layout={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}
             >
-              <Text
-                fontSize={13}
-                fontWeight="medium"
-                color={colors.textMuted}
-                numberOfLines={1}
-                layout={{ flexShrink: 1 }}
+              <LiquidGlassView
+                interactive
+                style={{
+                  cornerRadius: 16,
+                  background: isLiquidGlassSupported ? undefined : colors.surfaceMuted,
+                }}
+                layout={{
+                  width: 32,
+                  height: 32,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+                gestureRecognizers={attachChipTap}
               >
-                {activeProfile?.display_name ?? "Profile"}
-              </Text>
-              <Text fontSize={11} color={colors.textMuted}>
-                ▾
-              </Text>
+                <Image
+                  image={paperclipIcon}
+                  resizeMode="contain"
+                  layout={{ width: 16, height: 16 }}
+                  style={{ tintColor: colors.text }}
+                />
+              </LiquidGlassView>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                  gap: 6,
+                  flexShrink: 1,
+                }}
+                style={{
+                  cornerRadius: 16,
+                }}
+                gestureRecognizers={profileChipTap}
+              >
+                <Text
+                  fontSize={13}
+                  fontWeight="medium"
+                  color={colors.textMuted}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
+                  layout={{ flexShrink: 1 }}
+                >
+                  {activeProfile?.display_name ?? "Profile"}
+                </Text>
+                <Text fontSize={11} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
+                  ▾
+                </Text>
+              </View>
             </View>
 
-            <View
-              layout={{
-                flexDirection: "row",
-                alignItems: "center",
-                paddingHorizontal: 10,
-                paddingVertical: 7,
-                gap: 6,
-                flexShrink: 1,
-              }}
-              style={{
-                cornerRadius: 16,
-              }}
-              gestureRecognizers={modelChipTap}
-            >
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <View
-                layout={{ width: 7, height: 7 }}
-                style={{ background: statusDotColor, cornerRadius: 4 }}
-              />
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                  gap: 6,
+                  flexShrink: 1,
+                }}
+                style={{
+                  cornerRadius: 16,
+                }}
+                gestureRecognizers={modelChipTap}
+              >
+                <View
+                  layout={{ width: 7, height: 7 }}
+                  style={{ background: statusDotColor, cornerRadius: 4 }}
+                />
               <Text
                 fontSize={13}
                 fontWeight="medium"
                 color={colors.textMuted}
                 numberOfLines={1}
+                iosRenderer="core-text"
                 layout={{ flexShrink: 1 }}
               >
                 {activeModel || defaultModelLabel}
               </Text>
-              <Text fontSize={11} color={colors.textMuted}>
+              <Text fontSize={11} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
                 ▾
               </Text>
             </View>
@@ -1380,6 +1926,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 style={{ tintColor: sendIconTint }}
               />
             </LiquidGlassView>
+            </View>
           </View>
         </LiquidGlassView>
       </View>

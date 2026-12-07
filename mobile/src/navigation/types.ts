@@ -19,6 +19,17 @@ export type ChatStackParamList = {
     currentModel?: string | null
   }
   ProfileSwitcher: undefined
+  AttachmentPicker: {
+    supportsVision?: boolean | null
+    hasVisionFallback?: boolean
+  }
+  AttachmentPreview: {
+    id?: string
+    localPath?: string
+    filename: string
+    mimeType: string
+    sizeBytes: number
+  }
 }
 
 export type CronsStackParamList = {

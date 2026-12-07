@@ -77,17 +77,18 @@ export function CollapsibleBlock({
             fontWeight="semibold"
             color={colors.text}
             numberOfLines={1}
+            iosRenderer="core-text"
             layout={{ flex: 1 }}
           >
             {title}
           </Text>
           {subtitle ? (
-            <Text fontSize={12} color={colors.textMuted} numberOfLines={1}>
+            <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
               {subtitle}
             </Text>
           ) : null}
         </View>
-        <Text fontSize={12} fontWeight="medium" color={colors.textMuted}>
+        <Text fontSize={12} fontWeight="medium" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
           {isOpen ? 'Hide' : 'Show'}
         </Text>
       </View>

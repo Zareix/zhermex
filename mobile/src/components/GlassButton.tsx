@@ -53,7 +53,7 @@ export function GlassButton({
         }}
         gestureRecognizers={gestures}
       >
-        <Text fontSize={compact ? 14 : 15} fontWeight="semibold" color={colors.accentText}>
+        <Text fontSize={compact ? 14 : 15} fontWeight="semibold" color={colors.accentText} numberOfLines={1} iosRenderer="core-text">
           {label}
         </Text>
       </View>
@@ -80,7 +80,7 @@ export function GlassButton({
       }}
       gestureRecognizers={gestures}
     >
-      <Text fontSize={compact ? 14 : 15} fontWeight="semibold" color={textColor}>
+      <Text fontSize={compact ? 14 : 15} fontWeight="semibold" color={textColor} numberOfLines={1} iosRenderer="core-text">
         {label}
       </Text>
     </LiquidGlassView>
