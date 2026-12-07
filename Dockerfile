@@ -5,21 +5,12 @@ FROM oven/bun:1.4.5 AS web-builder
 
 WORKDIR /app
 
-# Bun workspace: the lockfile lives at the repo root, so copy every member's
-# manifest first for layer caching, then install from the workspace root.
+# Bun workspace: the lockfile lives at the repo root. Keep a pruned checkout
+# with only the root and web manifests so `bun install --frozen-lockfile` skips
+# mobile/desktop/wiki workspaces (and their native modules) automatically.
 COPY --link package.json bun.lock ./
 COPY --link patches/ ./patches/
 COPY --link web/package.json web/package.json
-COPY --link desktop/package.json desktop/package.json
-COPY --link mobile/package.json mobile/package.json
-COPY --link wiki/package.json wiki/package.json
-COPY --link mobile/Modules/Clipboard/package.json mobile/Modules/Clipboard/package.json
-COPY --link mobile/Modules/DeepLink/package.json mobile/Modules/DeepLink/package.json
-COPY --link mobile/Modules/HorizontalScroll/package.json mobile/Modules/HorizontalScroll/package.json
-COPY --link mobile/Modules/Keychain/package.json mobile/Modules/Keychain/package.json
-COPY --link mobile/Modules/SelectableText/package.json mobile/Modules/SelectableText/package.json
-COPY --link mobile/Modules/ThinkingOrb/package.json mobile/Modules/ThinkingOrb/package.json
-COPY --link mobile/Modules/BotAvatar/package.json mobile/Modules/BotAvatar/package.json
 
 RUN --mount=type=cache,id=bun-cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile

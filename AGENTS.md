@@ -104,7 +104,9 @@ Commit de bump séparé au format `chore(release): vX.Y.Z`, puis tag annoté `vX
 
 Après un bump : lancer `bun install` (racine — aligne `bun.lock` avec les versions des workspaces ; `mobile/` si son lock diverge) **avant** de committer le bump, sinon un `--frozen-lockfile` en CI échoue sur l'arbre du tag.
 
-**Avant chaque push de tag** : repasse une passe rapide complète — `just mobile-install && just web-install && just fmt && just check && just test` — pour garantir que lint/format/tests/locks sont alignés.
+**Avant chaque push de tag** : repasse une passe rapide complète — `just mobile-install && just web-install && just fmt && just check && just test` + `docker build --target web-builder .` (le workflow CI ne tourne que sur PR, donc un commit direct sur `main` qui touche le workspace Bun ou le `Dockerfile` peut casser le build Docker de release).
+
+**Dockerfile (`web-builder`)** : garder un checkout Bun *pruned* qui ne copie que `package.json`, `bun.lock`, `patches/` et `web/package.json`. **Ne pas copier** `mobile/package.json`, `desktop/package.json`, `wiki/package.json` ni les `mobile/Modules/*/package.json` — sinon `bun install --frozen-lockfile` exige chaque sous-workspace référencé et casse dès qu'un nouveau module natif mobile est ajouté.
 
 ---
 
