@@ -34,7 +34,18 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub async fn serve(home: HomeLayout, bind_override: Option<String>) -> Result<()> {
-    let state = AppState::init(home)?;
+    serve_with_memory_reclaim(home, bind_override, None).await
+}
+
+pub async fn serve_with_memory_reclaim(
+    home: HomeLayout,
+    bind_override: Option<String>,
+    memory_reclaim: Option<fn()>,
+) -> Result<()> {
+    let mut state = AppState::init(home)?;
+    if let Some(reclaim) = memory_reclaim {
+        state = state.with_memory_reclaim(reclaim);
+    }
     #[cfg(debug_assertions)]
     seed_dev_admin(&state)?;
     state.cron_engine.spawn_scheduler(state.clone());

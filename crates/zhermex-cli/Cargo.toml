@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+libmimalloc-sys.workspace = true
 mimalloc.workspace = true
 tokio.workspace = true
 tracing.workspace = true

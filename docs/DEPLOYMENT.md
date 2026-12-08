@@ -117,7 +117,7 @@ fonts-noto-color-emoji
 
 > **Comportement** : l'installation n'est jouée qu'au démarrage du conteneur. Un marqueur dans la couche du conteneur évite de la rejouer sur un simple `restart` ; une recréation (mise à jour d'image) la rejoue automatiquement. Si le conteneur n'est pas lancé en root, la variable est ignorée avec un avertissement dans les logs. Pour des outils sans paquet système, préférer `mise` (non-root, ci-dessus — qui supporte nativement les backends `github:` pour les binaires natifs sans wrapper Node/bunx, et `npm:` pour les CLI/MCP JS).
 
-> **Mémoire runtime** : le conteneur positionne `MALLOC_ARENA_MAX=2` par défaut (en plus de l'allocateur `mimalloc` dans le binaire `zhermex`) pour limiter la rétention mémoire glibc des sous-processus.
+> **Mémoire runtime** : le binaire `zhermex` embarque `mimalloc` compilé avec `no_thp` (désactive les Transparent Huge Pages 2 MiB sur Linux), purge immédiatement les pages libérées (`purge_delay = 0`, surchargeable via `MIMALLOC_PURGE_DELAY`), force un `mi_collect(true)` à chaque passe de maintenance (5 min) et plafonne le runtime Tokio à 4 worker threads par défaut (surchargeable via `ZHERMEX_WORKER_THREADS`). Le conteneur positionne en complément `MALLOC_ARENA_MAX=2` pour limiter la rétention mémoire glibc de SQLite et des sous-processus.
 
 > **Alternative build-time** : pour figer les paquets dans une image, `dockerfile_inline` (Docker Compose v2.17+) reste possible :
 > ```yaml

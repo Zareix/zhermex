@@ -10,6 +10,55 @@ use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// `mi_option_purge_delay` in mimalloc v3 (`mimalloc.h`) sits directly before
+// `mi_option_use_numa_nodes` (= 16) and is not exported as a named constant by
+// `libmimalloc-sys`. Guard the enum offset at compile time.
+const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+const _: () = assert!(libmimalloc_sys::mi_option_use_numa_nodes == MI_OPTION_PURGE_DELAY + 1);
+
+const MIN_WORKER_THREADS: usize = 2;
+const DEFAULT_MAX_WORKER_THREADS: usize = 4;
+const MAX_WORKER_THREADS: usize = 64;
+
+/// Tunes mimalloc defaults before Tokio spawns worker threads.
+///
+/// Transparent Huge Pages are already disabled at compile time via `mimalloc`'s
+/// `no_thp` feature (avoiding 2 MiB THP RSS inflation on Linux). Setting
+/// `purge_delay = 0` via `mi_option_set_default` returns freed arena pages to
+/// the OS immediately instead of retaining them across idle periods, while
+/// still honoring any explicit `MIMALLOC_PURGE_DELAY` environment override.
+fn configure_allocator() {
+    // SAFETY: Called once at the start of `main()` while single-threaded,
+    // honoring mimalloc's non-thread-safe option initialization contract.
+    unsafe {
+        libmimalloc_sys::mi_option_set_default(MI_OPTION_PURGE_DELAY, 0);
+    }
+}
+
+/// Forces an arena-wide mimalloc collection/purge so retired or abandoned pages
+/// from cross-thread Tokio work-stealing are returned to the OS while idle.
+fn reclaim_allocator_memory() {
+    // SAFETY: `mi_collect` is thread-safe and safe to invoke from any thread.
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+    }
+}
+
+/// Computes the Tokio worker thread count for the server runtime.
+///
+/// Capping the default at 4 workers avoids spawning 12–64 idle per-thread
+/// mimalloc heaps (`theap`) on multi-core hosts for an I/O-bound personal
+/// agent. Users can override this explicitly via `ZHERMEX_WORKER_THREADS`.
+fn resolve_worker_threads(available_cpus: usize, env_override: Option<&str>) -> usize {
+    if let Some(raw) = env_override
+        && let Ok(parsed) = raw.trim().parse::<usize>()
+        && parsed > 0
+    {
+        return parsed.clamp(1, MAX_WORKER_THREADS);
+    }
+    available_cpus.clamp(MIN_WORKER_THREADS, DEFAULT_MAX_WORKER_THREADS)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum CliLogFormat {
     /// Human-readable compact logs
@@ -117,8 +166,25 @@ enum ProfileAction {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    configure_allocator();
+
+    let available = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(MIN_WORKER_THREADS);
+    let env_override = std::env::var("ZHERMEX_WORKER_THREADS").ok();
+    let worker_threads = resolve_worker_threads(available, env_override.as_deref());
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .enable_all()
+        .build()
+        .context("failed to build Tokio runtime")?;
+
+    runtime.block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
     let cli = Cli::parse();
 
     if let Commands::Openapi { output } = cli.command {
@@ -153,7 +219,8 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Serve { bind } => {
-            zhermex_server::serve(home, bind).await?;
+            zhermex_server::serve_with_memory_reclaim(home, bind, Some(reclaim_allocator_memory))
+                .await?;
         }
         Commands::Init => {
             home.ensure_initialized()?;
@@ -438,5 +505,35 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&spec).unwrap();
         assert_eq!(value["info"]["title"], "Zhermex API");
         assert!(value["paths"]["/api/v1/health"].is_object());
+    }
+
+    #[test]
+    fn resolve_worker_threads_caps_defaults_and_honors_override() {
+        assert_eq!(resolve_worker_threads(1, None), 2);
+        assert_eq!(resolve_worker_threads(2, None), 2);
+        assert_eq!(resolve_worker_threads(3, None), 3);
+        assert_eq!(resolve_worker_threads(4, None), 4);
+        assert_eq!(resolve_worker_threads(12, None), 4);
+        assert_eq!(resolve_worker_threads(64, None), 4);
+
+        assert_eq!(resolve_worker_threads(12, Some("1")), 1);
+        assert_eq!(resolve_worker_threads(12, Some(" 8 ")), 8);
+        assert_eq!(resolve_worker_threads(12, Some("999")), 64);
+        assert_eq!(resolve_worker_threads(12, Some("0")), 4);
+        assert_eq!(resolve_worker_threads(12, Some("invalid")), 4);
+    }
+
+    #[test]
+    fn allocator_tuning_and_reclaim_work() {
+        if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+            configure_allocator();
+            let delay = unsafe { libmimalloc_sys::mi_option_get(MI_OPTION_PURGE_DELAY) };
+            assert_eq!(delay, 0);
+        }
+        // Allocate and drop a multi-MiB buffer, then ensure forced collection succeeds.
+        let buf = vec![0xABu8; 4 * 1024 * 1024];
+        assert_eq!(buf.len(), 4 * 1024 * 1024);
+        drop(buf);
+        reclaim_allocator_memory();
     }
 }

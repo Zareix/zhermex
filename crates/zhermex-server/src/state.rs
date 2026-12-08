@@ -31,6 +31,7 @@ pub struct AppState {
     profile_stores: Arc<RwLock<HashMap<String, ProfileStore>>>,
     provider_cache: Arc<RwLock<ProviderCache>>,
     provider_override: Option<Arc<dyn LlmProvider>>,
+    memory_reclaim: Option<fn()>,
 }
 
 impl AppState {
@@ -50,6 +51,7 @@ impl AppState {
             profile_stores: Arc::new(RwLock::new(HashMap::new())),
             provider_cache: Arc::new(RwLock::new(HashMap::new())),
             provider_override: None,
+            memory_reclaim: None,
         };
 
         state.bootstrap_admin_from_env()?;
@@ -58,6 +60,14 @@ impl AppState {
 
     pub fn with_provider_override(mut self, provider: Arc<dyn LlmProvider>) -> Self {
         self.provider_override = Some(provider);
+        self
+    }
+
+    /// Registers an optional allocator-reclaim callback (e.g. `mi_collect(true)`)
+    /// invoked at the end of each maintenance pass so freed pages return to the OS
+    /// while the server is idle.
+    pub fn with_memory_reclaim(mut self, reclaim: fn()) -> Self {
+        self.memory_reclaim = Some(reclaim);
         self
     }
 
@@ -177,6 +187,10 @@ impl AppState {
         {
             tracing::debug!(count = expired, "pruned expired auth sessions");
         }
+
+        if let Some(reclaim) = self.memory_reclaim {
+            let _ = tokio::task::spawn_blocking(reclaim).await;
+        }
     }
 
     pub async fn profile_store(&self, slug: &str) -> Result<ProfileStore> {
@@ -212,5 +226,34 @@ impl AppState {
                 let _ = tokio::fs::remove_file(layout.uploads_dir().join(name)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tempfile::tempdir;
+    use zhermex_core::HomeLayout;
+
+    use super::AppState;
+
+    static RECLAIM_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_reclaim() {
+        RECLAIM_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn maintenance_pass_invokes_memory_reclaim_hook() {
+        let dir = tempdir().unwrap();
+        let before = RECLAIM_CALLS.load(Ordering::SeqCst);
+        let state = AppState::init(HomeLayout::from_root(dir.path()))
+            .unwrap()
+            .with_memory_reclaim(count_reclaim);
+
+        state.run_maintenance_pass().await;
+
+        assert!(RECLAIM_CALLS.load(Ordering::SeqCst) > before);
     }
 }
