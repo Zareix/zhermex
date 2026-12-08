@@ -171,6 +171,7 @@ export function CronCard({
                   <span>skills: {cron.payload.skills.join(", ")}</span>
                 )}
                 <span>notify: {NOTIFY_ITEMS[cron.notify_policy]}</span>
+                {cron.notify_group && <span>group: {cron.notify_group}</span>}
               </div>
             </div>
           ) : (
@@ -180,6 +181,7 @@ export function CronCard({
                 <span>0 tokens</span>
                 {cron.payload.cwd && <span className="font-mono">cwd: {cron.payload.cwd}</span>}
                 <span>notify: {NOTIFY_ITEMS[cron.notify_policy]}</span>
+                {cron.notify_group && <span>group: {cron.notify_group}</span>}
               </div>
             </div>
           )}

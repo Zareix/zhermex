@@ -376,6 +376,7 @@ export interface CronRecord {
   payload: CronPayload
   notify_policy: CronNotifyPolicy
   notifier_name: string | null
+  notify_group: string | null
   next_run_at: string | null
   last_run_at: string | null
   last_status: string | null

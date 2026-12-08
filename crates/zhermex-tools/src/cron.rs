@@ -44,6 +44,16 @@ enum CronAction {
     RunNow,
 }
 
+fn deserialize_double_option<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
+}
+
 #[derive(Deserialize)]
 struct CronManageArgs {
     action: CronAction,
@@ -59,7 +69,10 @@ struct CronManageArgs {
     command: Option<String>,
     cwd: Option<String>,
     notify_policy: Option<CronNotifyPolicy>,
-    notifier_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    notifier_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    notify_group: Option<Option<String>>,
     enabled: Option<bool>,
     limit: Option<i64>,
 }
@@ -119,7 +132,8 @@ impl Tool for CronManageTool {
                     "command": { "type": "string", "description": "Shell command for kind='script'" },
                     "cwd": { "type": "string", "description": "Optional working directory for kind='script'" },
                     "notify_policy": { "type": "string", "enum": ["never", "on_error", "on_output", "always"] },
-                    "notifier_name": { "type": "string", "description": "Optional notifier name override (e.g. 'bark')" },
+                    "notifier_name": { "type": ["string", "null"], "description": "Optional notifier name override (e.g. 'bark'). Pass null or '' on update to reset to default." },
+                    "notify_group": { "type": ["string", "null"], "description": "Optional push notification group (e.g. 'Deals', default 'Zhermex Crons'). Pass null or '' on update to reset to default." },
                     "enabled": { "type": "boolean" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max history rows (default 10)" }
                 },
@@ -149,7 +163,8 @@ impl Tool for CronManageTool {
                     timezone: parsed.timezone.unwrap_or_else(|| "UTC".to_string()),
                     payload,
                     notify_policy: parsed.notify_policy.unwrap_or_default(),
-                    notifier_name: parsed.notifier_name,
+                    notifier_name: parsed.notifier_name.flatten(),
+                    notify_group: parsed.notify_group.flatten(),
                 })?;
                 Ok(ToolOutput {
                     content: serde_json::to_string_pretty(&created).unwrap_or_default(),
@@ -186,7 +201,8 @@ impl Tool for CronManageTool {
                         timezone: parsed.timezone,
                         payload,
                         notify_policy: parsed.notify_policy,
-                        notifier_name: parsed.notifier_name.map(Some),
+                        notifier_name: parsed.notifier_name,
+                        notify_group: parsed.notify_group,
                     },
                 )?;
                 match updated {
@@ -312,6 +328,7 @@ mod tests {
                 },
                 notify_policy: CronNotifyPolicy::default(),
                 notifier_name: None,
+                notify_group: None,
             })
             .unwrap();
 
@@ -343,6 +360,41 @@ mod tests {
                 command: "echo new".to_string(),
                 cwd: None,
             }
+        );
+
+        let set_group = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "id": created.id, "notify_group": "Deals"}),
+            )
+            .await
+            .unwrap();
+        assert!(!set_group.is_error, "{}", set_group.content);
+        assert_eq!(
+            store
+                .get_cron(&created.id)
+                .unwrap()
+                .unwrap()
+                .notify_group
+                .as_deref(),
+            Some("Deals")
+        );
+
+        let clear_group = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "id": created.id, "notify_group": null}),
+            )
+            .await
+            .unwrap();
+        assert!(!clear_group.is_error, "{}", clear_group.content);
+        assert!(
+            store
+                .get_cron(&created.id)
+                .unwrap()
+                .unwrap()
+                .notify_group
+                .is_none()
         );
     }
 }

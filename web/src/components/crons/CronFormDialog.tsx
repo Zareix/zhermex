@@ -56,6 +56,7 @@ interface CronFormValues {
   cwd: string
   notifyPolicy: CronNotifyPolicy
   notifierName: string
+  notifyGroup: string
 }
 
 function defaultTimezone(): string {
@@ -82,6 +83,7 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
       cwd: "",
       notifyPolicy: "on_error",
       notifierName: "__default__",
+      notifyGroup: "",
     }
   }
   return {
@@ -98,6 +100,7 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
     cwd: cron.payload.kind === "script" ? (cron.payload.cwd ?? "") : "",
     notifyPolicy: cron.notify_policy,
     notifierName: cron.notifier_name ?? "__default__",
+    notifyGroup: cron.notify_group ?? "",
   }
 }
 
@@ -182,6 +185,7 @@ function CronFormBody({
     mutationFn: async (v: CronFormValues) => {
       const payload = formValuesToPayload(v)
       const notifierName = v.notifierName === "__default__" ? "" : v.notifierName
+      const notifyGroup = v.notifyGroup.trim() || null
       if (editing) {
         return api.updateCron(editing.id, {
           name: v.name.trim(),
@@ -190,7 +194,8 @@ function CronFormBody({
           timezone: v.timezone.trim() || "UTC",
           payload,
           notify_policy: v.notifyPolicy,
-          notifier_name: notifierName,
+          notifier_name: notifierName || null,
+          notify_group: notifyGroup,
         })
       }
       return api.createCron({
@@ -201,6 +206,7 @@ function CronFormBody({
         payload,
         notify_policy: v.notifyPolicy,
         notifier_name: notifierName || null,
+        notify_group: notifyGroup,
       })
     },
     onSuccess: (cron) => {
@@ -487,6 +493,25 @@ function CronFormBody({
               )}
             </form.Field>
           </div>
+
+          <form.Field name="notifyGroup">
+            {(field) => (
+              <Field>
+                <FieldLabel htmlFor="cron-notify-group">Notification group (optional)</FieldLabel>
+                <Input
+                  id="cron-notify-group"
+                  value={field.state.value}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  placeholder="Zhermex Crons"
+                  maxLength={80}
+                />
+                <FieldDescription>
+                  Push notification group (e.g. Bark) to sort or mute this cron independently.
+                  Defaults to &ldquo;Zhermex Crons&rdquo;.
+                </FieldDescription>
+              </Field>
+            )}
+          </form.Field>
 
           <form.Field name="enabled">
             {(field) => (

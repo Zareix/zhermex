@@ -63,12 +63,18 @@ impl WebhookNotifier {
             render_template(tmpl, &msg)
         } else {
             // Default Bark-compatible JSON payload
+            let group = msg
+                .group
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Zhermex");
             let mut payload = json!({
                 "title": msg.title,
                 "body": msg.body,
-                "group": msg.group.as_deref().unwrap_or("Zhermex"),
+                "group": group,
             });
-            if let Some(ref url) = msg.url {
+            if let Some(url) = msg.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 payload["url"] = json!(url);
             }
             serde_json::to_string(&payload).unwrap_or_default()
@@ -110,23 +116,291 @@ pub fn build_notifier(cfg: &NotifierConfig) -> Result<Arc<dyn Notifier>> {
     }
 }
 
-pub fn render_template(template: &str, msg: &Notification) -> String {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BlockTag {
+    If { var: String, negated: bool },
+    Else,
+    EndIf,
+}
+
+#[derive(Debug, Clone)]
+enum TemplateToken<'a> {
+    Text(String),
+    Tag { kind: BlockTag, raw: &'a str },
+}
+
+fn parse_block_tag(raw_inner: &str) -> Option<(BlockTag, bool, bool)> {
+    let (inner, trim_before) = match raw_inner.strip_prefix('-') {
+        Some(rest) => (rest, true),
+        None => (raw_inner, false),
+    };
+    let (inner, trim_after) = match inner.strip_suffix('-') {
+        Some(rest) => (rest, true),
+        None => (inner, false),
+    };
+    let trimmed = inner.trim();
+    if trimmed == "endif" {
+        return Some((BlockTag::EndIf, trim_before, trim_after));
+    }
+    if trimmed == "else" {
+        return Some((BlockTag::Else, trim_before, trim_after));
+    }
+    let rest = trimmed
+        .strip_prefix("if")
+        .filter(|r| r.starts_with(char::is_whitespace))?
+        .trim();
+    let (negated, var) = if let Some(after_not) = rest
+        .strip_prefix("not")
+        .filter(|r| r.starts_with(char::is_whitespace))
+    {
+        (true, after_not.trim())
+    } else if let Some(after_bang) = rest.strip_prefix('!') {
+        (true, after_bang.trim())
+    } else {
+        (false, rest)
+    };
+    if var.is_empty() || !var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((
+        BlockTag::If {
+            var: var.to_string(),
+            negated,
+        },
+        trim_before,
+        trim_after,
+    ))
+}
+
+fn tokenize_blocks(template: &str) -> Vec<TemplateToken<'_>> {
+    let mut tokens = Vec::new();
+    let mut rest = template;
+    let mut trim_next_leading = false;
+
+    let push_text = |tokens: &mut Vec<TemplateToken<'_>>, s: &str, trim_leading: bool| {
+        let slice = if trim_leading { s.trim_start() } else { s };
+        if !slice.is_empty() {
+            tokens.push(TemplateToken::Text(slice.to_string()));
+        }
+    };
+
+    while let Some(open) = rest.find("{%") {
+        let after_open = &rest[open + 2..];
+        let Some(close) = after_open.find("%}") else {
+            break;
+        };
+        let raw_inner = &after_open[..close];
+        let raw_tag = &rest[open..open + 2 + close + 2];
+        let before = &rest[..open];
+
+        if let Some((kind, trim_before, trim_after)) = parse_block_tag(raw_inner) {
+            let before_slice = if trim_next_leading {
+                before.trim_start()
+            } else {
+                before
+            };
+            let before_slice = if trim_before {
+                before_slice.trim_end()
+            } else {
+                before_slice
+            };
+            if !before_slice.is_empty() {
+                tokens.push(TemplateToken::Text(before_slice.to_string()));
+            } else if trim_before
+                && before.is_empty()
+                && let Some(TemplateToken::Text(prev)) = tokens.last_mut()
+            {
+                let trimmed_len = prev.trim_end().len();
+                prev.truncate(trimmed_len);
+            }
+            tokens.push(TemplateToken::Tag { kind, raw: raw_tag });
+            trim_next_leading = trim_after;
+        } else {
+            push_text(&mut tokens, before, trim_next_leading);
+            tokens.push(TemplateToken::Text(raw_tag.to_string()));
+            trim_next_leading = false;
+        }
+
+        rest = &after_open[close + 2..];
+    }
+
+    if !rest.is_empty() {
+        push_text(&mut tokens, rest, trim_next_leading);
+    }
+
+    tokens
+}
+
+fn is_var_truthy(var: &str, msg: &Notification) -> bool {
+    match var {
+        "url" => msg
+            .url
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty()),
+        "group" => msg
+            .group
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty()),
+        "title" => !msg.title.trim().is_empty(),
+        "body" => !msg.body.trim().is_empty(),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockStop {
+    Eof,
+    Else,
+    EndIf,
+}
+
+fn eval_tokens(
+    tokens: &[TemplateToken<'_>],
+    idx: &mut usize,
+    msg: &Notification,
+    stop_on_else: bool,
+    stop_on_endif: bool,
+) -> (String, BlockStop) {
+    let mut out = String::new();
+    while *idx < tokens.len() {
+        match &tokens[*idx] {
+            TemplateToken::Text(t) => {
+                out.push_str(t);
+                *idx += 1;
+            }
+            TemplateToken::Tag {
+                kind: BlockTag::Else,
+                raw,
+            } => {
+                if stop_on_else {
+                    *idx += 1;
+                    return (out, BlockStop::Else);
+                }
+                out.push_str(raw);
+                *idx += 1;
+            }
+            TemplateToken::Tag {
+                kind: BlockTag::EndIf,
+                raw,
+            } => {
+                if stop_on_endif {
+                    *idx += 1;
+                    return (out, BlockStop::EndIf);
+                }
+                out.push_str(raw);
+                *idx += 1;
+            }
+            TemplateToken::Tag {
+                kind: BlockTag::If { var, negated },
+                raw,
+            } => {
+                let cond = is_var_truthy(var, msg) ^ *negated;
+                let open_raw = *raw;
+                *idx += 1;
+
+                let (then_text, stop) = eval_tokens(tokens, idx, msg, true, true);
+                match stop {
+                    BlockStop::EndIf => {
+                        if cond {
+                            out.push_str(&then_text);
+                        }
+                    }
+                    BlockStop::Else => {
+                        let (else_text, else_stop) = eval_tokens(tokens, idx, msg, false, true);
+                        if else_stop == BlockStop::EndIf {
+                            if cond {
+                                out.push_str(&then_text);
+                            } else {
+                                out.push_str(&else_text);
+                            }
+                        } else {
+                            // Unclosed {% if %} ... {% else %} — preserve literal output safely.
+                            out.push_str(open_raw);
+                            out.push_str(&then_text);
+                            out.push_str("{% else %}");
+                            out.push_str(&else_text);
+                        }
+                    }
+                    BlockStop::Eof => {
+                        // Unclosed {% if %} — preserve literal output safely.
+                        out.push_str(open_raw);
+                        out.push_str(&then_text);
+                    }
+                }
+            }
+        }
+    }
+    (out, BlockStop::Eof)
+}
+
+fn substitute_placeholders(input: &str, msg: &Notification) -> String {
     let title_json = serde_json::to_string(&msg.title).unwrap_or_else(|_| "\"\"".to_string());
     let body_json = serde_json::to_string(&msg.body).unwrap_or_else(|_| "\"\"".to_string());
-    let group_raw = msg.group.as_deref().unwrap_or("Zhermex");
+    let group_raw = msg
+        .group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Zhermex");
     let group_json = serde_json::to_string(group_raw).unwrap_or_else(|_| "\"Zhermex\"".to_string());
-    let url_raw = msg.url.as_deref().unwrap_or("");
+    let url_raw = msg
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
     let url_json = serde_json::to_string(url_raw).unwrap_or_else(|_| "\"\"".to_string());
 
-    template
-        .replace("{{title | json}}", &title_json)
-        .replace("{{body | json}}", &body_json)
-        .replace("{{group | json}}", &group_json)
-        .replace("{{url | json}}", &url_json)
-        .replace("{{title}}", &msg.title)
-        .replace("{{body}}", &msg.body)
-        .replace("{{group}}", group_raw)
-        .replace("{{url}}", url_raw)
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        let Some(close) = after_open.find("}}") else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let inner = &after_open[..close];
+        if let Some(nested) = inner.find("{{") {
+            out.push_str(&rest[open..open + 2 + nested]);
+            rest = &after_open[nested..];
+            continue;
+        }
+
+        let trimmed = inner.trim();
+        let (var, filter) = match trimmed.split_once('|') {
+            Some((v, f)) => (v.trim(), Some(f.trim())),
+            None => (trimmed, None),
+        };
+        let replacement = match (var, filter) {
+            ("title", Some("json")) => Some(title_json.as_str()),
+            ("body", Some("json")) => Some(body_json.as_str()),
+            ("group", Some("json")) => Some(group_json.as_str()),
+            ("url", Some("json")) => Some(url_json.as_str()),
+            ("title", None) => Some(msg.title.as_str()),
+            ("body", None) => Some(msg.body.as_str()),
+            ("group", None) => Some(group_raw),
+            ("url", None) => Some(url_raw),
+            _ => None,
+        };
+        if let Some(val) = replacement {
+            out.push_str(val);
+        } else {
+            out.push_str(&rest[open..open + 2 + close + 2]);
+        }
+        rest = &after_open[close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn render_template(template: &str, msg: &Notification) -> String {
+    let tokens = tokenize_blocks(template);
+    let mut idx = 0;
+    let (evaluated, _) = eval_tokens(&tokens, &mut idx, msg, false, false);
+    substitute_placeholders(&evaluated, msg)
 }
 
 /// Sends via the configured notifier and returns `(kind, http_status)`.
@@ -224,8 +498,14 @@ impl Tool for NotifyTool {
         let msg = Notification {
             title: parsed.title,
             body: parsed.body,
-            url: parsed.url,
-            group: parsed.group,
+            url: parsed
+                .url
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            group: parsed
+                .group
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         };
 
         // Never log title/body/url/headers — only routing metadata and status.
@@ -304,5 +584,114 @@ mod tests {
         assert_eq!(parsed["title"], "Build \"OK\"");
         assert_eq!(parsed["body"], "Line 1\nLine 2");
         assert_eq!(parsed["group"], "Zhermex");
+    }
+
+    #[test]
+    fn conditional_url_block_omits_field_when_absent_or_blank() {
+        let tmpl = r#"{
+  "title": {{title | json}},
+  "body": {{body | json}},
+  "group": {{group | json}}{% if url %},
+  "url": {{url | json}}{% endif %}
+}"#;
+
+        for missing_url in [None, Some(String::new()), Some("   ".to_string())] {
+            let rendered = render_template(
+                tmpl,
+                &Notification {
+                    title: "Alert".to_string(),
+                    body: "No link".to_string(),
+                    url: missing_url,
+                    group: Some("Deals".to_string()),
+                },
+            );
+            let parsed: Value = serde_json::from_str(&rendered).unwrap();
+            assert_eq!(parsed["title"], "Alert");
+            assert_eq!(parsed["body"], "No link");
+            assert_eq!(parsed["group"], "Deals");
+            assert!(
+                parsed.get("url").is_none(),
+                "url key should be omitted: {rendered}"
+            );
+        }
+
+        let rendered_with_url = render_template(
+            tmpl,
+            &Notification {
+                title: "Alert".to_string(),
+                body: "With link".to_string(),
+                url: Some("https://example.com/deal".to_string()),
+                group: None,
+            },
+        );
+        let parsed: Value = serde_json::from_str(&rendered_with_url).unwrap();
+        assert_eq!(parsed["url"], "https://example.com/deal");
+        assert_eq!(parsed["group"], "Zhermex");
+    }
+
+    #[test]
+    fn conditional_else_negation_and_trim_tags_work() {
+        let tmpl = r#"{
+  "title": {{ title | json }}
+  {%- if url %},
+  "click": {{ url | json }}
+  {%- else %},
+  "fallback": true
+  {%- endif %}
+}"#;
+
+        let without_url: Value = serde_json::from_str(&render_template(
+            tmpl,
+            &Notification {
+                title: "Hi".to_string(),
+                body: "Body".to_string(),
+                url: None,
+                group: None,
+            },
+        ))
+        .unwrap();
+        assert!(without_url.get("click").is_none());
+        assert_eq!(without_url["fallback"], true);
+
+        let with_url: Value = serde_json::from_str(&render_template(
+            tmpl,
+            &Notification {
+                title: "Hi".to_string(),
+                body: "Body".to_string(),
+                url: Some("https://example.com".to_string()),
+                group: None,
+            },
+        ))
+        .unwrap();
+        assert_eq!(with_url["click"], "https://example.com");
+        assert!(with_url.get("fallback").is_none());
+
+        let negated = render_template(
+            "{% if not url %}no-url{% endif %}{% if group %}:{{group}}{% endif %}",
+            &Notification {
+                title: "t".to_string(),
+                body: "b".to_string(),
+                url: None,
+                group: Some("Ops".to_string()),
+            },
+        );
+        assert_eq!(negated, "no-url:Ops");
+    }
+
+    #[test]
+    fn substituted_values_are_not_re_interpreted_as_template_syntax() {
+        let tmpl = r#"{"title": {{title | json}}, "body": {{body | json}}}"#;
+        let rendered = render_template(
+            tmpl,
+            &Notification {
+                title: "{{body}} {% if url %}injected{% endif %}".to_string(),
+                body: "secret".to_string(),
+                url: Some("https://example.com".to_string()),
+                group: None,
+            },
+        );
+        let parsed: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["title"], "{{body}} {% if url %}injected{% endif %}");
+        assert_eq!(parsed["body"], "secret");
     }
 }

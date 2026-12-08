@@ -332,6 +332,7 @@ export const zhermexApi = {
     payload: CronPayload
     notify_policy: CronNotifyPolicy
     notifier_name?: string | null
+    notify_group?: string | null
   }) =>
     request<CronRecord>('/crons', {
       method: 'POST',
@@ -348,6 +349,7 @@ export const zhermexApi = {
       payload?: CronPayload
       notify_policy?: CronNotifyPolicy
       notifier_name?: string | null
+      notify_group?: string | null
     },
   ) =>
     request<CronRecord>(`/crons/${encodeURIComponent(id)}`, {

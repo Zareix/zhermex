@@ -658,6 +658,7 @@ async fn maybe_notify_cron(
         format_cron_notification(default_title, output)
     };
 
+    let group = resolve_cron_notify_group(cron.notify_group.as_deref());
     let req_id = trace.request_id.as_deref().unwrap_or("");
     let user_id = trace.user_id.as_deref().unwrap_or("");
     let started = Instant::now();
@@ -667,7 +668,7 @@ async fn maybe_notify_cron(
             title,
             body,
             url: None,
-            group: Some("Zhermex Crons".to_string()),
+            group: Some(group),
         },
     )
     .await
@@ -707,6 +708,20 @@ async fn maybe_notify_cron(
             );
         }
     }
+}
+
+/// Default notification group used when a cron has no explicit `notify_group`.
+const DEFAULT_CRON_NOTIFY_GROUP: &str = "Zhermex Crons";
+
+/// Bark caps notification group names at 80 characters.
+const MAX_NOTIFY_GROUP_CHARS: usize = 80;
+
+fn resolve_cron_notify_group(notify_group: Option<&str>) -> String {
+    let raw = notify_group
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_CRON_NOTIFY_GROUP);
+    raw.chars().take(MAX_NOTIFY_GROUP_CHARS).collect()
 }
 
 /// Maximum body size (in UTF-8 bytes) we send to a push notifier.
@@ -768,7 +783,23 @@ fn clip_notification_body(body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_NOTIFY_BODY_BYTES, format_cron_notification};
+    use super::{
+        DEFAULT_CRON_NOTIFY_GROUP, MAX_NOTIFY_BODY_BYTES, MAX_NOTIFY_GROUP_CHARS,
+        format_cron_notification, resolve_cron_notify_group,
+    };
+
+    #[test]
+    fn resolve_notify_group_defaults_trims_and_caps_length() {
+        assert_eq!(resolve_cron_notify_group(None), DEFAULT_CRON_NOTIFY_GROUP);
+        assert_eq!(
+            resolve_cron_notify_group(Some("   ")),
+            DEFAULT_CRON_NOTIFY_GROUP
+        );
+        assert_eq!(resolve_cron_notify_group(Some("  Deals  ")), "Deals");
+        let long = "é".repeat(120);
+        let resolved = resolve_cron_notify_group(Some(&long));
+        assert_eq!(resolved.chars().count(), MAX_NOTIFY_GROUP_CHARS);
+    }
 
     #[test]
     fn heading_becomes_title_and_is_stripped_from_body() {

@@ -51,7 +51,8 @@ notifiers:
         "title": {{title | json}},
         "body": {{body | json}},
         "group": {{group | json}},
-        "sound": "minuet"
+        "sound": "minuet"{% if url %},
+        "url": {{url | json}}{% endif %}
       }
 
 observability:

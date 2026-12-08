@@ -208,8 +208,9 @@ notifiers:
       {
         "title": {{title | json}},
         "body": {{body | json}},
-        "group": "Zhermex",
-        "sound": "minuet"
+        "group": {{group | json}},
+        "sound": "minuet"{% if url %},
+        "url": {{url | json}}{% endif %}
       }
 ```
 
@@ -327,7 +328,7 @@ pub trait Notifier: Send + Sync {
 - **`run_events`** : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`.
 - **`attachments`** : `id`, `session_id`, `message_id`, `filename`, `mime_type`, `size_bytes`, `storage_name`, `sha256`, `created_at` (métadonnées des pièces jointes chat ; les octets résident dans `profiles/<slug>/uploads/<storage_name>` pour garder `messages`/`queued_messages` compacts).
 - **`tool_executions`** : `id`, `run_id`, `session_id`, `tool_call_id`, `tool_name`, `mcp_server`, `duration_ms`, `is_error`, `created_at` (agrégations latence & taux d'erreur pour `/api/v1/stats`).
-- **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `next_run_at`, `last_run_at`, `last_status`.
+- **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `notify_group`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
 
 ---

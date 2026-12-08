@@ -82,6 +82,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
   const [command, setCommand] = useState('')
   const [cwd, setCwd] = useState('')
   const [notifyPolicy, setNotifyPolicy] = useState<CronNotifyPolicy>('on_error')
+  const [notifyGroup, setNotifyGroup] = useState('')
   const [enabled, setEnabled] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -98,6 +99,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
         setTimezone(cron.timezone)
         setKind(cron.kind)
         setNotifyPolicy(cron.notify_policy)
+        setNotifyGroup(cron.notify_group ?? '')
         setEnabled(cron.enabled)
         if (cron.payload.kind === 'prompt') {
           setPrompt(cron.payload.prompt)
@@ -175,6 +177,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
         timezone: timezone.trim() || 'UTC',
         payload,
         notify_policy: notifyPolicy,
+        notify_group: notifyGroup.trim().length > 0 ? notifyGroup.trim() : null,
       }
       if (cronId) {
         await zhermexApi.updateCron(cronId, body)
@@ -186,7 +189,7 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
       setError(formatNetworkError(err))
       setSaving(false)
     }
-  }, [command, cronId, cwd, enabled, kind, name, navigation, notifyPolicy, preflight, prompt, schedule, timezone])
+  }, [command, cronId, cwd, enabled, kind, name, navigation, notifyGroup, notifyPolicy, preflight, prompt, schedule, timezone])
 
   if (!loaded) {
     return (
@@ -414,6 +417,23 @@ export function CronEditorSheet({ route }: CronEditorSheetProps) {
                   />
                 ))}
               </View>
+            </View>
+
+            <View>
+              <Text fontSize={12} fontWeight="semibold" color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
+                NOTIFICATION GROUP (OPTIONAL)
+              </Text>
+              <TextInput
+                defaultValue={notifyGroup}
+                placeholder="Zhermex Crons"
+                layout={{ marginTop: 6, paddingHorizontal: 12, height: 42, borderWidth: 1 }}
+                style={{
+                  background: colors.surfaceMuted,
+                  borderColor: colors.border,
+                  cornerRadius: 10,
+                }}
+                onTextChanged={(c) => setNotifyGroup(c.text)}
+              />
             </View>
           </View>
 

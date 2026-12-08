@@ -11,7 +11,13 @@ import { type EnvRow } from "@/components/settings/ProfileSettingsForm"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Field, FieldContent, FieldGroup, FieldLabel } from "@/components/ui/field"
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field"
 import { FieldHint } from "@/components/ui/field-hint"
 import { Input } from "@/components/ui/input"
 import {
@@ -64,7 +70,8 @@ const BARK_TEMPLATE = `{
   "title": {{title | json}},
   "body": {{body | json}},
   "group": {{group | json}},
-  "sound": "minuet"
+  "sound": "minuet"{% if url %},
+  "url": {{url | json}}{% endif %}
 }`
 
 interface GlobalFormValues {
@@ -494,6 +501,12 @@ export function GlobalSettingsForm({
                               placeholder={BARK_TEMPLATE}
                               className="min-h-20 font-mono text-base md:text-xs"
                             />
+                            <FieldDescription>
+                              Supports <code>{"{{title | json}}"}</code>,{" "}
+                              <code>{"{{body | json}}"}</code>, <code>{"{{group | json}}"}</code>,{" "}
+                              <code>{"{{url | json}}"}</code>, and conditional blocks like{" "}
+                              <code>{'{% if url %}, "url": {{url | json}}{% endif %}'}</code>.
+                            </FieldDescription>
                           </Field>
                         )}
                       </form.Field>

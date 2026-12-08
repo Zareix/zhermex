@@ -546,6 +546,7 @@ export interface CronRecord {
   payload: CronPayload
   notify_policy: CronNotifyPolicy
   notifier_name: string | null
+  notify_group: string | null
   next_run_at: string | null
   last_run_at: string | null
   last_status: string | null
@@ -859,6 +860,7 @@ export const api = {
     payload: CronPayload
     notify_policy: CronNotifyPolicy
     notifier_name?: string | null
+    notify_group?: string | null
   }) =>
     request<CronRecord>("/crons", {
       method: "POST",
@@ -873,7 +875,8 @@ export const api = {
       timezone?: string
       payload?: CronPayload
       notify_policy?: CronNotifyPolicy
-      notifier_name?: string
+      notifier_name?: string | null
+      notify_group?: string | null
     },
   ) =>
     request<CronRecord>(`/crons/${encodeURIComponent(id)}`, {

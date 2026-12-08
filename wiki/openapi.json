@@ -10,6 +10,138 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/attachments": {
+      "post": {
+        "tags": [
+          "crate::attachments"
+        ],
+        "operationId": "upload_attachment",
+        "requestBody": {
+          "description": "Required binary field 'file' and optional text field 'session_id'",
+          "content": {
+            "multipart/form-data": {}
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentUploadResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/attachments/{id}": {
+      "get": {
+        "tags": [
+          "crate::attachments"
+        ],
+        "operationId": "get_attachment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Attachment ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attachment bytes"
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "crate::attachments"
+        ],
+        "operationId": "delete_attachment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Attachment ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [],
@@ -727,6 +859,55 @@
         }
       }
     },
+    "/api/v1/profiles/{slug}": {
+      "patch": {
+        "tags": [],
+        "operationId": "update_profile",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Profile slug (immutable)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileRecord"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/providers/{name}/models": {
       "get": {
         "tags": [],
@@ -814,6 +995,15 @@
             "name": "include_crons",
             "in": "query",
             "description": "Include cron-triggered sessions (default true)",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "all_profiles",
+            "in": "query",
+            "description": "List sessions of every profile, each tagged with profile_slug (default false)",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1129,6 +1319,314 @@
         }
       }
     },
+    "/api/v1/sessions/{id}/queue": {
+      "get": {
+        "tags": [],
+        "operationId": "get_session_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueuedMessageRecord"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "drain_session_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueDrainResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{id}/queue/{message_id}": {
+      "delete": {
+        "tags": [],
+        "operationId": "delete_session_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "description": "Queued message ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [],
+        "operationId": "update_session_queue",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "message_id",
+            "in": "path",
+            "description": "Queued message ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueReorderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueuedMessageRecord"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{id}/retry": {
+      "post": {
+        "tags": [],
+        "summary": "Starts a new run on the session's last user message without inserting a\nnew one (retry after a failed run).",
+        "operationId": "retry_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendMessageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sessions/{id}/steer": {
+      "post": {
+        "tags": [],
+        "operationId": "steer_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SteerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SteerResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sessions/{id}/stream": {
       "get": {
         "tags": [],
@@ -1360,6 +1858,43 @@
           "total_count": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "AttachmentUploadResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "mime_type",
+          "size_bytes",
+          "is_image",
+          "created_at",
+          "url"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_image": {
+            "type": "boolean"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string"
           }
         }
       },
@@ -1633,15 +2168,70 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "filename",
+              "mime_type",
+              "size_bytes",
+              "type"
+            ],
+            "properties": {
+              "filename": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "mime_type": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "attachment"
+                ]
+              }
+            }
           }
         ]
       },
       "ContextConfig": {
         "type": "object",
         "properties": {
+          "compaction_percent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Compaction limit as a percentage of the model's context window,\ninstead of the fixed `compaction_threshold_tokens`. Takes precedence\nwhen set (1–100); the window comes from `context_window_tokens` or the\nprovider's reported window, falling back to the fixed threshold\n(default 100 000).",
+            "default": null,
+            "minimum": 0
+          },
           "compaction_threshold_tokens": {
-            "type": "integer",
-            "default": 100000,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Fixed compaction limit, in tokens. `None` when percent mode is active.",
+            "default": null,
+            "minimum": 0
+          },
+          "context_window_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Manual context-window override (tokens) for the context gauge, for\nproviders that do not expose their models' window (`limit.context`,\n`context_length`, `max_model_len`). None = use the provider's reported\nwindow, else the compaction threshold.",
+            "default": null,
             "minimum": 0
           }
         }
@@ -1661,6 +2251,12 @@
             "type": "string"
           },
           "notifier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notify_group": {
             "type": [
               "string",
               "null"
@@ -1687,6 +2283,16 @@
           "display_name"
         ],
         "properties": {
+          "avatar": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProfileAvatar"
+              }
+            ]
+          },
           "display_name": {
             "type": "string"
           },
@@ -1896,6 +2502,12 @@
             ]
           },
           "notifier_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notify_group": {
             "type": [
               "string",
               "null"
@@ -2124,6 +2736,20 @@
               "cookie_secure": false,
               "log_format": "compact",
               "session_ttl_days": 30
+            }
+          },
+          "uploads": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UploadsConfig"
+              }
+            ],
+            "default": {
+              "max_file_bytes": 10485760,
+              "max_files_per_message": 10,
+              "max_inline_text_bytes": 32768,
+              "max_inline_total_bytes": 65536,
+              "max_message_total_bytes": 26214400
             }
           }
         }
@@ -2778,6 +3404,71 @@
           "grpc"
         ]
       },
+      "ProfileAvatar": {
+        "type": "object",
+        "description": "Visual identity of a profile, stored as JSON in `profiles.avatar_json`.\nFrontend renders it with the `bot-avatars` package.",
+        "properties": {
+          "bot": {
+            "type": "string",
+            "description": "One of the 18 bot-avatars body types (default \"clover\").",
+            "default": ""
+          },
+          "bow_tie": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional body colour override (`#rrggbb`).",
+            "default": null
+          },
+          "face": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "eyes | mouth (default eyes).",
+            "default": null
+          },
+          "glasses": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "none | round | square | shades (default none).",
+            "default": null
+          },
+          "hat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "none | beret | beanie | party | crown (default none).",
+            "default": null
+          },
+          "headphones": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "shading": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "fabric | plastic | crisp | smooth | flat (default fabric).",
+            "default": null
+          }
+        }
+      },
       "ProfileConfig": {
         "type": "object",
         "properties": {
@@ -2788,7 +3479,9 @@
               }
             ],
             "default": {
-              "compaction_threshold_tokens": 100000
+              "compaction_percent": null,
+              "compaction_threshold_tokens": null,
+              "context_window_tokens": null
             }
           },
           "env": {
@@ -2843,6 +3536,7 @@
               }
             ],
             "default": {
+              "max_tool_iterations": null,
               "web_fetch": {
                 "args": [],
                 "command": "",
@@ -2908,6 +3602,17 @@
           "created_at"
         ],
         "properties": {
+          "avatar": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProfileAvatar",
+                "description": "Visual identity rendered by the `bot-avatars` package on the frontend."
+              }
+            ]
+          },
           "created_at": {
             "type": "string"
           },
@@ -2967,6 +3672,15 @@
           "id"
         ],
         "properties": {
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Context window in tokens, when the provider exposes it\n(`limit.context` on opencode-go, `context_length` on OpenRouter,\n`max_model_len` on vLLM).",
+            "minimum": 0
+          },
           "id": {
             "type": "string"
           },
@@ -2981,6 +3695,13 @@
               "string",
               "null"
             ]
+          },
+          "supports_vision": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the provider reports the model as vision-capable\n(`capabilities.vision` on Ollama, `input_modalities` on OpenRouter,\n`modalities.input` on opencode-go)."
           }
         }
       },
@@ -3070,6 +3791,78 @@
             "type": "string"
           }
         }
+      },
+      "QueueDrainResponse": {
+        "type": "object",
+        "required": [
+          "drained"
+        ],
+        "properties": {
+          "drained": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "QueueReorderRequest": {
+        "type": "object",
+        "required": [
+          "position"
+        ],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "format": "int64",
+            "description": "New 0-based index in the ordered queue."
+          }
+        }
+      },
+      "QueuedMessageRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "session_id",
+          "position",
+          "parts",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentPart"
+            }
+          },
+          "position": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RunActivity": {
+        "type": "string",
+        "description": "What the agent is currently doing in an active run, surfaced in the sessions\nlist for the UI status indicator.",
+        "enum": [
+          "thinking",
+          "searching",
+          "working",
+          "responding",
+          "compacting"
+        ]
       },
       "RunEventKind": {
         "oneOf": [
@@ -3313,6 +4106,15 @@
               "type"
             ],
             "properties": {
+              "duration_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "Server-measured wall-clock duration of the whole turn (user message ->\nfinal assistant response, all LLM calls and tool iterations included).\nAbsent on events persisted before this field existed.",
+                "minimum": 0
+              },
               "type": {
                 "type": "string",
                 "enum": [
@@ -3362,6 +4164,97 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A user message was injected into the active run (steering).",
+            "required": [
+              "message_id",
+              "type"
+            ],
+            "properties": {
+              "message_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "run_steered"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A user message was added to the durable per-session queue while a run was active.",
+            "required": [
+              "message_id",
+              "position",
+              "type"
+            ],
+            "properties": {
+              "message_id": {
+                "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "message_queued"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A queued message was dequeued to start the next run.",
+            "required": [
+              "message_id",
+              "position",
+              "type"
+            ],
+            "properties": {
+              "message_id": {
+                "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "message_dequeued"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The last queued message of the session was dequeued.",
+            "required": [
+              "message_id",
+              "position",
+              "type"
+            ],
+            "properties": {
+              "message_id": {
+                "type": "string"
+              },
+              "position": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "queue_drained"
+                ]
+              }
+            }
           }
         ]
       },
@@ -3375,6 +4268,14 @@
           "last_seq"
         ],
         "properties": {
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Wall-clock duration of the turn in milliseconds. Persisted by the server\nfor new runs; derived from `finished_at - started_at` for older runs."
+          },
           "error": {
             "type": [
               "string",
@@ -3402,6 +4303,11 @@
           },
           "session_id": {
             "type": "string"
+          },
+          "start_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sequence of the run's first persisted event (0 for legacy runs), so a\nclient can replay only this run with `after_seq = start_seq - 1`."
           },
           "started_at": {
             "type": "string"
@@ -3486,6 +4392,13 @@
             "items": {
               "$ref": "#/components/schemas/ContentPart"
             }
+          },
+          "queue": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Queue the message instead of failing with 409 when a run is active."
           }
         }
       },
@@ -3498,6 +4411,20 @@
         "properties": {
           "message_id": {
             "type": "string"
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "queued": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present when the message was queued for after the current run."
           },
           "run_id": {
             "type": "string"
@@ -3530,11 +4457,40 @@
           }
         }
       },
+      "SessionActivity": {
+        "type": "object",
+        "description": "Live activity snapshot of one session, pushed on the profile-wide SSE\nchannel (`GET /api/v1/events`) for UI indicators without polling.",
+        "required": [
+          "session_id",
+          "is_running"
+        ],
+        "properties": {
+          "activity": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunActivity"
+              }
+            ]
+          },
+          "is_running": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      },
       "SessionDetailResponse": {
         "type": "object",
         "required": [
           "session",
+          "profile_slug",
+          "estimated_context_tokens",
           "messages",
+          "runs",
           "latest_seq"
         ],
         "properties": {
@@ -3548,6 +4504,11 @@
               }
             ]
           },
+          "estimated_context_tokens": {
+            "type": "integer",
+            "description": "Estimated tokens of the active context (summary + messages since it),\nthe same estimate compaction thresholds compare against.",
+            "minimum": 0
+          },
           "latest_seq": {
             "type": "integer",
             "format": "int64"
@@ -3557,6 +4518,17 @@
             "items": {
               "$ref": "#/components/schemas/MessageRecord"
             }
+          },
+          "profile_slug": {
+            "type": "string",
+            "description": "Owning profile (the active one, or the fallback found cross-profile)."
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunRecord"
+            },
+            "description": "Every run (turn) of the session, oldest first. Clients map\n`MessageRecord.run_id` to `RunRecord.duration_ms` to render the final\nper-turn duration after a reload."
           },
           "session": {
             "$ref": "#/components/schemas/SessionRecord"
@@ -3606,8 +4578,26 @@
               "is_running"
             ],
             "properties": {
+              "activity": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RunActivity",
+                    "description": "What the agent is currently doing, when the session has an active run."
+                  }
+                ]
+              },
               "is_running": {
                 "type": "boolean"
+              },
+              "profile_slug": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Owning profile, when listed across profiles."
               }
             }
           }
@@ -3644,6 +4634,13 @@
               "string",
               "null"
             ]
+          },
+          "profile_slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Profile owning the session. Never stored in the per-profile state.db;\nset by the API layer when listing sessions across profiles."
           },
           "source": {
             "type": "string"
@@ -3831,6 +4828,41 @@
           }
         }
       },
+      "SteerRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ContentPart"
+            }
+          }
+        }
+      },
+      "SteerResponse": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "message_id"
+        ],
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        }
+      },
       "StorageHealthSummary": {
         "type": "object",
         "required": [
@@ -3973,6 +5005,15 @@
       "ToolsConfig": {
         "type": "object",
         "properties": {
+          "max_tool_iterations": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum number of LLM turns in the tool-calling loop (default 50).\n`None` uses the built-in default.",
+            "default": null,
+            "minimum": 0
+          },
           "web_fetch": {
             "oneOf": [
               {
@@ -4037,7 +5078,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Absent = unchanged, null or empty string = reset to profile default, string = set."
+          },
+          "notify_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent = unchanged, null or empty string = reset to \"Zhermex Crons\", string = set."
           },
           "notify_policy": {
             "oneOf": [
@@ -4073,6 +5122,28 @@
           }
         }
       },
+      "UpdateProfileRequest": {
+        "type": "object",
+        "properties": {
+          "avatar": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProfileAvatar",
+                "description": "Absent = unchanged, null = reset to the auto-derived avatar, object = set."
+              }
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateSessionRequest": {
         "type": "object",
         "properties": {
@@ -4093,6 +5164,46 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UploadsConfig": {
+        "type": "object",
+        "description": "File-upload limits for chat attachments (issue #28).",
+        "properties": {
+          "max_file_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum size of a single uploaded file.",
+            "default": 10485760,
+            "minimum": 0
+          },
+          "max_files_per_message": {
+            "type": "integer",
+            "description": "Maximum number of files attached to one message.",
+            "default": 10,
+            "minimum": 0
+          },
+          "max_inline_text_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum per-file size inlined as text into the LLM prompt.",
+            "default": 32768,
+            "minimum": 0
+          },
+          "max_inline_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum combined inlined size per message.",
+            "default": 65536,
+            "minimum": 0
+          },
+          "max_message_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Maximum combined size of all files attached to one message.",
+            "default": 26214400,
+            "minimum": 0
           }
         }
       },

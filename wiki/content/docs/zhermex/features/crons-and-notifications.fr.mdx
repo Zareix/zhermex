@@ -30,15 +30,16 @@ Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-ch
     "prompt": "Analyse les alertes remontées par le preflight et envoie un résumé concis.",
     "skills": ["homelab-ops"]
   },
-  "notify_policy": "on_error"
+  "notify_policy": "on_error",
+  "notify_group": "Alertes Homelab"
 }
 ```
 
 ## Notifications (Bark & webhooks personnalisés)
 
-Déclarez vos notifiers dans `config.yaml` (templates JSON avec `{{title | json}}`, `{{body | json}}`, `{{group | json}}` et URLs `${ENV_VAR}`) puis configurez vos préférences dans `profile.yaml` :
+Déclarez vos notifiers dans `config.yaml` (templates JSON avec `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, `{{url | json}}`, blocs conditionnels `{% if url %}, "url": {{url | json}}{% endif %}` et URLs `${ENV_VAR}`) puis configurez vos préférences dans `profile.yaml` :
 
-- **Politiques cron** : `never`, `on_error`, `on_output` ou `always`.
+- **Politiques & groupes cron** : `never`, `on_error`, `on_output` ou `always`, avec un champ optionnel `notify_group` par cron (défaut `"Zhermex Crons"`).
 - **Tours longs** : `notifications.on_long_run_secs` envoie une notification lorsqu'une réponse de chat dépasse le seuil configuré (ex : `60` secondes).
 - **Notifications directes** : l'agent peut envoyer une alerte proactive à tout moment via l'outil `notify`.
 - **Bouton de test** : testez votre notifier depuis `/settings` ou `POST /api/v1/notify/test`.

@@ -803,15 +803,75 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::CREATED);
-        let script_cron_id = serde_json::from_slice::<serde_json::Value>(
+        let created_cron: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(res.into_body(), usize::MAX)
                 .await
                 .unwrap(),
         )
-        .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        .unwrap();
+        assert!(created_cron["notify_group"].is_null());
+        let script_cron_id = created_cron["id"].as_str().unwrap().to_string();
+
+        // PATCH notify_group: set -> keep when omitted -> clear with explicit null
+        let res = app
+            .clone()
+            .oneshot(
+                Request::patch(format!("/api/v1/crons/{script_cron_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"notify_group": "Deals"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let patched: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(patched["notify_group"], "Deals");
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::patch(format!("/api/v1/crons/{script_cron_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"name": "Echo check renamed"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let patched: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(patched["notify_group"], "Deals");
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::patch(format!("/api/v1/crons/{script_cron_id}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"notify_group": null}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let patched: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(patched["notify_group"].is_null());
 
         let res = app
             .clone()

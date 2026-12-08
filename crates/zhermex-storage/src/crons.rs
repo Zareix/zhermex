@@ -123,6 +123,7 @@ pub struct CronRecord {
     pub payload: CronPayload,
     pub notify_policy: CronNotifyPolicy,
     pub notifier_name: Option<String>,
+    pub notify_group: Option<String>,
     pub next_run_at: Option<String>,
     pub last_run_at: Option<String>,
     pub last_status: Option<String>,
@@ -152,6 +153,7 @@ pub struct CreateCronInput {
     pub payload: CronPayload,
     pub notify_policy: CronNotifyPolicy,
     pub notifier_name: Option<String>,
+    pub notify_group: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -163,6 +165,7 @@ pub struct UpdateCronInput {
     pub payload: Option<CronPayload>,
     pub notify_policy: Option<CronNotifyPolicy>,
     pub notifier_name: Option<Option<String>>,
+    pub notify_group: Option<Option<String>>,
 }
 
 /// Validates a cron expression + IANA timezone and computes the next UTC run time.
@@ -254,14 +257,20 @@ impl ProfileStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let notify_group = input
+            .notify_group
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.execute(
             "INSERT INTO crons (
                 id, name, enabled, schedule, timezone, kind, payload_json,
-                notify_policy, notifier_name, next_run_at, last_run_at, last_status,
+                notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
                 created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, ?11, ?11)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?12)",
             params![
                 id,
                 name,
@@ -272,6 +281,7 @@ impl ProfileStore {
                 payload_json,
                 input.notify_policy.as_str(),
                 notifier,
+                notify_group,
                 next_run_at,
                 now,
             ],
@@ -288,6 +298,7 @@ impl ProfileStore {
             payload: input.payload,
             notify_policy: input.notify_policy,
             notifier_name: notifier,
+            notify_group,
             next_run_at,
             last_run_at: None,
             last_status: None,
@@ -301,7 +312,7 @@ impl ProfileStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, enabled, schedule, timezone, kind, payload_json,
-                        notify_policy, notifier_name, next_run_at, last_run_at, last_status,
+                        notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
                         created_at, updated_at
                  FROM crons ORDER BY created_at DESC",
             )
@@ -322,7 +333,7 @@ impl ProfileStore {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
             "SELECT id, name, enabled, schedule, timezone, kind, payload_json,
-                    notify_policy, notifier_name, next_run_at, last_run_at, last_status,
+                    notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
                     created_at, updated_at
              FROM crons WHERE id = ?1",
             params![id],
@@ -371,6 +382,14 @@ impl ProfileStore {
                 .map(str::to_string),
             None => existing.notifier_name,
         };
+        let notify_group = match patch.notify_group {
+            Some(opt) => opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            None => existing.notify_group,
+        };
 
         let now_dt = Utc::now();
         let next_dt = compute_next_run(&schedule, &timezone, now_dt)?;
@@ -390,8 +409,8 @@ impl ProfileStore {
             "UPDATE crons
              SET name = ?1, enabled = ?2, schedule = ?3, timezone = ?4, kind = ?5,
                  payload_json = ?6, notify_policy = ?7, notifier_name = ?8,
-                 next_run_at = ?9, updated_at = ?10
-             WHERE id = ?11",
+                 notify_group = ?9, next_run_at = ?10, updated_at = ?11
+             WHERE id = ?12",
             params![
                 name,
                 if enabled { 1 } else { 0 },
@@ -401,6 +420,7 @@ impl ProfileStore {
                 payload_json,
                 notify_policy.as_str(),
                 notifier_name,
+                notify_group,
                 next_run_at,
                 now,
                 id,
@@ -425,7 +445,7 @@ impl ProfileStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, enabled, schedule, timezone, kind, payload_json,
-                        notify_policy, notifier_name, next_run_at, last_run_at, last_status,
+                        notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
                         created_at, updated_at
                  FROM crons
                  WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
@@ -600,11 +620,12 @@ fn map_cron_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CronRecord> {
         payload,
         notify_policy: CronNotifyPolicy::from_db(&notify_str),
         notifier_name: row.get(8)?,
-        next_run_at: row.get(9)?,
-        last_run_at: row.get(10)?,
-        last_status: row.get(11)?,
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
+        notify_group: row.get(9)?,
+        next_run_at: row.get(10)?,
+        last_run_at: row.get(11)?,
+        last_status: row.get(12)?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
     })
 }
 
@@ -635,10 +656,12 @@ mod tests {
                 },
                 notify_policy: CronNotifyPolicy::OnOutput,
                 notifier_name: Some("bark".to_string()),
+                notify_group: Some("Deals".to_string()),
             })
             .unwrap();
         assert!(created.next_run_at.is_some());
         assert_eq!(created.kind, CronKind::Prompt);
+        assert_eq!(created.notify_group.as_deref(), Some("Deals"));
 
         let paused = store
             .update_cron(
@@ -652,6 +675,19 @@ mod tests {
             .unwrap();
         assert!(!paused.enabled);
         assert!(paused.next_run_at.is_none());
+        assert_eq!(paused.notify_group.as_deref(), Some("Deals"));
+
+        let cleared = store
+            .update_cron(
+                &created.id,
+                UpdateCronInput {
+                    notify_group: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(cleared.notify_group.is_none());
 
         let run = store.start_cron_run(&created.id, None, None).unwrap();
         store
@@ -673,5 +709,48 @@ mod tests {
 
         assert!(store.delete_cron(&created.id).unwrap());
         assert!(store.list_crons().unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_legacy_crons_table_without_notify_group() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE crons (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    schedule TEXT NOT NULL,
+                    timezone TEXT NOT NULL DEFAULT 'UTC',
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    notify_policy TEXT NOT NULL DEFAULT 'on_error',
+                    notifier_name TEXT,
+                    next_run_at TEXT,
+                    last_run_at TEXT,
+                    last_status TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO crons (
+                    id, name, enabled, schedule, timezone, kind, payload_json,
+                    notify_policy, notifier_name, next_run_at, last_run_at, last_status,
+                    created_at, updated_at
+                ) VALUES (
+                    'legacy-1', 'Legacy', 1, '0 8 * * *', 'UTC', 'script',
+                    '{\"kind\":\"script\",\"command\":\"echo hi\",\"cwd\":null}',
+                    'on_error', NULL, NULL, NULL, NULL,
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+                );",
+            )
+            .unwrap();
+        }
+
+        let store = ProfileStore::open(&db_path).unwrap();
+        let cron = store.get_cron("legacy-1").unwrap().unwrap();
+        assert_eq!(cron.name, "Legacy");
+        assert!(cron.notify_group.is_none());
     }
 }

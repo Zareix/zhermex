@@ -194,7 +194,7 @@ export function CronDetailScreen({ route }: CronDetailScreenProps) {
                     {`${cron.kind.toUpperCase()} · ${cron.enabled ? 'ACTIVE' : 'PAUSED'}`}
                   </Text>
                   <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text">
-                    {`Notify: ${cron.notify_policy}`}
+                    {`Notify: ${cron.notify_policy}${cron.notify_group ? ` · ${cron.notify_group}` : ''}`}
                   </Text>
                 </View>
 

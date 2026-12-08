@@ -249,6 +249,7 @@ impl ProfileStore {
                 payload_json TEXT NOT NULL,
                 notify_policy TEXT NOT NULL DEFAULT 'on_error',
                 notifier_name TEXT,
+                notify_group TEXT,
                 next_run_at TEXT,
                 last_run_at TEXT,
                 last_status TEXT,
@@ -369,6 +370,11 @@ impl ProfileStore {
             "runs",
             "start_seq",
             "ALTER TABLE runs ADD COLUMN start_seq INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            "crons",
+            "notify_group",
+            "ALTER TABLE crons ADD COLUMN notify_group TEXT",
         )?;
         Ok(())
     }

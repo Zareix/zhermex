@@ -30,15 +30,16 @@ Spawns a dedicated detached agent session (`source: "cron"`) with optional pre-l
     "prompt": "Analyze the alerts reported by preflight and send a concise summary.",
     "skills": ["homelab-ops"]
   },
-  "notify_policy": "on_error"
+  "notify_policy": "on_error",
+  "notify_group": "Homelab Alerts"
 }
 ```
 
 ## Notifications (Bark & custom webhooks)
 
-Configure one or more webhook notifiers in `config.yaml` (using JSON body templates with `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, and `${ENV_VAR}` URLs) and set defaults in `profile.yaml`:
+Configure one or more webhook notifiers in `config.yaml` (using JSON body templates with `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, `{{url | json}}`, conditional blocks like `{% if url %}, "url": {{url | json}}{% endif %}`, and `${ENV_VAR}` URLs) and set defaults in `profile.yaml`:
 
-- **Cron policies**: `never`, `on_error`, `on_output`, or `always`.
+- **Cron policies & groups**: `never`, `on_error`, `on_output`, or `always`, with an optional per-cron `notify_group` (defaults to `"Zhermex Crons"`).
 - **Long-running turns**: `notifications.on_long_run_secs` notifies you automatically when an interactive chat turn runs longer than the configured threshold (e.g. `60` seconds).
 - **Direct agent notifications**: the agent can send proactive alerts at any time via the `notify` tool.
 - **Test button**: test your notifier from `/settings` or `POST /api/v1/notify/test`.

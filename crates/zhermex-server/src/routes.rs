@@ -869,15 +869,14 @@ pub struct UpdateProfileRequest {
     pub avatar: Option<Option<ProfileAvatar>>,
 }
 
-fn deserialize_double_option<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<ProfileAvatar>>, D::Error>
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
     // Absent field never reaches a non-default deserializer; with
     // #[serde(default)] absent = None (outer) and null = Some(None).
-    Ok(Some(Option::<ProfileAvatar>::deserialize(deserializer)?))
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
 #[utoipa::path(
@@ -2455,6 +2454,8 @@ pub struct CreateCronRequest {
     pub notify_policy: CronNotifyPolicy,
     #[serde(default)]
     pub notifier_name: Option<String>,
+    #[serde(default)]
+    pub notify_group: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -2479,8 +2480,12 @@ pub struct UpdateCronRequest {
     pub payload: Option<CronPayload>,
     #[serde(default)]
     pub notify_policy: Option<CronNotifyPolicy>,
-    #[serde(default)]
-    pub notifier_name: Option<String>,
+    /// Absent = unchanged, null or empty string = reset to profile default, string = set.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub notifier_name: Option<Option<String>>,
+    /// Absent = unchanged, null or empty string = reset to "Zhermex Crons", string = set.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub notify_group: Option<Option<String>>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -2529,6 +2534,7 @@ async fn create_cron(
         payload: req.payload,
         notify_policy: req.notify_policy,
         notifier_name: req.notifier_name,
+        notify_group: req.notify_group,
     })?;
     Ok((StatusCode::CREATED, Json(cron)))
 }
@@ -2572,14 +2578,20 @@ async fn update_cron(
     Json(req): Json<UpdateCronRequest>,
 ) -> Result<Json<CronRecord>, ApiError> {
     let store = state.profile_store(&auth.active_profile.slug).await?;
-    let notifier_patch = req.notifier_name.map(|s| {
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    });
+    let normalize_patch = |field: Option<Option<String>>| {
+        field.map(|opt| {
+            opt.and_then(|s| {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            })
+        })
+    };
+    let notifier_patch = normalize_patch(req.notifier_name);
+    let notify_group_patch = normalize_patch(req.notify_group);
     let updated = store
         .update_cron(
             &id,
@@ -2591,6 +2603,7 @@ async fn update_cron(
                 payload: req.payload,
                 notify_policy: req.notify_policy,
                 notifier_name: notifier_patch,
+                notify_group: notify_group_patch,
             },
         )?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("cron '{id}' not found"))))?;
