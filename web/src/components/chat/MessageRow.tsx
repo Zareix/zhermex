@@ -115,7 +115,12 @@ export const MessageRow = memo(function MessageRow({
               </BubbleContent>
             </Bubble>
           )}
-          {(text || turnDuration) && (
+          {attachmentParts.length > 0 && (
+            <div className="flex flex-col items-start gap-2">
+              <MessageAttachments parts={attachmentParts} variant="assistant" />
+            </div>
+          )}
+          {(text || attachmentParts.length > 0 || turnDuration) && (
             <MessageFooter className="gap-1 tabular-nums">
               {turnDuration && (
                 <TurnDurationFooter

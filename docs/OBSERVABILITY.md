@@ -97,6 +97,8 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | `attachment.uploaded` | `info` | `request_id`, `profile`, `user_id`, `attachment_id`, `mime_type`, `size_bytes` |
 | `attachment.deleted` | `info` | `request_id`, `profile`, `user_id`, `attachment_id` |
 | `attachment.rejected` | `warn` | `request_id`, `profile`, `user_id`, `reason` (`too_large` \| `missing_file_field` \| `empty_file`), `mime_type`, `size_bytes` |
+| `assistant_media.attached` | `info` | `profile`, `session_id`, `attachment_id`, `mime_type`, `size_bytes` |
+| `assistant_media.rejected` | `warn` | `profile`, `session_id`, `reason` (`not_found` \| `path_not_allowed` \| `not_a_file` \| `empty_file` \| `too_large` \| `too_many_files` \| `message_total_too_large` \| `import_failed`) |
 
 ### Authentification & Profils
 

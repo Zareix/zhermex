@@ -154,6 +154,11 @@ impl<'a> ContextBuilder<'a> {
             chrono::Utc::now().format("%Y-%m-%d")
         ));
 
+        sections.push(format!(
+            "<media_attachments>\nTo attach a file or image you generated or produced to a reply, emit a `MEDIA:<path>` line on its own line (outside any code block), e.g. `MEDIA:chart.png` or `MEDIA:/tmp/chart.png`.\nPaths must be inside this profile workspace ({}) or `/tmp`; files saved anywhere else are NOT attached. Always save or copy the file into the workspace (preferred) or `/tmp` before emitting the line.\nRelative paths are resolved against the workspace. Multiple `MEDIA:` lines may be emitted in one response, one per file.\n</media_attachments>",
+            self.layout.workspace_dir().display()
+        ));
+
         Ok(sections.join("\n\n"))
     }
 
@@ -214,6 +219,37 @@ mod tests {
         assert!(prompt.contains("<user_context>"));
         assert!(prompt.contains("`nixos-ops`: Manage NixOS flakes safely"));
         assert!(prompt.contains("Profile: default"));
+    }
+
+    #[test]
+    fn system_prompt_documents_media_attachments() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        home.ensure_initialized().unwrap();
+        let profile = home.profile("default").unwrap();
+        let cfg = profile.ensure_initialized().unwrap();
+
+        let builder = ContextBuilder::new(&profile, &cfg);
+        let prompt = builder.build_system_prompt().unwrap();
+
+        assert!(prompt.contains("<media_attachments>"));
+        assert!(prompt.contains("MEDIA:"));
+        assert!(prompt.contains(&profile.workspace_dir().display().to_string()));
+        assert!(prompt.contains("`/tmp`"));
+    }
+
+    #[test]
+    fn system_prompt_is_deterministic_per_profile() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        home.ensure_initialized().unwrap();
+        let profile = home.profile("default").unwrap();
+        let cfg = profile.ensure_initialized().unwrap();
+
+        let builder = ContextBuilder::new(&profile, &cfg);
+        let first = builder.build_system_prompt().unwrap();
+        let second = builder.build_system_prompt().unwrap();
+        assert_eq!(first, second);
     }
 
     #[test]

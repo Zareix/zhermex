@@ -1,8 +1,9 @@
 //! Chat file uploads (issue #28): upload draft attachments, stream them to the
 //! LLM with per-message inline limits, and serve/delete them per profile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path as FsPath;
+use std::path::PathBuf;
 
 use axum::Json;
 use axum::body::Body;
@@ -11,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use utoipa::ToSchema;
 use uuid::Uuid;
 use zhermex_core::ZhermexError;
@@ -479,6 +480,383 @@ pub fn validate_and_normalize_parts(
     Ok((normalized, unique_ids))
 }
 
+/// Result of parsing an assistant response for Hermes-style `MEDIA:<path>`
+/// directives: the text with directives removed, the imported attachment parts,
+/// and the new attachment ids (in message order).
+#[derive(Debug, Default)]
+pub struct ExtractedAssistantMedia {
+    pub cleaned_text: String,
+    pub attachments: Vec<ContentPart>,
+    pub attachment_ids: Vec<String>,
+}
+
+/// Canonical roots an assistant `MEDIA:` directive may reference: the profile
+/// workspace, the OS temp dir, and (on Unix) `/tmp`. Missing roots are skipped
+/// rather than treated as an error.
+fn allowed_media_roots(layout: &ProfileLayout) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(workspace) = std::fs::canonicalize(layout.workspace_dir())
+        && !roots.contains(&workspace)
+    {
+        roots.push(workspace);
+    }
+    if let Ok(temp) = std::fs::canonicalize(std::env::temp_dir())
+        && !roots.contains(&temp)
+    {
+        roots.push(temp);
+    }
+    #[cfg(unix)]
+    {
+        // macOS resolves `/tmp` to `/private/tmp` while `temp_dir()` is under
+        // `/var/folders/...`, so keep both explicitly.
+        if let Ok(tmp) = std::fs::canonicalize("/tmp")
+            && !roots.contains(&tmp)
+        {
+            roots.push(tmp);
+        }
+    }
+    roots
+}
+
+/// Detect the start of a Markdown fenced code block on a line (leading
+/// whitespace already trimmed): 3+ backticks or tildes. Returns the fence char
+/// and its run length.
+fn opening_fence(trimmed_start: &str) -> Option<(char, usize)> {
+    let first = trimmed_start.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed_start.chars().take_while(|c| *c == first).count();
+    if count < 3 {
+        return None;
+    }
+    // CommonMark: backtick fence info strings cannot contain backticks
+    // (otherwise the line is an inline code span like ```` ```foo``` ````).
+    if first == '`' && trimmed_start[count..].contains('`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+/// A closing fence is a run of >= `fence_len` occurrences of the same char,
+/// optionally followed by whitespace only. `trimmed_start` is already trimmed.
+fn is_closing_fence(trimmed_start: &str, fence_char: char, fence_len: usize) -> bool {
+    let count = trimmed_start
+        .chars()
+        .take_while(|c| *c == fence_char)
+        .count();
+    if count < fence_len {
+        return false;
+    }
+    // Fence chars are ASCII, so `count` is a valid byte offset.
+    trimmed_start[count..].trim().is_empty()
+}
+
+/// Strips one matching pair of surrounding `"..."`, `'...'` or `` `...` ``.
+fn strip_surrounding_delimiters(s: &str) -> Option<&str> {
+    if s.len() < 2 {
+        return None;
+    }
+    for delim in ['"', '\'', '`'] {
+        if s.starts_with(delim) && s.ends_with(delim) {
+            return Some(&s[1..s.len() - 1]);
+        }
+    }
+    None
+}
+
+/// URL-style directives are never imported as local files; the line is kept.
+fn is_unhandled_media_url(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("data:")
+        || lower.starts_with("file://")
+}
+
+/// Rejects a `MEDIA:` directive while keeping the original line. Only opaque
+/// metadata is logged — never the path or filename (PII).
+fn reject_media(layout: &ProfileLayout, session_id: &str, reason: &'static str) {
+    tracing::warn!(
+        event = "assistant_media.rejected",
+        profile = %layout.slug(),
+        session_id = %session_id,
+        reason,
+        "assistant_media.rejected"
+    );
+}
+
+/// Copies a canonical local file into the profile uploads dir, enforcing the
+/// per-file and remaining-total byte limits while streaming (guards against a
+/// file that grows between `metadata()` and the copy). Registers the DB row and
+/// returns the attachment part.
+async fn import_local_media_file(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    session_id: &str,
+    canonical_path: &FsPath,
+    max_file_bytes: u64,
+    remaining_total_bytes: u64,
+) -> zhermex_core::Result<ContentPart> {
+    let uploads_dir = layout.uploads_dir();
+    tokio::fs::create_dir_all(&uploads_dir).await?;
+
+    let filename = sanitize_filename(
+        canonical_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(""),
+    );
+    let temp_path = uploads_dir.join(format!(".media-{}.part", Uuid::now_v7()));
+    let mut src = tokio::fs::File::open(canonical_path).await?;
+    let mut out = tokio::fs::File::create(&temp_path).await?;
+
+    let mut head = [0u8; MAGIC_SNIFF_LEN];
+    let mut head_len = 0usize;
+    let mut hasher = Sha256::new();
+    let mut size_bytes: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    loop {
+        let n = src.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        size_bytes = size_bytes.saturating_add(n as u64);
+        if size_bytes > max_file_bytes || size_bytes > remaining_total_bytes {
+            drop(out);
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(ZhermexError::Validation(
+                "assistant media exceeds the configured limits".to_string(),
+            ));
+        }
+        if head_len < MAGIC_SNIFF_LEN {
+            let take = (MAGIC_SNIFF_LEN - head_len).min(n);
+            head[head_len..head_len + take].copy_from_slice(&buf[..take]);
+            head_len += take;
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n]).await?;
+    }
+
+    if size_bytes == 0 {
+        drop(out);
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(ZhermexError::Validation(
+            "assistant media file is empty".to_string(),
+        ));
+    }
+
+    out.flush().await?;
+    drop(out);
+
+    let mime_type = resolve_mime(&head[..head_len], &filename, None);
+    let sha256_hex = hex::encode(hasher.finalize());
+    let id = Uuid::now_v7().to_string();
+    let final_path = uploads_dir.join(&id);
+    tokio::fs::rename(&temp_path, &final_path).await?;
+
+    let record = match store.insert_attachment(
+        &id,
+        Some(session_id),
+        &filename,
+        &mime_type,
+        size_bytes,
+        &id,
+        &sha256_hex,
+    ) {
+        Ok(record) => record,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&final_path).await;
+            return Err(err);
+        }
+    };
+
+    tracing::info!(
+        event = "assistant_media.attached",
+        profile = %layout.slug(),
+        session_id = %session_id,
+        attachment_id = %record.id,
+        mime_type = %record.mime_type,
+        size_bytes = record.size_bytes,
+        "assistant_media.attached"
+    );
+
+    Ok(ContentPart::Attachment {
+        id: record.id,
+        filename: record.filename,
+        mime_type: record.mime_type,
+        size_bytes: record.size_bytes,
+    })
+}
+
+/// Extracts Hermes-style `MEDIA:<path>` directives from an assistant response,
+/// imports each allowed local file as a profile attachment, and returns the
+/// cleaned text plus the new attachment parts.
+pub async fn extract_assistant_media_directives(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    session_id: &str,
+    raw_text: &str,
+    limits: &UploadsConfig,
+) -> ExtractedAssistantMedia {
+    let roots = allowed_media_roots(layout);
+    extract_assistant_media_directives_with_roots(
+        store, layout, session_id, raw_text, limits, &roots,
+    )
+    .await
+}
+
+/// Same as [`extract_assistant_media_directives`] but with explicit allowed
+/// roots (exposed for deterministic tests of containment/rejection).
+pub async fn extract_assistant_media_directives_with_roots(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    session_id: &str,
+    raw_text: &str,
+    limits: &UploadsConfig,
+    allowed_roots: &[PathBuf],
+) -> ExtractedAssistantMedia {
+    let mut extracted = ExtractedAssistantMedia::default();
+    let mut surviving: Vec<&str> = Vec::new();
+    let mut imported_paths: HashSet<PathBuf> = HashSet::new();
+    let mut total_bytes: u64 = 0;
+    let mut stripped_any = false;
+    let mut fence: Option<(char, usize)> = None;
+    let max_file_bytes = limits.max_file_bytes.max(1);
+    let max_files = limits.max_files_per_message;
+
+    for line in raw_text.split('\n') {
+        let trimmed_start = line.trim_start();
+
+        // Inside a fenced block: only a matching closing fence toggles state,
+        // and no line is ever treated as a directive.
+        if let Some((fence_char, fence_len)) = fence {
+            if is_closing_fence(trimmed_start, fence_char, fence_len) {
+                fence = None;
+            }
+            surviving.push(line);
+            continue;
+        }
+        if let Some(opened) = opening_fence(trimmed_start) {
+            fence = Some(opened);
+            surviving.push(line);
+            continue;
+        }
+
+        let trimmed = line.trim();
+        let Some(rest_raw) = trimmed.strip_prefix("MEDIA:") else {
+            surviving.push(line);
+            continue;
+        };
+
+        let mut rest = rest_raw.trim();
+        if let Some(inner) = strip_surrounding_delimiters(rest) {
+            rest = inner.trim();
+        }
+
+        if rest.is_empty() || is_unhandled_media_url(rest) {
+            surviving.push(line);
+            continue;
+        }
+
+        let candidate = if FsPath::new(rest).is_absolute() {
+            PathBuf::from(rest)
+        } else {
+            layout.workspace_dir().join(rest)
+        };
+        let canonical = match tokio::fs::canonicalize(&candidate).await {
+            Ok(path) => path,
+            Err(_) => {
+                reject_media(layout, session_id, "not_found");
+                surviving.push(line);
+                continue;
+            }
+        };
+
+        if !allowed_roots.iter().any(|root| canonical.starts_with(root)) {
+            reject_media(layout, session_id, "path_not_allowed");
+            surviving.push(line);
+            continue;
+        }
+
+        // A path emitted twice in the same response is imported once; the
+        // duplicate directive line is still removed.
+        if imported_paths.contains(&canonical) {
+            stripped_any = true;
+            continue;
+        }
+
+        if extracted.attachments.len() >= max_files {
+            reject_media(layout, session_id, "too_many_files");
+            surviving.push(line);
+            continue;
+        }
+
+        let meta = match tokio::fs::metadata(&canonical).await {
+            Ok(meta) => meta,
+            Err(_) => {
+                reject_media(layout, session_id, "not_found");
+                surviving.push(line);
+                continue;
+            }
+        };
+        if !meta.is_file() {
+            reject_media(layout, session_id, "not_a_file");
+            surviving.push(line);
+            continue;
+        }
+        if meta.len() == 0 {
+            reject_media(layout, session_id, "empty_file");
+            surviving.push(line);
+            continue;
+        }
+        if meta.len() > max_file_bytes {
+            reject_media(layout, session_id, "too_large");
+            surviving.push(line);
+            continue;
+        }
+        if total_bytes.saturating_add(meta.len()) > limits.max_message_total_bytes {
+            reject_media(layout, session_id, "message_total_too_large");
+            surviving.push(line);
+            continue;
+        }
+
+        let remaining_total_bytes = limits.max_message_total_bytes.saturating_sub(total_bytes);
+        match import_local_media_file(
+            store,
+            layout,
+            session_id,
+            &canonical,
+            max_file_bytes,
+            remaining_total_bytes,
+        )
+        .await
+        {
+            Ok(part) => {
+                if let ContentPart::Attachment { id, size_bytes, .. } = &part {
+                    total_bytes = total_bytes.saturating_add(*size_bytes);
+                    extracted.attachment_ids.push(id.clone());
+                }
+                extracted.attachments.push(part);
+                imported_paths.insert(canonical);
+                stripped_any = true;
+            }
+            Err(_) => {
+                reject_media(layout, session_id, "import_failed");
+                surviving.push(line);
+            }
+        }
+    }
+
+    extracted.cleaned_text = if stripped_any {
+        surviving.join("\n").trim_end().to_string()
+    } else {
+        raw_text.to_string()
+    };
+    extracted
+}
+
 /// Replaces every `Attachment` part of each message with LLM-ready content:
 /// a path reference, an inlined text block, or a base64 data URL for safe
 /// raster images. Purely transient — the DB rows are never mutated.
@@ -504,6 +882,16 @@ pub async fn hydrate_messages_for_llm(
                     mime_type,
                     size_bytes,
                 } => {
+                    // Assistant turns keep only a concise marker: never re-read
+                    // disk, inline images, or dump file contents into history.
+                    if msg.role == zhermex_core::traits::MessageRole::Assistant {
+                        hydrated.push(ContentPart::Text {
+                            text: format!(
+                                "[Attached media: \"{filename}\" ({mime_type}, {size_bytes} bytes)]"
+                            ),
+                        });
+                        continue;
+                    }
                     let rec = store.get_attachment(&id).ok().flatten();
                     let path = match &rec {
                         Some(r) => uploads_dir.join(&r.storage_name),
@@ -1718,6 +2106,289 @@ mod api_tests {
         match &out[0].parts[0] {
             ContentPart::Text { text } => {
                 assert!(text.contains("no longer available on disk"), "{text}");
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
+
+    // ---- assistant MEDIA: directives ----
+
+    async fn media_setup() -> (TempDir, ProfileStore, ProfileLayout, String) {
+        let (dir, store, layout) = hydr_setup().await;
+        std::fs::create_dir_all(layout.workspace_dir()).unwrap();
+        let session = store.create_session("test", "api").unwrap();
+        (dir, store, layout, session.id)
+    }
+
+    #[tokio::test]
+    async fn extract_media_imports_workspace_image_absolute_and_relative() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let img_path = layout.workspace_dir().join("chart.png");
+        std::fs::write(&img_path, PNG_BYTES).unwrap();
+        let limits = UploadsConfig::default();
+
+        let raw = format!("Here is the chart:\nMEDIA:{}\nDone.", img_path.display());
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, &raw, &limits).await;
+        assert_eq!(extracted.attachments.len(), 1);
+        assert_eq!(extracted.attachment_ids.len(), 1);
+        assert!(!extracted.cleaned_text.contains("MEDIA:"));
+        assert_eq!(extracted.cleaned_text, "Here is the chart:\nDone.");
+        match &extracted.attachments[0] {
+            ContentPart::Attachment {
+                filename,
+                mime_type,
+                ..
+            } => {
+                assert_eq!(filename, "chart.png");
+                assert_eq!(mime_type, "image/png");
+            }
+            other => panic!("expected attachment, got {other:?}"),
+        }
+        let id = &extracted.attachment_ids[0];
+        assert!(store.get_attachment(id).unwrap().is_some());
+        assert!(layout.uploads_dir().join(id).exists());
+
+        // Relative paths resolve against the profile workspace dir.
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, "MEDIA:chart.png", &limits)
+                .await;
+        assert_eq!(extracted.attachments.len(), 1);
+        assert!(extracted.cleaned_text.is_empty());
+    }
+
+    #[tokio::test]
+    async fn extract_media_imports_from_temp_dir() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("note.txt");
+        std::fs::write(&path, b"hello").unwrap();
+        let limits = UploadsConfig::default();
+
+        let raw = format!("MEDIA:{}", path.display());
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, &raw, &limits).await;
+        assert_eq!(extracted.attachments.len(), 1);
+        match &extracted.attachments[0] {
+            ContentPart::Attachment { mime_type, .. } => assert_eq!(mime_type, "text/plain"),
+            other => panic!("expected attachment, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn extract_media_rejects_paths_outside_allowed_roots() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let allowed = tempdir().unwrap();
+        let sibling = tempdir().unwrap();
+        let allowed_file = allowed.path().join("ok.txt");
+        std::fs::write(&allowed_file, b"ok").unwrap();
+        let outside_file = sibling.path().join("nope.txt");
+        std::fs::write(&outside_file, b"nope").unwrap();
+
+        let roots = vec![
+            std::fs::canonicalize(layout.workspace_dir()).unwrap(),
+            std::fs::canonicalize(allowed.path()).unwrap(),
+        ];
+        let limits = UploadsConfig::default();
+
+        let raw = format!("MEDIA:{}", outside_file.display());
+        let extracted = extract_assistant_media_directives_with_roots(
+            &store, &layout, &sid, &raw, &limits, &roots,
+        )
+        .await;
+        assert!(extracted.attachments.is_empty());
+        assert_eq!(extracted.cleaned_text, raw);
+
+        let raw = format!("MEDIA:{}", allowed_file.display());
+        let extracted = extract_assistant_media_directives_with_roots(
+            &store, &layout, &sid, &raw, &limits, &roots,
+        )
+        .await;
+        assert_eq!(extracted.attachments.len(), 1);
+        assert!(extracted.cleaned_text.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn extract_media_rejects_symlink_escaping_allowed_roots() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let allowed = tempdir().unwrap();
+        let link = allowed.path().join("escape.txt");
+        std::os::unix::fs::symlink("/etc/hosts", &link).unwrap();
+
+        let roots = vec![
+            std::fs::canonicalize(layout.workspace_dir()).unwrap(),
+            std::fs::canonicalize(allowed.path()).unwrap(),
+        ];
+        let limits = UploadsConfig::default();
+        let raw = format!("MEDIA:{}", link.display());
+        let extracted = extract_assistant_media_directives_with_roots(
+            &store, &layout, &sid, &raw, &limits, &roots,
+        )
+        .await;
+        assert!(extracted.attachments.is_empty());
+        assert_eq!(extracted.cleaned_text, raw);
+    }
+
+    #[tokio::test]
+    async fn extract_media_ignores_fenced_code_blocks() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let img = layout.workspace_dir().join("real.png");
+        std::fs::write(&img, PNG_BYTES).unwrap();
+        let limits = UploadsConfig::default();
+
+        let raw = format!(
+            "```\nMEDIA:{p}\n```\n~~~text\nMEDIA:{p}\n~~~\nMEDIA:{p}",
+            p = img.display()
+        );
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, &raw, &limits).await;
+        // Only the directive outside the fences is imported.
+        assert_eq!(extracted.attachments.len(), 1);
+        assert_eq!(extracted.cleaned_text.matches("MEDIA:").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn extract_media_accepts_quotes_backticks_and_spaces() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let spaced = layout.workspace_dir().join("with spaces.png");
+        std::fs::write(&spaced, PNG_BYTES).unwrap();
+        let plain = layout.workspace_dir().join("file.png");
+        std::fs::write(&plain, PNG_BYTES).unwrap();
+        let quoted = layout.workspace_dir().join("quote.png");
+        std::fs::write(&quoted, PNG_BYTES).unwrap();
+        let limits = UploadsConfig::default();
+
+        let raw = format!(
+            "MEDIA: \"{}\"\nMEDIA: `{}`\nMEDIA:'{}'",
+            spaced.display(),
+            plain.display(),
+            quoted.display()
+        );
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, &raw, &limits).await;
+        assert_eq!(extracted.attachments.len(), 3);
+        assert!(extracted.cleaned_text.is_empty());
+    }
+
+    #[tokio::test]
+    async fn extract_media_deduplicates_identical_paths() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let img = layout.workspace_dir().join("dup.png");
+        std::fs::write(&img, PNG_BYTES).unwrap();
+        let limits = UploadsConfig::default();
+
+        let raw = format!("MEDIA:{p}\nMEDIA:{p}", p = img.display());
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, &raw, &limits).await;
+        assert_eq!(extracted.attachments.len(), 1);
+        assert_eq!(extracted.attachment_ids.len(), 1);
+        assert!(extracted.cleaned_text.is_empty());
+    }
+
+    #[tokio::test]
+    async fn extract_media_keeps_line_when_missing_empty_or_too_large() {
+        let (_dir, store, layout, sid) = media_setup().await;
+
+        // Missing file.
+        let missing = layout.workspace_dir().join("missing.png");
+        let raw = format!("MEDIA:{}", missing.display());
+        let extracted = extract_assistant_media_directives(
+            &store,
+            &layout,
+            &sid,
+            &raw,
+            &UploadsConfig::default(),
+        )
+        .await;
+        assert!(extracted.attachments.is_empty());
+        assert_eq!(extracted.cleaned_text, raw);
+
+        // Empty file.
+        let empty = layout.workspace_dir().join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        let raw = format!("MEDIA:{}", empty.display());
+        let extracted = extract_assistant_media_directives(
+            &store,
+            &layout,
+            &sid,
+            &raw,
+            &UploadsConfig::default(),
+        )
+        .await;
+        assert!(extracted.attachments.is_empty());
+        assert_eq!(extracted.cleaned_text, raw);
+
+        // Larger than the per-file limit.
+        let big = layout.workspace_dir().join("big.png");
+        std::fs::write(&big, b"12345678").unwrap();
+        let small_limits = UploadsConfig {
+            max_file_bytes: 4,
+            ..UploadsConfig::default()
+        };
+        let raw = format!("MEDIA:{}", big.display());
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, &raw, &small_limits).await;
+        assert!(extracted.attachments.is_empty());
+        assert_eq!(extracted.cleaned_text, raw);
+    }
+
+    #[tokio::test]
+    async fn extract_media_ignores_url_schemes_and_bare_directive() {
+        let (_dir, store, layout, sid) = media_setup().await;
+        let limits = UploadsConfig::default();
+        let raw = "MEDIA:https://example.com/x.png\nMEDIA:data:image/png;base64,AAAA\nMEDIA:";
+        let extracted =
+            extract_assistant_media_directives(&store, &layout, &sid, raw, &limits).await;
+        assert!(extracted.attachments.is_empty());
+        assert_eq!(extracted.cleaned_text, raw);
+    }
+
+    #[tokio::test]
+    async fn hydrate_assistant_image_emits_short_marker_only() {
+        let (_dir, store, layout) = hydr_setup().await;
+        std::fs::create_dir_all(layout.uploads_dir()).unwrap();
+        std::fs::write(layout.uploads_dir().join("a1.bin"), PNG_BYTES).unwrap();
+        store
+            .insert_attachment(
+                "a1",
+                None,
+                "pixel.png",
+                "image/png",
+                PNG_BYTES.len() as u64,
+                "a1.bin",
+                "h",
+            )
+            .unwrap();
+
+        let messages = vec![ChatMessage {
+            role: zhermex_core::traits::MessageRole::Assistant,
+            parts: vec![ContentPart::Attachment {
+                id: "a1".to_string(),
+                filename: "pixel.png".to_string(),
+                mime_type: "image/png".to_string(),
+                size_bytes: PNG_BYTES.len() as u64,
+            }],
+        }];
+        let out = hydrate_messages_for_llm(
+            &store,
+            &layout,
+            messages,
+            &UploadsConfig::default(),
+            Some(true),
+            false,
+        )
+        .await;
+        assert_eq!(out[0].parts.len(), 1);
+        match &out[0].parts[0] {
+            ContentPart::Text { text } => {
+                assert_eq!(
+                    text,
+                    &format!(
+                        "[Attached media: \"pixel.png\" (image/png, {} bytes)]",
+                        PNG_BYTES.len()
+                    )
+                );
             }
             other => panic!("expected Text, got {other:?}"),
         }

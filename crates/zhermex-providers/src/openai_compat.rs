@@ -576,7 +576,14 @@ fn serialize_message(msg: &ChatMessage) -> Vec<Value> {
 
             for part in &msg.parts {
                 match part {
-                    ContentPart::Text { text } => text_buf.push_str(text),
+                    ContentPart::Text { text } => {
+                        // Assistant text parts (e.g. hydrated `[Attached media: ...]`
+                        // markers) must not be glued onto the previous part.
+                        if !text_buf.is_empty() && !text.is_empty() && !text_buf.ends_with('\n') {
+                            text_buf.push('\n');
+                        }
+                        text_buf.push_str(text);
+                    }
                     ContentPart::ToolCall {
                         id,
                         name,
@@ -872,6 +879,42 @@ pub(crate) fn parse_sse_chunk(data: &str) -> Vec<Result<LlmEvent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joins_multiple_assistant_text_parts_with_newline() {
+        let msg = ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![
+                ContentPart::Text {
+                    text: "done.".to_string(),
+                },
+                ContentPart::Text {
+                    text: "[Attached media: \"a.png\" (image/png, 3 bytes)]".to_string(),
+                },
+            ],
+        };
+        let out = serialize_message(&msg);
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0]["content"],
+            "done.\n[Attached media: \"a.png\" (image/png, 3 bytes)]"
+        );
+
+        // An existing trailing newline is never doubled.
+        let msg = ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![
+                ContentPart::Text {
+                    text: "line\n".to_string(),
+                },
+                ContentPart::Text {
+                    text: "next".to_string(),
+                },
+            ],
+        };
+        let out = serialize_message(&msg);
+        assert_eq!(out[0]["content"], "line\nnext");
+    }
 
     #[test]
     fn extracts_error_message_from_provider_flavors() {

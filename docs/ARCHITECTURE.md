@@ -358,6 +358,11 @@ pub trait Notifier: Send + Sync {
   - `POST /api/v1/attachments` (`multipart/form-data`, limites configurables dans `config.yaml` → `uploads.*`) → `201 { id, filename, mime_type, size_bytes, is_image, created_at, url }`
   - `GET /api/v1/attachments/{id}` (auth Cookie + `?profile=<slug>` ou `Authorization: Bearer`, `X-Content-Type-Options: nosniff`, `inline` uniquement pour PNG/JPEG/WebP/GIF)
   - `DELETE /api/v1/attachments/{id}` (supprime un brouillon non attaché → `204`)
+
+- **Pièces jointes assistant (`MEDIA:<path>`)** :
+  - Convention compatible Hermes : un message assistant peut attacher des fichiers/images générés en émettant une ou plusieurs lignes `MEDIA:<path>` dans sa réponse (une par fichier, hors blocs de code ; chemins relatifs résolus contre le workspace). Le contrat est documenté dans la section `<media_attachments>` du prompt système (`ContextBuilder`, statique par profil pour préserver les caches KV/prompt LLM).
+  - **Frontière de sécurité** : les chemins sont canonisés (safe contre les symlinks) et strictement restreints au workspace du profil (`profiles/<slug>/workspace`) et à `/tmp` (plus `std::env::temp_dir()`) ; tout autre chemin hôte est rejeté.
+  - Les fichiers acceptés sont importés dans `profiles/<slug>/uploads/`, liés au `message_id` de l'assistant commité dans SQLite (`attachments`), puis rendus inline (images) ou téléchargeables dans les UIs de chat Web et Mobile.
 - **Mémoire & Soul** : `GET /api/v1/memory/{target}` · `PUT /api/v1/memory/{target}`
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`

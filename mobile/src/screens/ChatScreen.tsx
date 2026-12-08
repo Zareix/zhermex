@@ -81,6 +81,7 @@ type ChatRowTypes = {
     thinking: string[];
     toolCalls: ResolvedToolCall[];
     text: string;
+    attachments: MessageAttachmentInfo[];
     expandedKey: string;
     durationLabel?: string;
   };
@@ -125,27 +126,35 @@ function queuedPreview(q: QueuedMessageRecord): string {
   return segments.join(" · ") || "(empty)";
 }
 
-function createChatSource() {  return createListDataSource<ChatRowTypes>({
+function areAttachmentsEqual(a: MessageAttachmentInfo[], b: MessageAttachmentInfo[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((att, idx) => {
+      const other = b[idx];
+      return (
+        att.id === other?.id &&
+        att.localPath === other?.localPath &&
+        att.filename === other?.filename &&
+        att.sizeBytes === other?.sizeBytes
+      );
+    })
+  );
+}
+
+function createChatSource() {
+  return createListDataSource<ChatRowTypes>({
     isContentEqualByType: {
       summary: (a, b) => a.data.summary === b.data.summary && a.data.open === b.data.open,
       user: (a, b) =>
         a.data.id === b.data.id &&
         a.data.text === b.data.text &&
-        a.data.attachments.length === b.data.attachments.length &&
-        a.data.attachments.every((att, idx) => {
-          const other = b.data.attachments[idx];
-          return (
-            att.id === other?.id &&
-            att.localPath === other?.localPath &&
-            att.filename === other?.filename &&
-            att.sizeBytes === other?.sizeBytes
-          );
-        }),
+        areAttachmentsEqual(a.data.attachments, b.data.attachments),
       assistant: (a, b) =>
         a.data.id === b.data.id &&
         a.data.text === b.data.text &&
         a.data.durationLabel === b.data.durationLabel &&
         a.data.expandedKey === b.data.expandedKey &&
+        areAttachmentsEqual(a.data.attachments, b.data.attachments) &&
         a.data.thinking.length === b.data.thinking.length &&
         a.data.thinking.every((t, idx) => t === b.data.thinking[idx]) &&
         a.data.toolCalls.length === b.data.toolCalls.length &&
@@ -176,8 +185,8 @@ function createChatSource() {  return createListDataSource<ChatRowTypes>({
   });
 }
 
-/** Tappable image thumbnail in a committed user message row. */
-function UserAttachmentImage({ attachment }: { attachment: MessageAttachmentInfo }) {
+/** Tappable image thumbnail in a committed message row. */
+function MessageAttachmentImage({ attachment }: { attachment: MessageAttachmentInfo }) {
   const { colors } = useTheme();
   const navigation = useNavigation<StackNavigationProp<ChatStackParamList>>();
 
@@ -219,8 +228,8 @@ function UserAttachmentImage({ attachment }: { attachment: MessageAttachmentInfo
   );
 }
 
-/** Compact non-image file card in a committed user message row. */
-function UserAttachmentFile({ attachment }: { attachment: MessageAttachmentInfo }) {
+/** Compact non-image file card in a committed message row. */
+function MessageAttachmentFile({ attachment }: { attachment: MessageAttachmentInfo }) {
   const { colors } = useTheme();
   return (
     <View
@@ -680,8 +689,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
           .map((p) => p.text)
           .join("\n")
           .trim();
+        const attachments = attachmentsFromParts(msg.parts);
 
-        if (thinking.length === 0 && toolCalls.length === 0 && text.length === 0) continue;
+        if (thinking.length === 0 && toolCalls.length === 0 && text.length === 0 && attachments.length === 0) continue;
 
         const keysForRow: string[] = [];
         thinking.forEach((_, idx) => {
@@ -701,6 +711,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
             thinking,
             toolCalls,
             text,
+            attachments,
             expandedKey: keysForRow.join(","),
             durationLabel: durationLabels.get(msg.id),
           },
@@ -1290,7 +1301,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
               >
                 <View layout={{ flexDirection: "row", gap: 8 }}>
                   {images.map((att) => (
-                    <UserAttachmentImage
+                    <MessageAttachmentImage
                       key={att.id ?? att.localPath ?? att.filename}
                       attachment={att}
                     />
@@ -1303,7 +1314,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
                 key={att.id ?? att.localPath ?? att.filename}
                 layout={{ marginBottom: text.length > 0 ? 6 : 0 }}
               >
-                <UserAttachmentFile attachment={att} />
+                <MessageAttachmentFile attachment={att} />
               </View>
             ))}
             {text.length > 0 ? (
@@ -1322,64 +1333,93 @@ export function ChatScreen({ route }: ChatScreenProps) {
           </View>
         );
       },
-      assistant: ({ item }) => (
-        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
-          {item.data.thinking.map((text, idx) => {
-            const key = `thinking-${item.data.id}-${idx}`;
-            return (
-              <CollapsibleBlock
-                key={key}
-                title="Thought"
-                subtitle={`${text.length} chars`}
-                content={text}
-                open={Boolean(expandedRef.current[key])}
-                onToggle={() => toggleBlock(key)}
-              />
-            );
-          })}
+      assistant: ({ item }) => {
+        const images = item.data.attachments.filter((a) => a.isImage);
+        const files = item.data.attachments.filter((a) => !a.isImage);
+        return (
+          <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
+            {item.data.thinking.map((text, idx) => {
+              const key = `thinking-${item.data.id}-${idx}`;
+              return (
+                <CollapsibleBlock
+                  key={key}
+                  title="Thought"
+                  subtitle={`${text.length} chars`}
+                  content={text}
+                  open={Boolean(expandedRef.current[key])}
+                  onToggle={() => toggleBlock(key)}
+                />
+              );
+            })}
 
-          {item.data.toolCalls.map((call) => {
-            const key = `tool-${call.id}`;
-            const statusColor =
-              call.status === "error"
-                ? colors.error
-                : call.status === "done"
-                  ? colors.success
-                  : colors.warning;
-            return (
-              <CollapsibleBlock
-                key={key}
-                title={summarizeToolCall(call.name, call.arguments)}
-                subtitle={call.status}
-                statusColor={statusColor}
-                leading={
-                  call.status === "running" ? (
-                    <ThinkingOrbView
-                      state={orbStateForTool(call.name)}
-                      size={14}
-                      layout={{ width: 14, height: 14 }}
+            {item.data.toolCalls.map((call) => {
+              const key = `tool-${call.id}`;
+              const statusColor =
+                call.status === "error"
+                  ? colors.error
+                  : call.status === "done"
+                    ? colors.success
+                    : colors.warning;
+              return (
+                <CollapsibleBlock
+                  key={key}
+                  title={summarizeToolCall(call.name, call.arguments)}
+                  subtitle={call.status}
+                  statusColor={statusColor}
+                  leading={
+                    call.status === "running" ? (
+                      <ThinkingOrbView
+                        state={orbStateForTool(call.name)}
+                        size={14}
+                        layout={{ width: 14, height: 14 }}
+                      />
+                    ) : (
+                      <ToolIcon name={call.name} isError={call.status === "error"} />
+                    )
+                  }
+                  content={formatToolBody(call.arguments, call.output)}
+                  monospace
+                  open={Boolean(expandedRef.current[key])}
+                  onToggle={() => toggleBlock(key)}
+                />
+              );
+            })}
+
+            {item.data.text.length > 0 ? <MarkdownView content={item.data.text} /> : null}
+
+            {images.length > 0 ? (
+              <HorizontalScrollView
+                showsHorizontalScrollIndicator={false}
+                layout={{ marginTop: item.data.text.length > 0 ? 8 : 0 }}
+              >
+                <View layout={{ flexDirection: "row", gap: 8 }}>
+                  {images.map((att, idx) => (
+                    <MessageAttachmentImage
+                      key={att.id ?? att.localPath ?? `${att.filename}-${idx}`}
+                      attachment={att}
                     />
-                  ) : (
-                    <ToolIcon name={call.name} isError={call.status === "error"} />
-                  )
-                }
-                content={formatToolBody(call.arguments, call.output)}
-                monospace
-                open={Boolean(expandedRef.current[key])}
-                onToggle={() => toggleBlock(key)}
-              />
-            );
-          })}
+                  ))}
+                </View>
+              </HorizontalScrollView>
+            ) : null}
 
-          {item.data.text.length > 0 ? <MarkdownView content={item.data.text} /> : null}
+            {files.map((att, idx) => (
+              <View
+                key={att.id ?? att.localPath ?? `${att.filename}-${idx}`}
+                layout={{ marginTop: 6, alignSelf: "flex-start" }}
+              >
+                <MessageAttachmentFile attachment={att} />
+              </View>
+            ))}
 
-          {item.data.durationLabel ? (
-            <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 6 }}>
-              {item.data.durationLabel}
-            </Text>
-          ) : null}
-        </View>
-      ),
+            {item.data.durationLabel ? (
+              <Text fontSize={12} color={colors.textMuted} numberOfLines={1} iosRenderer="core-text" layout={{ marginTop: 6 }}>
+                {item.data.durationLabel}
+              </Text>
+            ) : null}
+          </View>
+        );
+      },
       live: ({ item }) => (
         <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
           {item.data.thinking.length > 0 ? (

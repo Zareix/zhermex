@@ -1428,10 +1428,11 @@ async fn execute_run(
         // normal text turns pay zero extra latency.
         let uploads_limits = state.config.read().await.uploads;
         let has_image_attachment = messages.iter().any(|m| {
-            m.parts.iter().any(|p| {
-                matches!(p, ContentPart::Attachment { mime_type, .. }
-                    if crate::attachments::is_safe_inline_image(mime_type))
-            })
+            m.role == MessageRole::User
+                && m.parts.iter().any(|p| {
+                    matches!(p, ContentPart::Attachment { mime_type, .. }
+                        if crate::attachments::is_safe_inline_image(mime_type))
+                })
         });
         let model_supports_vision = if has_image_attachment {
             crate::attachments::probe_model_vision(provider.as_ref(), model_name).await
@@ -1742,8 +1743,25 @@ async fn execute_run(
                 text: turn_thinking,
             });
         }
+        let mut media_attachment_ids: Vec<String> = Vec::new();
         if !turn_text.is_empty() {
-            assistant_parts.push(ContentPart::Text { text: turn_text });
+            // Import any Hermes-style `MEDIA:<path>` directives the model
+            // emitted, stripping them from the stored assistant text.
+            let extracted = crate::attachments::extract_assistant_media_directives(
+                store,
+                &layout,
+                session_id,
+                &turn_text,
+                &uploads_limits,
+            )
+            .await;
+            if !extracted.cleaned_text.is_empty() {
+                assistant_parts.push(ContentPart::Text {
+                    text: extracted.cleaned_text,
+                });
+            }
+            assistant_parts.extend(extracted.attachments);
+            media_attachment_ids = extracted.attachment_ids;
         }
 
         let mut resolved_tool_calls = Vec::new();
@@ -1770,13 +1788,28 @@ async fn execute_run(
         }
 
         if !assistant_parts.is_empty() {
-            let committed = store.insert_message(
+            let committed = match store.insert_message(
                 session_id,
                 Some(run_id),
                 MessageRole::Assistant,
                 &assistant_parts,
                 turn_usage.as_ref(),
-            )?;
+            ) {
+                Ok(committed) => committed,
+                Err(err) => {
+                    // The message never landed: drop the media rows/files so
+                    // they are not orphaned.
+                    cleanup_unlinked_media(store, &layout, &media_attachment_ids).await;
+                    return Err(err);
+                }
+            };
+            if !media_attachment_ids.is_empty() {
+                store.link_attachments_to_message(
+                    &media_attachment_ids,
+                    session_id,
+                    &committed.id,
+                )?;
+            }
             let (parts_count, chars) = parts_stats(&assistant_parts);
             tracing::info!(
                 event = "message.committed",
@@ -3356,6 +3389,20 @@ pub(crate) fn find_safe_compaction_split(
     if split < 2 { None } else { Some(split) }
 }
 
+/// Best-effort removal of assistant media attachments whose message commit
+/// failed: delete each unattached DB row and its backing file.
+async fn cleanup_unlinked_media(store: &ProfileStore, layout: &ProfileLayout, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let uploads_dir = layout.uploads_dir();
+    for id in ids {
+        if let Ok(Some(rec)) = store.delete_unattached_attachment(id) {
+            let _ = tokio::fs::remove_file(uploads_dir.join(&rec.storage_name)).await;
+        }
+    }
+}
+
 pub(crate) fn estimate_messages_tokens(messages: &[ChatMessage]) -> usize {
     messages.iter().map(estimate_message_tokens).sum()
 }
@@ -3371,7 +3418,10 @@ fn estimate_message_tokens(msg: &ChatMessage) -> usize {
             } => (name.len() + arguments.to_string().len()) / 4 + 8,
             ContentPart::ImageUrl { .. } => 1000,
             ContentPart::Attachment { mime_type, .. } => {
-                if crate::attachments::is_safe_inline_image(mime_type) {
+                if msg.role == MessageRole::Assistant {
+                    // Hydrates to a short `[Attached media: ...]` marker.
+                    24
+                } else if crate::attachments::is_safe_inline_image(mime_type) {
                     1000
                 } else {
                     128

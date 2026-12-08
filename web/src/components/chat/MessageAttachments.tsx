@@ -65,9 +65,11 @@ function fileTypeIcon(mime: string) {
 export function MessageAttachments({
   parts,
   compact = false,
+  variant = "user",
 }: {
   parts: Extract<ContentPart, { type: "attachment" | "image_url" }>[]
   compact?: boolean
+  variant?: "user" | "assistant"
 }) {
   const [preview, setPreview] = useState<AttachmentPreview | null>(null)
 
@@ -93,12 +95,24 @@ export function MessageAttachments({
   return (
     <>
       {images.length > 0 && (
-        <div className={compact ? "flex flex-wrap gap-1.5" : "flex flex-wrap gap-2"}>
+        <div
+          className={
+            variant === "assistant"
+              ? "flex flex-wrap gap-2.5"
+              : compact
+                ? "flex flex-wrap gap-1.5"
+                : "flex flex-wrap gap-2"
+          }
+        >
           {images.map((img, idx) => (
             <button
               key={`${img.url}-${idx}`}
               type="button"
-              className="group/thumb relative overflow-hidden rounded-lg border bg-muted transition-opacity hover:opacity-90"
+              className={
+                variant === "assistant"
+                  ? "group/thumb relative overflow-hidden rounded-xl border bg-muted/40 transition-opacity hover:opacity-95"
+                  : "group/thumb relative overflow-hidden rounded-lg border bg-muted transition-opacity hover:opacity-90"
+              }
               onClick={() => setPreview(img)}
               aria-label={`Preview ${img.filename}`}
             >
@@ -107,9 +121,11 @@ export function MessageAttachments({
                 alt={img.filename}
                 loading="lazy"
                 className={
-                  compact
-                    ? "size-12 object-cover"
-                    : "size-24 object-cover transition-transform group-hover/thumb:scale-[1.03]"
+                  variant === "assistant"
+                    ? "max-h-80 max-w-full object-contain sm:max-w-md"
+                    : compact
+                      ? "size-12 object-cover"
+                      : "size-24 object-cover transition-transform group-hover/thumb:scale-[1.03]"
                 }
               />
             </button>
