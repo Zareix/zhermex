@@ -22,7 +22,19 @@ function relativeTime(iso: string): string {
 function UserMessageRailInner({ messages }: { messages: MessageRecord[] }) {
   const { scrollToMessage } = useMessageScroller()
   const [currentId, setCurrentId] = useState<string | null>(null)
+  const [isVisible, setIsVisible] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 1280px)").matches : false,
+  )
   const rootRef = useRef<HTMLElement | null>(null)
+
+  // Only track scroll when the rail is actually shown (`xl:flex`, >= 1280px).
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1280px)")
+    const onChange = (e: MediaQueryListEvent) => setIsVisible(e.matches)
+    setIsVisible(mql.matches)
+    mql.addEventListener("change", onChange)
+    return () => mql.removeEventListener("change", onChange)
+  }, [])
 
   // Stable identity per message list: the observer below must not tear down and
   // re-measure on every streamed token.
@@ -36,11 +48,14 @@ function UserMessageRailInner({ messages }: { messages: MessageRecord[] }) {
 
   // "Current" = the last user message whose anchor has crossed the viewport top.
   useEffect(() => {
+    if (!isVisible) return
     const viewport = rootRef.current
       ?.closest('[data-slot="message-scroller"]')
       ?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')
     if (!viewport) return
+    let rafId = 0
     const update = () => {
+      rafId = 0
       if (userMessages.length === 0) return
       const top = viewport.getBoundingClientRect().top + 80
       let current: string | null = null
@@ -52,17 +67,23 @@ function UserMessageRailInner({ messages }: { messages: MessageRecord[] }) {
       }
       setCurrentId(current ?? userMessages[0].id)
     }
+    const scheduleUpdate = () => {
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(update)
+      }
+    }
     update()
-    const observer = new ResizeObserver(update)
-    viewport.addEventListener("scroll", update, { passive: true })
+    const observer = new ResizeObserver(scheduleUpdate)
+    viewport.addEventListener("scroll", scheduleUpdate, { passive: true })
     observer.observe(viewport)
     return () => {
-      viewport.removeEventListener("scroll", update)
+      if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      viewport.removeEventListener("scroll", scheduleUpdate)
       observer.disconnect()
     }
-  }, [userMessages])
+  }, [userMessages, isVisible])
 
-  if (userMessages.length === 0) return null
+  if (!isVisible || userMessages.length === 0) return null
 
   return (
     <nav

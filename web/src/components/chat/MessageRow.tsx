@@ -59,7 +59,7 @@ export const MessageRow = memo(function MessageRow({
         scrollAnchor
         className={
           isStickyUser
-            ? "sticky top-0 z-10 -mx-4 bg-background/85 px-4 py-2 backdrop-blur-md [content-visibility:visible] md:-mx-6 md:px-6"
+            ? "sticky top-0 z-10 -mx-4 bg-background/85 px-4 py-2 backdrop-blur-md md:-mx-6 md:px-6"
             : undefined
         }
       >

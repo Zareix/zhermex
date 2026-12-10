@@ -119,7 +119,9 @@ export function MessageAttachments({
               <img
                 src={img.url}
                 alt={img.filename}
-                loading="lazy"
+                // User thumbnails have fixed dimensions; assistant images are auto-sized,
+                // so eager loading prevents height jumps when scrolling up through history.
+                loading={variant === "assistant" ? "eager" : "lazy"}
                 className={
                   variant === "assistant"
                     ? "max-h-80 max-w-full object-contain sm:max-w-md"

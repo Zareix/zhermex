@@ -71,7 +71,11 @@ function MessageScrollerItem({
       data-slot="message-scroller-item"
       scrollAnchor={scrollAnchor}
       className={cn(
-        "min-w-0 shrink-0 [contain-intrinsic-size:auto_10rem] [content-visibility:auto]",
+        // Omit `content-visibility: auto` / `contain-intrinsic-size`: a chat starts
+        // scrolled to the bottom, so unseen items above the viewport would snap from
+        // their placeholder height to their real height when scrolling up, causing
+        // downward jumps (especially on Safari/iOS where overflow-anchor is absent).
+        "min-w-0 shrink-0",
         className,
       )}
       {...props}
