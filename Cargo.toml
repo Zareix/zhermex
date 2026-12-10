@@ -83,6 +83,12 @@ croner = "5.0"
 chrono-tz = "0.10"
 tempfile = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 strip = "symbols"
