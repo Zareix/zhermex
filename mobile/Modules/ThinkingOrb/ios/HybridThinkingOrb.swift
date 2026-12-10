@@ -65,19 +65,34 @@ final class HybridThinkingOrb: HybridThinkingOrbSpec {
   var gestureRecognizers: [any HybridGestureRecognizerSpec] = []
 
   var state: String {
-    didSet { rebuild() }
+    didSet {
+      guard state != oldValue else { return }
+      rebuild()
+    }
   }
   var theme: String {
-    didSet { rebuild() }
+    didSet {
+      guard theme != oldValue else { return }
+      rebuild()
+    }
   }
   var speed: Double {
-    didSet { rebuild() }
+    didSet {
+      guard speed != oldValue else { return }
+      rebuild()
+    }
   }
   var paused: Bool {
-    didSet { rebuild() }
+    didSet {
+      guard paused != oldValue else { return }
+      rebuild()
+    }
   }
   var size: Double {
-    didSet { rebuild() }
+    didSet {
+      guard size != oldValue else { return }
+      rebuild()
+    }
   }
 
   override init() throws {

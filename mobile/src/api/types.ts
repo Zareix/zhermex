@@ -547,3 +547,33 @@ export interface LiveStreamState {
   /** Authoritative duration from the last `run_completed` seen on this stream. */
   lastCompletion: { runId: string; durationMs: number } | null
 }
+
+/** Connection/run lifecycle snapshot (meta channel). */
+export interface StreamMetaSnapshot {
+  connected: boolean
+  isRunning: boolean
+  activeRunId: string | null
+  activeModel: string | null
+  hasLiveContent: boolean
+  error: string | null
+  runStartedAt: string | null
+  lastCompletion: { runId: string; durationMs: number } | null
+}
+
+/** Live-block content snapshot (live channel). */
+export interface StreamLiveSnapshot {
+  isRunning: boolean
+  activeModel: string | null
+  runStartedAt: string | null
+  hasThinking: boolean
+  /** True once thinking phase is done (text/tool started, message committed, or run stopped). */
+  thinkingDone: boolean
+  /** Character count of thinking; while collapsed and still thinking, stays 0 to avoid re-renders. */
+  thinkingChars: number
+  /** Full thinking text when expanded (empty string when collapsed so collapsed deltas never churn snapshots). */
+  thinking: string
+  thinkingExpanded: boolean
+  text: string
+  /** Tool call metadata list for rendering live tool blocks (output is NOT updated while a tool is collapsed). */
+  toolCalls: LiveToolCall[]
+}

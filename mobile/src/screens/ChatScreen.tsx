@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BotAvatarView } from "app-botavatar";
 import { HorizontalScrollView } from "app-horizontalscroll";
 import { SelectableText } from "app-selectabletext";
-import { ThinkingOrbView } from "app-thinkingorb";
 import { isLiquidGlassSupported, LiquidGlassView } from "nitro-ui-glass";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import {
@@ -22,11 +21,10 @@ import {
 } from "nitro-ui-renderer";
 import type { TextInput as NativeTextInput } from "nitro-ui-renderer/hybrids";
 import { DEFAULT_UPLOADS_CONFIG, formatNetworkError, zhermexApi } from "../api/client";
-import { useSessionStream } from "../api/stream";
+import { useSessionStreamStore } from "../api/stream";
 import type {
   AttachmentUploadResponse,
   ContentPart,
-  LiveToolCall,
   MessageRecord,
   QueuedMessageRecord,
   RunRecord,
@@ -37,6 +35,7 @@ import type { PickedAttachment } from "app-attachmentpicker";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import paperclipIcon from "../assets/icons/paperclip.svg";
 import stopIcon from "../assets/icons/stop.svg";
+import { CommittedPendingToolBlock, LiveAssistantRow } from "../components/ChatLiveRow";
 import { CollapsibleBlock } from "../components/CollapsibleBlock";
 import { GlassButton } from "../components/GlassButton";
 import { MarkdownView } from "../components/MarkdownView";
@@ -52,15 +51,12 @@ import {
   getRemoteAttachmentLoader,
   type MessageAttachmentInfo,
 } from "../lib/attachments";
-import { formatElapsedSince, turnDurationLabelsByMessage } from "../lib/duration";
-import { orbStateForTool, profileAvatarOf } from "../lib/profileAvatar";
+import { turnDurationLabelsByMessage } from "../lib/duration";
+import { profileAvatarOf } from "../lib/profileAvatar";
 import {
   collectCommittedToolCallIds,
-  filterUncommittedLiveToolCalls,
   formatToolBody,
-  resolveCommittedToolCall,
   summarizeToolCall,
-  type ResolvedToolCall,
   type ToolResultEntry,
 } from "../lib/tools";
 import type { ChatStackParamList } from "../navigation/types";
@@ -73,26 +69,34 @@ interface ChatScreenProps {
   };
 }
 
+/** A committed assistant tool call: `resolved` is null while its result streams. */
+type ChatToolCallData = {
+  id: string;
+  name: string;
+  arguments: unknown;
+  resolved: ToolResultEntry | null;
+};
+
 type ChatRowTypes = {
   summary: { summary: string; open: boolean };
   user: { id: string; text: string; attachments: MessageAttachmentInfo[] };
   assistant: {
     id: string;
     thinking: string[];
-    toolCalls: ResolvedToolCall[];
+    toolCalls: ChatToolCallData[];
     text: string;
     attachments: MessageAttachmentInfo[];
     expandedKey: string;
     durationLabel?: string;
   };
+  /**
+   * Structural payload only: the live content (thinking/text/tools/timer) is
+   * rendered by `LiveAssistantRow`, which subscribes to the stream store itself.
+   */
   live: {
-    isRunning: boolean;
-    activeModel: string | null;
-    thinking: string;
-    toolCalls: LiveToolCall[];
-    text: string;
-    expandedKey: string;
-    elapsedLabel?: string;
+    committedToolIdsKey: string;
+    committedToolCallIds: ReadonlySet<string>;
+    initialRunStartedAt: string | null;
   };
   error: { message: string };
   empty: { title: string; subtitle: string };
@@ -158,26 +162,19 @@ function createChatSource() {
         a.data.thinking.length === b.data.thinking.length &&
         a.data.thinking.every((t, idx) => t === b.data.thinking[idx]) &&
         a.data.toolCalls.length === b.data.toolCalls.length &&
-        a.data.toolCalls.every(
-          (call, idx) =>
-            call.id === b.data.toolCalls[idx]?.id &&
-            call.status === b.data.toolCalls[idx]?.status &&
-            call.output === b.data.toolCalls[idx]?.output,
-        ),
+        a.data.toolCalls.every((call, idx) => {
+          const other = b.data.toolCalls[idx];
+          return (
+            call.id === other?.id &&
+            call.name === other?.name &&
+            (call.resolved === null) === (other?.resolved === null) &&
+            call.resolved?.content === other?.resolved?.content &&
+            call.resolved?.is_error === other?.resolved?.is_error
+          );
+        }),
       live: (a, b) =>
-        a.data.isRunning === b.data.isRunning &&
-        a.data.activeModel === b.data.activeModel &&
-        a.data.elapsedLabel === b.data.elapsedLabel &&
-        a.data.thinking === b.data.thinking &&
-        a.data.text === b.data.text &&
-        a.data.expandedKey === b.data.expandedKey &&
-        a.data.toolCalls.length === b.data.toolCalls.length &&
-        a.data.toolCalls.every(
-          (t, idx) =>
-            t.id === b.data.toolCalls[idx]?.id &&
-            t.status === b.data.toolCalls[idx]?.status &&
-            t.output === b.data.toolCalls[idx]?.output,
-        ),
+        a.data.committedToolIdsKey === b.data.committedToolIdsKey &&
+        a.data.initialRunStartedAt === b.data.initialRunStartedAt,
       error: (a, b) => a.data.message === b.data.message,
       empty: (a, b) => a.data.title === b.data.title && a.data.subtitle === b.data.subtitle,
       anchor: (a, b) => a.data.epoch === b.data.epoch,
@@ -266,12 +263,19 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const [initialAfterSeq, setInitialAfterSeq] = useState(0);
   const [initialActiveRunId, setInitialActiveRunId] = useState<string | null>(null);
   const [initialRunStartedAt, setInitialRunStartedAt] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const [loading, setLoading] = useState(() => Boolean(route.params?.sessionId));
   const [sending, setSending] = useState(false);
-  const [draft, setDraft] = useState(() =>
-    !route.params?.sessionId && !route.params?.autoSend ? (route.params?.initialPrompt ?? "") : "",
-  );
+  // The composer text lives in a ref: typing must not re-render the screen (and
+  // recreate native gesture recognizers) once per keystroke. Only the
+  // empty -> non-empty transition is mirrored into state.
+  const initialDraft = !route.params?.sessionId && !route.params?.autoSend ? (route.params?.initialPrompt ?? "") : "";
+  const draftRef = useRef(initialDraft);
+  const [hasDraftText, setHasDraftText] = useState(() => initialDraft.trim().length > 0);
+  const setDraftValue = useCallback((next: string) => {
+    draftRef.current = next;
+    const has = next.trim().length > 0;
+    setHasDraftText((prev) => (prev === has ? prev : has));
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [anchorEpoch, setAnchorEpoch] = useState(1);
   // Auto-follow state: false while the user scrolled away from the live bottom.
@@ -288,6 +292,10 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const handledNonceRef = useRef<string | undefined>(undefined);
   const handleSendRef = useRef<(() => void) | null>(null);
   const handleQueueRef = useRef<(() => void) | null>(null);
+  // Coalesce `message_committed` refetches: one trailing fetch per burst.
+  const refetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Set right after the stream hook exists; the SSE callbacks only read it later.
+  const refreshMessagesRef = useRef<(() => Promise<void>) | null>(null);
   // Render-fresh "is a run active" flag, read from sendText without being in
   // its dependency list.
   const runningRef = useRef(false);
@@ -305,6 +313,17 @@ export function ChatScreen({ route }: ChatScreenProps) {
   supportsVisionRef.current = supportsVision;
   const hasVisionFallbackRef = useRef(hasVisionFallback);
   hasVisionFallbackRef.current = hasVisionFallback;
+
+  // The composer text now lives in a ref: hand the initial prompt to the native
+  // input once on mount (later prompt handoffs go through the route nonce).
+  const initialDraftAppliedRef = useRef(false);
+  useEffect(() => {
+    if (initialDraftAppliedRef.current || initialDraft.length === 0) return;
+    initialDraftAppliedRef.current = true;
+    inputRef.current?.setText(initialDraft);
+    // Mount only: `initialDraft` is the first-render value by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const dismissKeyboardTap = useMemo(() => {
     const tap = new TapGestureRecognizer();
@@ -417,13 +436,13 @@ export function ChatScreen({ route }: ChatScreenProps) {
     setPendingModelOverride(null);
     setLoading(false);
     setFollowing(true);
-    setDraft("");
+    setDraftValue("");
     setDraftAttachments([]);
     setAttachmentNotice(null);
     inputRef.current?.setText("");
     navigation.setOptions({ title: "New chat" });
     loadDefaultModel();
-  }, [loadDefaultModel, navigation, profileVersion]);
+  }, [loadDefaultModel, navigation, profileVersion, setDraftValue]);
 
   useEffect(() => {
     return chatBridge.subscribeModelPicked((model) => {
@@ -491,32 +510,30 @@ export function ChatScreen({ route }: ChatScreenProps) {
     return unsubscribe;
   }, [loadDefaultModel, loadSessionDetail, navigation, refreshVision, sessionId]);
 
-  const refreshMessages = useCallback(() => {
-    if (!sessionId) return;
-    fetchQueue();
-    void zhermexApi
-      .getSession(sessionId)
-      .then((detail) => {
-        setSession(detail.session);
-        setPendingModelOverride(detail.session.model_override);
-        setMessages(detail.messages);
-        setRuns(detail.runs ?? []);
-        if (detail.session.title) {
-          navigation.setOptions({ title: detail.session.title });
-        }
-      })
-      .catch(() => {
-        // Keep current messages on transient refresh failure
-      });
-  }, [fetchQueue, navigation, sessionId]);
+  useEffect(() => {
+    return () => {
+      if (refetchTimerRef.current !== null) {
+        clearTimeout(refetchTimerRef.current);
+        refetchTimerRef.current = null;
+      }
+    };
+  }, []);
 
-  const stream = useSessionStream({
+  // Connect once the session detail has populated `session`, `initialAfterSeq`
+  // and `initialActiveRunId`: focus refetches / sends never reconnect the SSE.
+  const { store: streamStore, meta: stream } = useSessionStreamStore({
     sessionId,
-    enabled: Boolean(sessionId),
+    enabled: Boolean(sessionId && session?.id === sessionId),
     initialAfterSeq,
     initialActiveRunId,
     initialRunStartedAt,
-    onMessageCommitted: refreshMessages,
+    onMessageCommitted: () => {
+      if (refetchTimerRef.current !== null) clearTimeout(refetchTimerRef.current);
+      refetchTimerRef.current = setTimeout(() => {
+        refetchTimerRef.current = null;
+        void refreshMessagesRef.current?.();
+      }, 250);
+    },
     onQueueChanged: fetchQueue,
     onSessionUpdated: (ev) => {
       if (ev.target_session_id === sessionId) {
@@ -540,8 +557,43 @@ export function ChatScreen({ route }: ChatScreenProps) {
         navigation.goBack();
       }
     },
-    onRunSettled: refreshMessages,
+    onRunSettled: () => {
+      if (refetchTimerRef.current !== null) {
+        clearTimeout(refetchTimerRef.current);
+        refetchTimerRef.current = null;
+      }
+      // Refresh right away, then drop the frozen live row once the committed
+      // messages have rendered (even if the refresh failed transiently).
+      const pending = refreshMessagesRef.current?.() ?? Promise.resolve();
+      void pending.then(
+        () => streamStore.clearSettledLive(),
+        () => streamStore.clearSettledLive(),
+      );
+    },
   });
+
+  const refreshMessages = useCallback(() => {
+    if (!sessionId) return Promise.resolve();
+    fetchQueue();
+    return zhermexApi
+      .getSession(sessionId)
+      .then((detail) => {
+        setSession(detail.session);
+        setPendingModelOverride(detail.session.model_override);
+        setMessages(detail.messages);
+        setRuns(detail.runs ?? []);
+        if (detail.session.title) {
+          navigation.setOptions({ title: detail.session.title });
+        }
+        // The frozen live turn can swap with its committed message now.
+        streamStore.ackCommittedMessages(new Set(detail.messages.map((m) => m.id)));
+      })
+      .catch(() => {
+        // Keep current messages on transient refresh failure
+      });
+  }, [fetchQueue, navigation, sessionId, streamStore]);
+
+  refreshMessagesRef.current = refreshMessages;
 
   const toolResults = useMemo(() => {
     const map = new Map<string, ToolResultEntry>();
@@ -561,25 +613,16 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
   const committedToolCallIds = useMemo(() => collectCommittedToolCallIds(messages), [messages]);
 
-  const liveToolsById = useMemo(() => {
-    const map = new Map<string, LiveToolCall>();
-    for (const tc of stream.toolCalls) {
-      map.set(tc.id, tc);
-    }
-    return map;
-  }, [stream.toolCalls]);
-
-  // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
-  const liveUncommittedTools = useMemo(
-    () => filterUncommittedLiveToolCalls(stream.toolCalls, committedToolCallIds),
-    [stream.toolCalls, committedToolCallIds],
+  // Structural key for the live row: a committed tool call must stop rendering
+  // inside the live cell, without the row depending on any streaming delta.
+  const committedToolIdsKey = useMemo(
+    () => [...committedToolCallIds].sort().join(","),
+    [committedToolCallIds],
   );
 
-  const showLiveAssistant =
-    stream.isRunning ||
-    stream.thinking.length > 0 ||
-    liveUncommittedTools.length > 0 ||
-    stream.text.length > 0;
+  // Purely meta: the live row exists while a run is active or its content has
+  // not been acknowledged yet.
+  const showLiveAssistant = stream.isRunning || stream.hasLiveContent;
 
   // Pristine new chat: greet like the web empty state (avatar + brand + tagline)
   // instead of a chat list. Any content, loading or error falls back to the list.
@@ -587,13 +630,8 @@ export function ChatScreen({ route }: ChatScreenProps) {
     !sessionId && !loading && messages.length === 0 && !showLiveAssistant && !(error ?? stream.error);
   const greetingAvatar = showGreeting ? profileAvatarOf(activeProfile) : undefined;
 
-  // Live turn timer: one tick per second while a run is active.
-  useEffect(() => {
-    if (!stream.isRunning) return;
-    setNow(Date.now());
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [stream.isRunning]);
+  // Live turn timer lives in `LiveElapsedTimer` (ChatLiveRow) so 1s ticks never
+  // touch this screen, the list data source or the markdown view.
 
   const durationLabels = useMemo(
     () =>
@@ -612,14 +650,6 @@ export function ChatScreen({ route }: ChatScreenProps) {
       stream.lastCompletion,
     ],
   );
-
-  const liveElapsedLabel = useMemo(() => {
-    if (!stream.isRunning) return undefined;
-    const startedAt = stream.runStartedAt ?? initialRunStartedAt;
-    if (!startedAt) return undefined;
-    const parsed = Date.parse(startedAt);
-    return formatElapsedSince(Number.isNaN(parsed) ? now : parsed, now);
-  }, [stream.isRunning, stream.runStartedAt, initialRunStartedAt, now]);
 
   // Committed rows only change when messages or committed output change, not on
   // every streamed token; rebuilding them per delta was O(messages) per token.
@@ -681,9 +711,16 @@ export function ChatScreen({ route }: ChatScreenProps) {
         const thinking = msg.parts
           .filter((p): p is Extract<ContentPart, { type: "thinking" }> => p.type === "thinking")
           .map((p) => p.text);
-        const toolCalls = msg.parts
+        const toolCalls: ChatToolCallData[] = msg.parts
           .filter((p): p is Extract<ContentPart, { type: "tool_call" }> => p.type === "tool_call")
-          .map((call) => resolveCommittedToolCall(call, toolResults, liveToolsById));
+          .map((call) => ({
+            id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+            // Null while the result is still streaming: the row renders a
+            // `CommittedPendingToolBlock` subscribed to the store instead.
+            resolved: toolResults.get(call.id) ?? null,
+          }));
         const text = msg.parts
           .filter((p): p is Extract<ContentPart, { type: "text" }> => p.type === "text")
           .map((p) => p.text)
@@ -723,11 +760,9 @@ export function ChatScreen({ route }: ChatScreenProps) {
   }, [
     durationLabels,
     expandedBlocks,
-    liveToolsById,
     loading,
     messages,
     session?.summary,
-    session?.title,
     showLiveAssistant,
     toolResults,
   ]);
@@ -736,23 +771,15 @@ export function ChatScreen({ route }: ChatScreenProps) {
     const rows = [...committedRows];
 
     if (showLiveAssistant) {
-      const liveKeys: string[] = [];
-      if (expandedBlocks["live-thinking"]) liveKeys.push("live-thinking");
-      for (const tc of liveUncommittedTools) {
-        const k = `tool-${tc.id}`;
-        if (expandedBlocks[k]) liveKeys.push(k);
-      }
       rows.push({
         type: "live",
         key: "live-assistant",
+        // Tiny structural payload: `LiveAssistantRow` subscribes to the store
+        // for the actual streaming content, so token deltas never reach here.
         data: {
-          isRunning: stream.isRunning,
-          activeModel: stream.activeModel,
-          thinking: stream.thinking,
-          toolCalls: liveUncommittedTools,
-          text: stream.text,
-          expandedKey: liveKeys.join(","),
-          elapsedLabel: liveElapsedLabel,
+          committedToolIdsKey,
+          committedToolCallIds,
+          initialRunStartedAt,
         },
       });
     }
@@ -776,17 +803,13 @@ export function ChatScreen({ route }: ChatScreenProps) {
   }, [
     anchorEpoch,
     committedRows,
+    committedToolCallIds,
+    committedToolIdsKey,
     dataSource,
     error,
-    expandedBlocks,
-    liveElapsedLabel,
-    liveUncommittedTools,
+    initialRunStartedAt,
     showLiveAssistant,
-    stream.activeModel,
     stream.error,
-    stream.isRunning,
-    stream.text,
-    stream.thinking,
   ]);
 
   const sendText = useCallback(
@@ -820,7 +843,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
       setSending(true);
       setError(null);
-      setDraft("");
+      setDraftValue("");
       inputRef.current?.setText("");
       await Keyboard.dismiss();
 
@@ -866,7 +889,11 @@ export function ChatScreen({ route }: ChatScreenProps) {
         }
 
         const sent = await zhermexApi.sendMessage(targetSessionId, { parts });
+        // Update the ref-backed initialActiveRunId (no SSE reconnect on an
+        // existing session, and seeds the effect cleanly for a brand-new session)
+        // plus seed the store immediately so the live row appears right away.
         setInitialActiveRunId(sent.run_id);
+        streamStore.seedActiveRun(sent.run_id, new Date().toISOString());
         clearUsed();
       } catch (err) {
         if (optimisticId !== null) {
@@ -874,26 +901,26 @@ export function ChatScreen({ route }: ChatScreenProps) {
           setMessages((prev) => prev.filter((msg) => msg.id !== failedId));
         }
         setError(formatNetworkError(err));
-        setDraft(text);
+        setDraftValue(text);
         inputRef.current?.setText(text);
       } finally {
         setSending(false);
       }
     },
-    [navigation, pendingModelOverride, sending, sessionId],
+    [navigation, pendingModelOverride, sending, sessionId, setDraftValue, streamStore],
   );
 
   const handleSend = useCallback(async () => {
     await sendText(
-      draft,
+      draftRef.current,
       undefined,
       draftAttachments.filter((d) => d.status === "ready"),
     );
-  }, [draft, draftAttachments, sendText]);
+  }, [draftAttachments, sendText]);
 
   // Queue the draft for after the current run (issue #17).
   const handleQueue = useCallback(async () => {
-    const text = draft.trim();
+    const text = draftRef.current.trim();
     const used = draftAttachments.filter((d) => d.status === "ready" && d.record);
     if ((text.length === 0 && used.length === 0) || !sessionId) return;
     const parts: ContentPart[] = [];
@@ -908,7 +935,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
         size_bytes: d.record.size_bytes,
       });
     }
-    setDraft("");
+    setDraftValue("");
     inputRef.current?.setText("");
     await Keyboard.dismiss();
     try {
@@ -919,10 +946,10 @@ export function ChatScreen({ route }: ChatScreenProps) {
       fetchQueue();
     } catch (err) {
       setError(formatNetworkError(err));
-      setDraft(text);
+      setDraftValue(text);
       inputRef.current?.setText(text);
     }
-  }, [draft, draftAttachments, fetchQueue, sessionId]);
+  }, [draftAttachments, fetchQueue, sessionId, setDraftValue]);
 
   const removeQueued = useCallback(
     async (messageId: string) => {
@@ -1136,15 +1163,15 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
     if (!nextSessionId && nextPrompt.length > 0) {
       if (shouldAutoSend) {
-        setDraft("");
+        setDraftValue("");
         inputRef.current?.setText("");
         void sendText(nextPrompt, { targetSessionId: undefined, modelOverride: nextModel });
       } else {
-        setDraft(nextPrompt);
+        setDraftValue(nextPrompt);
         inputRef.current?.setText(nextPrompt);
       }
     } else {
-      setDraft("");
+      setDraftValue("");
       inputRef.current?.setText("");
     }
   }, [
@@ -1158,6 +1185,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
     route.params?.title,
     sendText,
     sessionId,
+    setDraftValue,
   ]);
 
   const handleCancel = useCallback(async () => {
@@ -1182,9 +1210,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
   const readyAttachments = draftAttachments.filter((d) => d.status === "ready" && d.record);
   const isUploadingAttachments = draftAttachments.some((d) => d.status === "uploading");
   const canSend =
-    !sending &&
-    (draft.trim().length > 0 || readyAttachments.length > 0) &&
-    !isUploadingAttachments;
+    !sending && (hasDraftText || readyAttachments.length > 0) && !isUploadingAttachments;
   // While a run is active: empty input shows the stop button; typing (or
   // ready attachments) switches back to the send button, which steers (tap) /
   // queues (long-press).
@@ -1245,7 +1271,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
     const tap = new TapGestureRecognizer();
     tap.onTap = () => {
       if (isRunningRun) {
-        if (draft.trim().length > 0) {
+        if (draftRef.current.trim().length > 0) {
           // Tap while running steers the active run (issue #16).
           void handleSend();
         } else {
@@ -1256,18 +1282,18 @@ export function ChatScreen({ route }: ChatScreenProps) {
       }
     };
     return [tap];
-  }, [canSend, draft, handleCancel, handleSend, isRunningRun]);
+  }, [canSend, handleCancel, handleSend, isRunningRun]);
 
   const actionButtonLongPress = useMemo(() => {
     const press = new LongPressGestureRecognizer();
     press.minimumPressDuration = 0.5;
     press.onLongPress = () => {
-      if (isRunningRun && draft.trim().length > 0) {
+      if (isRunningRun && draftRef.current.trim().length > 0) {
         navigation.push("SendChoice");
       }
     };
     return [press];
-  }, [draft, isRunningRun, navigation]);
+  }, [isRunningRun, navigation]);
 
   const actionButtonGestures = useMemo(
     () => [...actionButtonTap, ...actionButtonLongPress],
@@ -1354,32 +1380,32 @@ export function ChatScreen({ route }: ChatScreenProps) {
 
             {item.data.toolCalls.map((call) => {
               const key = `tool-${call.id}`;
-              const statusColor =
-                call.status === "error"
-                  ? colors.error
-                  : call.status === "done"
-                    ? colors.success
-                    : colors.warning;
+              const open = Boolean(expandedRef.current[key]);
+              const resolved = call.resolved;
+              if (resolved === null) {
+                // No persisted `tool_result` yet: subscribe to the stream store
+                // inside the block instead of churning the committed row.
+                return (
+                  <CommittedPendingToolBlock
+                    key={key}
+                    store={streamStore}
+                    call={call}
+                    open={open}
+                    onToggle={() => toggleBlock(key)}
+                  />
+                );
+              }
               return (
                 <CollapsibleBlock
                   key={key}
                   title={summarizeToolCall(call.name, call.arguments)}
-                  subtitle={call.status}
-                  statusColor={statusColor}
-                  leading={
-                    call.status === "running" ? (
-                      <ThinkingOrbView
-                        state={orbStateForTool(call.name)}
-                        size={14}
-                        layout={{ width: 14, height: 14 }}
-                      />
-                    ) : (
-                      <ToolIcon name={call.name} isError={call.status === "error"} />
-                    )
-                  }
-                  content={formatToolBody(call.arguments, call.output)}
+                  subtitle={resolved.is_error ? "error" : "done"}
+                  statusColor={resolved.is_error ? colors.error : colors.success}
+                  leading={<ToolIcon name={call.name} isError={resolved.is_error} />}
+                  // Lazy body: `JSON.stringify` never runs while collapsed.
+                  content={() => formatToolBody(call.arguments, resolved.content)}
                   monospace
-                  open={Boolean(expandedRef.current[key])}
+                  open={open}
                   onToggle={() => toggleBlock(key)}
                 />
               );
@@ -1421,81 +1447,11 @@ export function ChatScreen({ route }: ChatScreenProps) {
         );
       },
       live: ({ item }) => (
-        <View layout={{ paddingHorizontal: 16, paddingVertical: 8, alignItems: "stretch" }}>
-          {item.data.thinking.length > 0 ? (
-            <CollapsibleBlock
-              title={item.data.isRunning ? "Thinking…" : "Thought"}
-              subtitle={`${item.data.thinking.length} chars`}
-              statusColor={item.data.isRunning ? colors.warning : colors.success}
-              leading={
-                item.data.isRunning ? (
-                  <ThinkingOrbView state="composing" size={14} layout={{ width: 14, height: 14 }} />
-                ) : undefined
-              }
-              content={item.data.thinking}
-              open={Boolean(expandedRef.current["live-thinking"])}
-              onToggle={() => toggleBlock("live-thinking")}
-            />
-          ) : null}
-
-          {item.data.toolCalls.map((tool) => {
-            const key = `tool-${tool.id}`;
-            const statusColor =
-              tool.status === "error"
-                ? colors.error
-                : tool.status === "done"
-                  ? colors.success
-                  : colors.warning;
-            return (
-              <CollapsibleBlock
-                key={key}
-                title={summarizeToolCall(tool.name, tool.arguments)}
-                subtitle={tool.status}
-                statusColor={statusColor}
-                leading={
-                  tool.status === "running" ? (
-                    <ThinkingOrbView
-                      state={orbStateForTool(tool.name)}
-                      size={14}
-                      layout={{ width: 14, height: 14 }}
-                    />
-                  ) : (
-                    <ToolIcon name={tool.name} isError={tool.status === "error"} />
-                  )
-                }
-                content={formatToolBody(tool.arguments, tool.output)}
-                monospace
-                open={Boolean(expandedRef.current[key])}
-                onToggle={() => toggleBlock(key)}
-              />
-            );
-          })}
-
-          {item.data.text.length > 0 ? (
-            <MarkdownView content={item.data.text} isStreaming={item.data.isRunning} />
-          ) : item.data.isRunning ? (
-            <View
-              layout={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 }}
-            >
-              <ThinkingOrbView state="composing" size={14} layout={{ width: 14, height: 14 }} />
-              <Text fontSize={14} color={colors.textMuted} iosRenderer="label">
-                {item.data.activeModel ? `Running (${item.data.activeModel})…` : "Thinking…"}
-              </Text>
-            </View>
-          ) : null}
-
-          {item.data.elapsedLabel ? (
-            <Text
-              fontSize={12}
-              color={colors.textMuted}
-              numberOfLines={1}
-              iosRenderer="core-text"
-              layout={{ marginTop: 6 }}
-            >
-              {item.data.elapsedLabel}
-            </Text>
-          ) : null}
-        </View>
+        <LiveAssistantRow
+          store={streamStore}
+          committedToolCallIds={item.data.committedToolCallIds}
+          initialRunStartedAt={item.data.initialRunStartedAt}
+        />
       ),
       error: ({ item }) => (
         <View layout={{ paddingHorizontal: 16, paddingVertical: 6 }}>
@@ -1534,7 +1490,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
       ),
       anchor: () => <View layout={{ height: 12 }} />,
     }),
-    [colors, toggleBlock],
+    [colors, streamStore, toggleBlock],
   );
 
   const anchorItem = useMemo(
@@ -1839,7 +1795,7 @@ export function ChatScreen({ route }: ChatScreenProps) {
               paddingHorizontal: 6,
               paddingVertical: 4,
             }}
-            onTextChanged={(c) => setDraft(c.text)}
+            onTextChanged={(c) => setDraftValue(c.text)}
           />
 
           <View

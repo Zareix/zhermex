@@ -1,22 +1,26 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SelectableText } from 'app-selectabletext'
 import { TapGestureRecognizer, Text, View } from 'nitro-ui-renderer'
 import { useTheme } from '../theme'
 
-interface CollapsibleBlockProps {
+export interface CollapsibleBlockProps {
   title: string
   subtitle?: string
   statusColor?: number
   /** Optional leading element (e.g. a native thinking-orb) before the title. */
   leading?: ReactNode
-  content: string
+  /**
+   * Body text. Pass a function to defer expensive formatting (tool body
+   * normalization, `JSON.stringify`, …) until the block is actually open.
+   */
+  content: string | (() => string)
   monospace?: boolean
   defaultOpen?: boolean
   open?: boolean
   onToggle?: () => void
 }
 
-export function CollapsibleBlock({
+function CollapsibleBlockImpl({
   title,
   subtitle,
   statusColor,
@@ -31,17 +35,25 @@ export function CollapsibleBlock({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen)
   const isOpen = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen
 
+  // Keep the latest callback in a ref so an inline `onToggle` never recreates
+  // the native gesture recognizer.
+  const onToggleRef = useRef(onToggle)
+  onToggleRef.current = onToggle
+
   const toggleTap = useMemo(() => {
     const gesture = new TapGestureRecognizer()
     gesture.onTap = () => {
-      if (onToggle) {
-        onToggle()
+      if (onToggleRef.current) {
+        onToggleRef.current()
       } else {
         setUncontrolledOpen((prev) => !prev)
       }
     }
     return [gesture]
-  }, [onToggle])
+  }, [])
+
+  // Only pay for deferred/expensive content generation while the block is open.
+  const resolvedContent = isOpen ? (typeof content === 'function' ? content() : content) : ''
 
   return (
     <View
@@ -109,7 +121,7 @@ export function CollapsibleBlock({
               color={colors.textMuted}
               monospace={monospace}
             >
-              {content.length > 0 ? content : '(empty)'}
+              {resolvedContent.length > 0 ? resolvedContent : '(empty)'}
             </SelectableText>
           </View>
         </View>
@@ -117,3 +129,5 @@ export function CollapsibleBlock({
     </View>
   )
 }
+
+export const CollapsibleBlock = memo(CollapsibleBlockImpl)

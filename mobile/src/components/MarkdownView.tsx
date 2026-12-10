@@ -150,10 +150,15 @@ const CodeBlockView = memo(function CodeBlockView({
     return [tap]
   }, [])
 
-  const highlightedRuns = useMemo(
-    () => highlightCodeToRuns(code, language, colors.syntax),
-    [code, language, colors.syntax],
-  )
+  // While the fence is still streaming, plain-text layout is far cheaper than
+  // tokenizing the same code over and over; full Prism highlighting kicks in
+  // once the closing fence arrives.
+  const highlightedRuns = useMemo(() => {
+    if (incomplete) {
+      return [{ text: code.length > 0 ? code : ' ', color: colors.syntax.plain }]
+    }
+    return highlightCodeToRuns(code, language, colors.syntax)
+  }, [code, incomplete, language, colors.syntax])
 
   const headerLabel = language
     ? incomplete
@@ -265,6 +270,23 @@ const TableBlockView = memo(function TableBlockView({
     return { columnWidths: resolved, totalTableWidth: total }
   }, [block.header, block.rows])
 
+  // Resolve cell runs once per table content/theme instead of on every render.
+  const headerCellRuns = useMemo(
+    () =>
+      block.header.map((specs) =>
+        resolveInlineRuns(specs ?? [], colors, { baseColor: textColor }),
+      ),
+    [block.header, colors, textColor],
+  )
+
+  const bodyCellRuns = useMemo(
+    () =>
+      block.rows.map((row) =>
+        row.map((specs) => resolveInlineRuns(specs ?? [], colors, { baseColor: textColor })),
+      ),
+    [block.rows, colors, textColor],
+  )
+
   return (
     <View
       layout={{ borderWidth: 1, overflow: 'hidden' }}
@@ -285,9 +307,7 @@ const TableBlockView = memo(function TableBlockView({
             style={{ background: colors.tableHeaderBg }}
           >
             {columnWidths.map((colWidth, colIdx) => {
-              const cellRuns = resolveInlineRuns(block.header[colIdx] ?? [], colors, {
-                baseColor: textColor,
-              })
+              const cellRuns = headerCellRuns[colIdx] ?? []
               return (
                 <View key={`th-${colIdx}`} layout={{ flexDirection: 'row', alignItems: 'stretch' }}>
                   <View
@@ -315,7 +335,7 @@ const TableBlockView = memo(function TableBlockView({
             })}
           </View>
 
-          {block.rows.map((row, rowIdx) => (
+          {block.rows.map((_, rowIdx) => (
             <View key={`tr-${rowIdx}`}>
               <View layout={{ height: 1 }} style={{ background: colors.border }} />
               <View
@@ -328,9 +348,7 @@ const TableBlockView = memo(function TableBlockView({
                 }}
               >
                 {columnWidths.map((colWidth, colIdx) => {
-                  const cellRuns = resolveInlineRuns(row[colIdx] ?? [], colors, {
-                    baseColor: textColor,
-                  })
+                  const cellRuns = bodyCellRuns[rowIdx]?.[colIdx] ?? []
                   return (
                     <View
                       key={`td-${rowIdx}-${colIdx}`}
@@ -444,14 +462,23 @@ const MarkdownBlockView = memo(
   }: MarkdownBlockViewProps) {
     const effectiveTextColor = muted ? colors.textMuted : textColor
 
+    // Hooks must run unconditionally: resolve heading/paragraph runs up front so
+    // re-renders with unchanged inputs reuse the same run arrays (NitroUI's
+    // `arePropArraysEqual` then skips native updates).
+    const resolvedInlineRuns = useMemo(() => {
+      if (block.kind === 'heading' || block.kind === 'paragraph') {
+        return resolveInlineRuns(block.runs, colors, {
+          baseColor: effectiveTextColor,
+          strikeAll,
+        })
+      }
+      return null
+    }, [block, colors, effectiveTextColor, strikeAll])
+
     if (block.kind === 'heading') {
-      const runs = resolveInlineRuns(block.runs, colors, {
-        baseColor: effectiveTextColor,
-        strikeAll,
-      })
       return (
         <SelectableText
-          runs={runs}
+          runs={resolvedInlineRuns ?? []}
           fontSize={headingFontSize(block.level)}
           lineHeight={headingLineHeight(block.level)}
           fontWeight="bold"
@@ -580,13 +607,9 @@ const MarkdownBlockView = memo(
       )
     }
 
-    const runs = resolveInlineRuns(block.runs, colors, {
-      baseColor: effectiveTextColor,
-      strikeAll,
-    })
     return (
       <SelectableText
-        runs={runs}
+        runs={resolvedInlineRuns ?? []}
         fontSize={15}
         lineHeight={22}
         color={effectiveTextColor}
@@ -611,7 +634,11 @@ export interface MarkdownViewProps {
   isStreaming?: boolean
 }
 
-export function MarkdownView({ content, textColor, isStreaming = false }: MarkdownViewProps) {
+export const MarkdownView = memo(function MarkdownView({
+  content,
+  textColor,
+  isStreaming = false,
+}: MarkdownViewProps) {
   const { colors } = useTheme()
   const resolvedTextColor = textColor ?? colors.text
   const blocks = useMemo(
@@ -634,4 +661,4 @@ export function MarkdownView({ content, textColor, isStreaming = false }: Markdo
       ))}
     </View>
   )
-}
+})

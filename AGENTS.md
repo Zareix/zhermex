@@ -4,10 +4,22 @@ Guide de référence pour tout agent travaillant sur **Zhermex** (réécriture R
 
 ---
 
-## 1. Vue d'ensemble & Documentation
+## 1. Vue d'ensemble & Documentation (Bases de connaissances)
 
-- **Documentation vivante** : maintenir à jour [docs/README.md](./docs/README.md) et [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) à chaque phase (conçue pour servir de wiki et être lisible par l'agent lui-même).
 - **Objectif** : binaire Rust autonome (webapp embarquée via `rust-embed`, SQLite embarqué WAL + FTS5), pas de bots messagerie (Telegram/Discord/etc.), pas de navigateur embarqué (délégué aux MCP ex: `bladebro`).
+- **Séparation claire des deux bases de connaissances** :
+  - **[`wiki/`](./wiki/) — Fonctionnel & Utilisateurs** : wiki public Fumadocs bilingue EN/FR + référence OpenAPI 3.1. Sert à comprendre **le fonctionnel** (parcours, features, configuration, installation, usages web/desktop/mobile) et s'adresse aux **utilisateurs** comme à l'agent.
+  - **[`docs/`](./docs/) — Technique, Dev & Agent** : documentation d'ingénierie interne (`README.md`, `ARCHITECTURE.md`, `API.md`, `CONFIG.md`, `OBSERVABILITY.md`, `TOOLS.md`, `DEPLOYMENT.md`). Sert à comprendre **le technique** (crates, schémas SQLite, streaming/SSE, observabilité, invariants internes) et s'adresse aux **développeurs et à l'agent**.
+- **Consulter avant d'agir (obligatoire)** :
+  - Avant d'explorer le codebase à l'aveugle, de concevoir une feature, de déboguer ou de répondre à une question sur Zhermex, **consulter d'abord** [`wiki/content/docs/zhermex/`](./wiki/content/docs/zhermex/) (+ [`wiki/openapi.json`](./wiki/openapi.json)) pour le **fonctionnel**, et [`docs/`](./docs/) pour le **technique**.
+  - En cas de divergence entre la documentation et le code source, **le code fait foi** et l'agent doit immédiatement corriger `wiki/` et/ou `docs/` dans la foulée pour éviter toute dérive.
+- **Maintenir `wiki/` et `docs/` à jour (obligatoire à chaque changement)** :
+  - **Une feature n'est pas terminée tant que la doc impactée n'est pas à jour** (dans le même travail) :
+    - **Côté fonctionnel / utilisateur (`wiki/`)** : tout ajout, modification ou suppression de fonctionnalité, clé de config YAML, variable d'environnement, commande CLI, outil/MCP, parcours web/desktop/mobile ou route/schéma HTTP **DOIT** être reflété dans `wiki/`.
+      - **Parité bilingue EN + FR stricte** : chaque page de `wiki/content/docs/zhermex/` est maintenue en paire `.mdx` (anglais) et `.fr.mdx` (français), ainsi que les fichiers de navigation `meta.json` et `meta.fr.json`. Toujours mettre à jour **les deux langues** ensemble.
+      - **Spec OpenAPI synchronisée** : dès qu'une route ou un schéma HTTP de `zhermex-server` évolue, régénérer `wiki/openapi.json` via `just openapi`.
+      - **Qualité & conventions Fumadocs** : valider toute édition du wiki avec `just wiki-check` (et `just wiki-build` lors d'ajouts/restructurations de pages) et suivre [wiki/AGENTS.md](./wiki/AGENTS.md) pour les conventions Fumadocs / Next.js.
+    - **Côté technique / dev & agent (`docs/`)** : tout changement d'architecture, de crate, de schéma SQLite, de protocole SSE/API interne, d'observabilité/logs/OTel, d'outils natifs ou de déploiement **DOIT** être reflété dans les guides correspondants de [`docs/`](./docs/).
 
 ---
 
@@ -18,15 +30,18 @@ zhermex/
 ├── Cargo.toml                 # Workspace Cargo (Rust edition 2024)
 ├── Justfile                   # Tâches cross-platform (macOS + NixOS)
 ├── flake.nix / .envrc         # DevShell NixOS optionnel
-├── docs/                      # Documentation / futur wiki
+├── docs/                      # Base de connaissances technique (dev & agent : ARCHITECTURE, API, CONFIG, OBSERVABILITY, TOOLS, DEPLOYMENT)
+├── wiki/                      # Base de connaissances fonctionnelle & wiki public Fumadocs EN/FR (utilisateurs + OpenAPI 3.1)
 ├── crates/
 │   ├── zhermex-core/          # Traits, Config YAML + ${ENV_VAR}, ProfileLayout, ContextBuilder, SessionEvent
 │   ├── zhermex-providers/     # LlmProvider (OpenAiCompatProvider SSE + x-opencode-session)
 │   ├── zhermex-storage/       # SQLite global.db (Argon2id auth, profiles) + state.db (sessions, runs, events, FTS5, crons)
 │   ├── zhermex-tools/         # ToolRegistry, outils natifs, MCP (rmcp), Notifier (Webhook / Bark)
 │   ├── zhermex-server/        # Axum API + OpenAPI (utoipa), RunManager détaché, SSE replay, CronEngine, rust-embed
-│   └── zhermex-cli/           # Binaire `zhermex` (serve, init, user, profile)
-└── web/                       # Bun + Vite + React 19 + TanStack Router/Query + Tailwind v4 + shadcn/ui (Base UI)
+│   └── zhermex-cli/           # Binaire `zhermex` (serve, init, user, profile, openapi)
+├── web/                       # Bun + Vite + React 19 + TanStack Router/Query + Tailwind v4 + shadcn/ui (Base UI)
+├── desktop/                   # Client desktop Electron
+└── mobile/                    # Client mobile iOS (NitroUI)
 ```
 
 ---
@@ -82,6 +97,10 @@ just build        # Build complet release (web + binaire Rust)
 just check        # cargo fmt --check + clippy -D warnings + oxfmt --check + oxlint + tsc --noEmit
 just test         # cargo test --workspace + tsc --noEmit
 just fmt          # Formate le workspace Rust + web/ (oxfmt)
+just openapi      # Régénère wiki/openapi.json depuis zhermex-server
+just wiki-dev     # Lance le serveur dev du wiki Fumadocs (http://localhost:3000/zhermex/en)
+just wiki-check   # Vérifie types, lint et formatage du wiki
+just wiki-build   # Build statique du wiki Fumadocs dans wiki/out
 ```
 
 ---
@@ -116,4 +135,7 @@ Avant de considérer une feature terminée :
 1. **Build & checks** : exécuter `just build-web && just fmt && just check && just test && just build-debug`.
 2. **Test navigateur obligatoire avec screenshots** : tester chaque nouvelle feature dans le navigateur (via les outils `preview_*` de T3 Code : desktop + viewport mobile, thèmes light/dark, flux interactif complet et vérification 0 erreur console/réseau), et **toujours sauvegarder (`save: true`) puis inclure des screenshots du résultat** directement dans la réponse finale (`![description](/chemin/absolu/vers/screenshot.png)`). Idem pour toute vérification live sur simulateur/émulateur mobile (`device_screenshot`).
    - Si le navigateur T3 ne peut pas se lancer sur l'hôte courant (ex: bibliothèques système absentes sur NixOS), **signaler clairement le blocage** et exécuter un test end-to-end live complet (HTTP + SSE + persistence) contre le binaire compilé.
-3. **Documentation & Git** : mettre à jour `docs/` (README, ARCHITECTURE si l'architecture/API évolue), puis faire un commit clair et pousser quand demandé.
+3. **Wiki, Documentation & Git (obligatoire)** :
+   - **Fonctionnel / utilisateurs (`wiki/`)** : mettre à jour les pages impactées dans `wiki/content/docs/zhermex/` **en EN (`.mdx`) et FR (`.fr.mdx`)** (+ `meta.json` / `meta.fr.json` en cas d'ajout/réorganisation), régénérer `wiki/openapi.json` via `just openapi` si l'API HTTP a évolué, puis valider avec `just wiki-check` (et `just wiki-build` si des pages MDX ou la navigation ont changé).
+   - **Technique / dev & agent (`docs/`)** : mettre à jour les guides impactés (`README.md`, `ARCHITECTURE.md`, `CONFIG.md`, `API.md`, `OBSERVABILITY.md`, `TOOLS.md`, `DEPLOYMENT.md`) dès que l'architecture, les schémas, l'observabilité ou les contrats techniques évoluent.
+   - Faire un commit clair et pousser quand demandé.
