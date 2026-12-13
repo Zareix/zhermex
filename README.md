@@ -1,6 +1,6 @@
 # Zhermex
 
-Lightweight, modular, async-first personal AI agent written in **Rust** with an embedded **React** webapp and a native **NitroUI** mobile client — inspired by Nous Research's Hermes Agent.
+Lightweight, modular, async-first personal AI agent written in **Rust** with an embedded **React** webapp and a native **SwiftUI** iOS client — inspired by Nous Research's Hermes Agent.
 
 ## Features
 
@@ -49,7 +49,7 @@ zhermex serve --bind 127.0.0.1:8787
 
 - **Backend (`crates/`)** — Rust workspace (edition 2024): `zhermex-core`, `zhermex-providers`, `zhermex-storage`, `zhermex-tools`, `zhermex-server` (Axum + `utoipa` + `rust-embed`), and `zhermex-cli`.
 - **Webapp (`web/`)** — Bun + Vite + React 19 + TanStack Router & Query + Tailwind CSS v4 + shadcn/ui (Base UI + AI Elements). Built output (`web/dist`) is embedded directly into the `zhermex` binary.
-- **Mobile (`mobile/`)** — Native iOS/Android app built with [NitroUI](https://nitro-ui.com), React 19, TypeScript, Liquid Glass, MMKV, and native iOS Keychain auth.
+- **Mobile (`mobile/`)** — Native iOS 26+ app built with SwiftUI, Swift 6, Liquid Glass, `ThinkingOrbsKit`, `BotAvatarsKit`, Siri Shortcuts (App Intents), and native iOS Keychain auth.
 - **Wiki (`wiki/`)** — Standalone [Fumadocs](https://fumadocs.dev) (`@fumadocs/base-ui`, Next.js static export) documentation site with bilingual EN/FR pages and OpenAPI 3.1 API Reference, published to GitHub Pages.
 
 ## Development

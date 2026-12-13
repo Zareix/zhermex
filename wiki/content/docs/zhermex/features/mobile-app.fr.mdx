@@ -1,34 +1,31 @@
 ---
-title: Application Mobile Native
-description: Client natif iOS et Android dans mobile/ construit avec NitroUI, Keychain natif et streaming SSE résilient.
+title: Application iOS Native
+description: Client natif SwiftUI iOS 26+ dans mobile/ avec Liquid Glass, Keychain natif, App Intents et streaming SSE résilient.
 icon: DeviceMobile
 ---
 
-En complément de la webapp embarquée, Zhermex inclut une application mobile native dans `mobile/` construite avec **[NitroUI](https://nitro-ui.com)**, React 19, TypeScript, Liquid Glass iOS et MMKV.
+En complément de la webapp embarquée, Zhermex inclut une application iOS 26+ native dans `mobile/` construite entièrement en **SwiftUI**, **Swift 6**, **Liquid Glass**, `ThinkingOrbsKit`, `BotAvatarsKit` et le package Swift local `ZhermexCore`.
 
 ## Fonctionnalités
 
-- **Authentification sécurisée** — connexion `username`/`password` ou token Bearer personnel stocké dans le **Keychain iOS** (`mobile/Modules/Keychain`, framework `Security`), avec changement de profil via `X-Zhermex-Profile`.
-- **Sessions & chat temps réel** — liste groupée par date avec pull-to-refresh, recherche FTS5, filtre crons, actions natives Renommer/Compacter/Supprimer, composer flottant Liquid Glass multi-lignes, sélecteur de modèle dynamique, traces thinking & tool calls repliées par défaut et bouton Stop.
-- **Reprise après arrière-plan** — conserve le dernier `seq` reçu par session et reprend instantanément via `?after_seq=<seq>` au retour au premier plan.
-- **Onglets Crons & Settings** — création/édition de crons `prompt` & `script`, exécution manuelle (`Run now`), historique `cron_runs`, et gestion complète de Memory & Soul, Skills, serveurs MCP, Notifications & Web, Config YAML, Profils et Tokens API.
+- **Authentification sécurisée** — connexion `username`/`password` ou token Bearer personnel stocké dans le **Keychain iOS** (`KeychainStore` dans `ZhermexCore`, framework `Security`), avec changement de profil via `X-Zhermex-Profile`.
+- **Sessions & chat temps réel** — liste groupée par date avec pull-to-refresh, recherche FTS5, filtre crons, actions natives Renommer/Compacter/Supprimer, composer flottant Liquid Glass multi-lignes, pièces jointes (photos, caméra, fichiers, presse-papiers), sélecteur de modèle dynamique, traces thinking & tool calls repliées par défaut, queue/steer et bouton Stop.
+- **Reprise après arrière-plan** — conserve le dernier `seq` reçu par session et reprend instantanément via `?after_seq=<seq>` au retour au premier plan (`scenePhase`).
+- **Raccourcis Siri & Deep Links** — App Intents natifs (`AskZhermexIntent`, `OpenNewChatIntent`, `OpenSessionIntent`) et liens profonds `zhermex://`.
+- **Onglets Crons & Settings** — création/édition de crons `prompt` & `script`, exécution manuelle (`Run now`), historique `cron_runs`, et gestion complète de Memory & Soul, Skills, serveurs MCP, Usage & Health (Swift Charts), Notifications & Web, Config YAML, Profils, Tokens API et thème 3 modes (`System` / `Light` / `Dark`).
 
-## Build & lancement en local
+## Build & tests en local
 
 ```bash
-# Installer les dépendances et préparer les bindings Nitro
-just mobile-install
-just mobile-prepare
+# Exécuter les tests unitaires Swift Testing (ZhermexCore)
+just mobile-test
 
-# Vérifier les types TypeScript
-just mobile-typecheck
-
-# Lancer le serveur de dev Fast Refresh NitroUI
-just mobile-start
-
-# Compiler l'app iOS pour simulateur (debug ou Release Static Hermes)
+# Compiler l'app iOS pour simulateur (Debug ou Release)
 just mobile-ios-build
 just mobile-ios-release
+
+# Ouvrir dans Xcode
+just mobile-open
 ```
 
 ## Générer un client TypeScript typé

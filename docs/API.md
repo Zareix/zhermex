@@ -1,4 +1,4 @@
-# Zhermex API & Streaming Guide (Webapp & Client iOS Nitro UI)
+# Zhermex API & Streaming Guide (Webapp & Client iOS SwiftUI)
 
 Zhermex expose une API REST + SSE versionnée sous `/api/v1` et un schéma **OpenAPI 3.1** vivant généré par `utoipa` à `/api/v1/openapi.json`.
 
@@ -8,7 +8,7 @@ Zhermex expose une API REST + SSE versionnée sous `/api/v1` et un schéma **Ope
 
 ### Authentification
 - **Webapp** : cookie `HttpOnly` `zhermex_session` posé par `POST /api/v1/auth/setup` ou `POST /api/v1/auth/login`.
-- **Client iOS ([Nitro UI](https://nitro-ui.com)) / API / CLI** :
+- **Client iOS (SwiftUI) / API / CLI** :
   - Générer un token personnel dans la Webapp (`/settings/tokens`) ou via `POST /api/v1/auth/tokens`.
   - Envoyer `Authorization: Bearer zmx_...` sur chaque requête HTTP et sur le stream SSE.
 
@@ -21,11 +21,11 @@ Pour cibler un profil spécifique (défaut : `user.default_profile_id`) :
 
 ---
 
-## 2. Intégration Client iOS avec [Nitro UI](https://nitro-ui.com)
+## 2. Intégration Client iOS natif (SwiftUI) & Clients externes
 
-Le futur client iOS cible **[Nitro UI](https://nitro-ui.com)** (React + TypeScript avec composants natifs iOS via Margelo Nitro Modules). Grâce au contrat OpenAPI TypeScript-friendly de Zhermex :
+Le client iOS natif dans `mobile/` est écrit en **SwiftUI / Swift 6** (cible iOS 26+) et s'appuie sur le package Swift local `mobile/Packages/ZhermexCore` (`ZhermexAPIClient`, `SessionStreamClient`, `KeychainStore`).
 
-### Génération du client TypeScript typé depuis `/api/v1/openapi.json`
+### Génération d'un client TypeScript externe depuis `/api/v1/openapi.json`
 
 ```bash
 bunx openapi-typescript http://localhost:8787/api/v1/openapi.json -o src/api/schema.d.ts
@@ -47,7 +47,7 @@ export const zhermex = createClient<paths>({
 ```
 
 ### Recommandations spécifiques iOS / Mobile
-- Stocker le Bearer token dans le **Keychain iOS** (via module Nitro / SecureStore).
+- Stocker le Bearer token dans le **Keychain iOS** (`KeychainStore` dans `ZhermexCore`, framework `Security`).
 - Pour le streaming SSE sur iOS : préférer un `fetch` streaming (ou lecteur SSE avec header `Authorization: Bearer ...` + `X-Zhermex-Profile`) et persister le dernier `seq` reçu par session pour reprendre instantanément avec `?after_seq=<seq>` après mise en arrière-plan iOS.
 - En cas de push **Bark** reçu en arrière-plan (fin de run long ou cron), ouvrir directement la session via son `session_id` et lancer `GET /api/v1/sessions/{id}` + `GET /api/v1/sessions/{id}/stream?after_seq=<last_seq>`.
 
