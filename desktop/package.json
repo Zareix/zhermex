@@ -21,6 +21,12 @@
   "build": {
     "appId": "com.zhermex.desktop",
     "productName": "Zhermex",
+    "protocols": [
+      {
+        "name": "Zhermex",
+        "schemes": ["zhermex"]
+      }
+    ],
     "directories": {
       "output": "release"
     },

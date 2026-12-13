@@ -345,6 +345,7 @@ async fn execute_cron(
                 status,
                 is_error,
                 &trimmed_out,
+                None,
             )
             .await;
             Ok(CronOutcome { status, exit_code })
@@ -470,6 +471,7 @@ async fn execute_cron(
                         "failed",
                         true,
                         &err_str,
+                        Some(&session.id),
                     )
                     .await;
                     return Ok(CronOutcome {
@@ -551,6 +553,7 @@ async fn execute_cron(
                 status,
                 is_error,
                 &excerpt,
+                Some(&session.id),
             )
             .await;
             Ok(CronOutcome {
@@ -614,6 +617,7 @@ async fn maybe_notify_cron(
     status: &str,
     is_error: bool,
     output: &str,
+    session_id: Option<&str>,
 ) {
     let should_send = match cron.notify_policy {
         CronNotifyPolicy::Never => false,
@@ -631,13 +635,14 @@ async fn maybe_notify_cron(
         .as_deref()
         .or(profile_cfg.notifications.default_notifier.as_deref());
 
-    let notifier_cfg = {
+    let (notifier_cfg, server_cfg) = {
         let global = state.config.read().await;
-        if let Some(name) = notifier_name {
+        let n = if let Some(name) = notifier_name {
             global.notifiers.get(name).cloned()
         } else {
             global.notifiers.values().next().cloned()
-        }
+        };
+        (n, global.server.clone())
     };
 
     let Some(cfg) = notifier_cfg else {
@@ -659,6 +664,8 @@ async fn maybe_notify_cron(
     };
 
     let group = resolve_cron_notify_group(cron.notify_group.as_deref());
+    let url = session_id.and_then(|sid| cfg.build_session_url(&server_cfg, sid, profile_slug));
+    let session_id_log = session_id.unwrap_or("");
     let req_id = trace.request_id.as_deref().unwrap_or("");
     let user_id = trace.user_id.as_deref().unwrap_or("");
     let started = Instant::now();
@@ -667,7 +674,7 @@ async fn maybe_notify_cron(
         Notification {
             title,
             body,
-            url: None,
+            url,
             group: Some(group),
         },
     )
@@ -681,7 +688,7 @@ async fn maybe_notify_cron(
                 user_id = %user_id,
                 source = "cron",
                 cron_id = %cron.id,
-                session_id = "",
+                session_id = %session_id_log,
                 run_id = "",
                 notifier_kind = %notifier_kind,
                 trigger = "cron",
@@ -698,7 +705,7 @@ async fn maybe_notify_cron(
                 user_id = %user_id,
                 source = "cron",
                 cron_id = %cron.id,
-                session_id = "",
+                session_id = %session_id_log,
                 run_id = "",
                 trigger = "cron",
                 error_class = err.error_class(),

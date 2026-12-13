@@ -35,6 +35,7 @@ import {
   type GlobalConfig,
   type LogFormat,
   type NotifierConfig,
+  type NotifierLinkMode,
   type OtlpProtocol,
   type ProviderConfig,
   type StorageConfig,
@@ -56,11 +57,18 @@ interface NotifierRow {
   url: string
   body_template: string
   headers: Record<string, string>
+  link_mode: NotifierLinkMode
 }
 
 const LOG_FORMAT_ITEMS: Record<LogFormat, string> = {
   compact: "Compact (text)",
   json: "JSON (structured)",
+}
+
+const NOTIFIER_LINK_MODE_ITEMS: Record<NotifierLinkMode, string> = {
+  web: "Web URL",
+  app: "Native app (zhermex://)",
+  none: "None",
 }
 
 const OTLP_PROTOCOL_ITEMS: Record<OtlpProtocol, string> = {
@@ -78,6 +86,7 @@ const BARK_TEMPLATE = `{
 
 interface GlobalFormValues {
   bind: string
+  publicUrl: string
   cookieSecure: boolean
   sessionTtlDays: number
   logFormat: LogFormat
@@ -158,6 +167,7 @@ function globalToFormValues(g: GlobalConfig): GlobalFormValues {
   const { retention } = storage
   return {
     bind: g.server.bind,
+    publicUrl: g.server.public_url ?? "",
     cookieSecure: g.server.cookie_secure,
     sessionTtlDays: g.server.session_ttl_days,
     logFormat: g.server.log_format,
@@ -174,6 +184,7 @@ function globalToFormValues(g: GlobalConfig): GlobalFormValues {
       url: cfg.url,
       body_template: cfg.body_template ?? "",
       headers: cfg.headers,
+      link_mode: cfg.link_mode ?? "web",
     })),
     otlpEnabled: otlp.enabled,
     otlpEndpoint: otlp.endpoint,
@@ -216,6 +227,7 @@ function formValuesToGlobal(v: GlobalFormValues, base: GlobalConfig): GlobalConf
       url: n.url.trim(),
       headers: n.headers,
       body_template: n.body_template.trim() === "" ? null : n.body_template,
+      link_mode: n.link_mode,
     }
   }
 
@@ -225,9 +237,12 @@ function formValuesToGlobal(v: GlobalFormValues, base: GlobalConfig): GlobalConf
     if (key) otlpHeaders[key] = row.value
   }
 
+  const trimmedPublicUrl = v.publicUrl.trim()
+
   return {
     server: {
       bind: v.bind.trim() || "127.0.0.1:8787",
+      public_url: trimmedPublicUrl === "" ? null : trimmedPublicUrl,
       cookie_secure: v.cookieSecure,
       session_ttl_days: Number(v.sessionTtlDays) || 30,
       log_format: v.logFormat,
@@ -411,6 +426,7 @@ export function GlobalSettingsForm({
                       url: "${BARK_WEBHOOK_URL}",
                       headers: { "Content-Type": "application/json" },
                       body_template: BARK_TEMPLATE,
+                      link_mode: "app",
                     })
                   }
                 >
@@ -428,6 +444,7 @@ export function GlobalSettingsForm({
                       url: "",
                       headers: { "Content-Type": "application/json" },
                       body_template: "",
+                      link_mode: "web",
                     })
                   }
                 >
@@ -531,6 +548,40 @@ export function GlobalSettingsForm({
                         </form.Field>
                       </div>
 
+                      <form.Field name={`notifiers[${idx}].link_mode`}>
+                        {(sub) => (
+                          <Field>
+                            <FieldLabel className="inline-flex items-center gap-1.5">
+                              <span>Notification links</span>
+                              <FieldHint>
+                                Target opened when tapping a long-run or cron notification.{" "}
+                                <code>Web URL</code> uses <code>server.public_url</code>;{" "}
+                                <code>Native app</code> opens <code>zhermex://</code> (iOS &amp;
+                                Desktop).
+                              </FieldHint>
+                            </FieldLabel>
+                            <Select
+                              value={sub.state.value}
+                              items={NOTIFIER_LINK_MODE_ITEMS}
+                              onValueChange={(val) => {
+                                if (val === "web" || val === "app" || val === "none") {
+                                  sub.handleChange(val)
+                                }
+                              }}
+                            >
+                              <SelectTrigger className="w-full sm:max-w-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="web">Web URL</SelectItem>
+                                <SelectItem value="app">Native app (zhermex://)</SelectItem>
+                                <SelectItem value="none">None</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </Field>
+                        )}
+                      </form.Field>
+
                       <form.Field name={`notifiers[${idx}].body_template`}>
                         {(sub) => (
                           <Field>
@@ -630,6 +681,27 @@ export function GlobalSettingsForm({
                 )}
               </form.Field>
             </div>
+            <form.Field name="publicUrl">
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor="srv-public-url" className="inline-flex items-center gap-1.5">
+                    <span>Public URL</span>
+                    <FieldHint>
+                      External base URL (e.g. <code>https://zhermex.example.com</code>) used for web
+                      notification links. Supports <code>{"${ENV_VAR}"}</code> or{" "}
+                      <code>ZHERMEX_PUBLIC_URL</code>.
+                    </FieldHint>
+                  </FieldLabel>
+                  <Input
+                    id="srv-public-url"
+                    value={field.state.value}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder="https://zhermex.example.com"
+                    className="font-mono"
+                  />
+                </Field>
+              )}
+            </form.Field>
             <form.Field name="cookieSecure">
               {(field) => (
                 <Field orientation="horizontal" className="justify-between">

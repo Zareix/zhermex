@@ -14,6 +14,7 @@ Zhermex splits configuration into two layers:
 ```yaml title="$ZHERMEX_HOME/config.yaml"
 server:
   bind: '0.0.0.0:8787'
+  public_url: 'https://zhermex.example.com' # optional (or ZHERMEX_PUBLIC_URL) for web notification links
   cookie_secure: false # set true behind HTTPS
   session_ttl_days: 30
   log_format: compact # compact (default) | json
@@ -48,6 +49,7 @@ notifiers:
     kind: webhook
     method: POST
     url: '${BARK_WEBHOOK_URL}'
+    link_mode: app # web (default, uses server.public_url) | app (zhermex:// for iOS & Desktop) | none
     headers:
       Content-Type: 'application/json'
     body_template: |

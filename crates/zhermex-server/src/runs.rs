@@ -2434,9 +2434,12 @@ async fn maybe_notify_long_run(
     let Some(ref notifier_name) = profile_cfg.notifications.default_notifier else {
         return;
     };
-    let notifier_cfg = {
+    let (notifier_cfg, server_cfg) = {
         let global = state.config.read().await;
-        global.notifiers.get(notifier_name).cloned()
+        (
+            global.notifiers.get(notifier_name).cloned(),
+            global.server.clone(),
+        )
     };
     let Some(cfg) = notifier_cfg else {
         return;
@@ -2444,19 +2447,20 @@ async fn maybe_notify_long_run(
 
     let req_id = trace.request_id.as_deref().unwrap_or("");
     let user_id = trace.user_id.as_deref().unwrap_or("");
+    let url = cfg.build_session_url(&server_cfg, session_id, profile_slug);
 
     let msg = if let Some(err) = error {
         Notification {
             title: format!("Zhermex failed: {session_title}"),
             body: err.chars().take(240).collect(),
-            url: None,
+            url,
             group: Some("Zhermex".to_string()),
         }
     } else {
         Notification {
             title: format!("Zhermex finished: {session_title}"),
             body: format!("Completed in {}s", elapsed.as_secs()),
-            url: None,
+            url,
             group: Some("Zhermex".to_string()),
         }
     };

@@ -43,6 +43,10 @@ export const envVars: Record<string, EnvVarInfo> = {
     default: '127.0.0.1:8787',
     dockerDefault: '0.0.0.0:8787',
   },
+  ZHERMEX_PUBLIC_URL: {
+    description:
+      'External base URL (e.g. `https://zhermex.example.com`), fallback for `server.public_url` when building clickable web links in push notifications (`link_mode: web`)',
+  },
   ZHERMEX_LOG: {
     description: 'Tracing log filter directive (e.g. `zhermex=debug,tower_http=info`)',
     default: 'zhermex=info,tower_http=info',

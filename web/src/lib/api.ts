@@ -212,6 +212,7 @@ export type LogFormat = "compact" | "json"
 
 export interface ServerConfig {
   bind: string
+  public_url?: string | null
   cookie_secure: boolean
   session_ttl_days: number
   log_format: LogFormat
@@ -224,12 +225,15 @@ export interface ProviderConfig {
   default_headers: Record<string, string>
 }
 
+export type NotifierLinkMode = "web" | "app" | "none"
+
 export interface NotifierConfig {
   kind: "webhook"
   method: string
   url: string
   headers: Record<string, string>
   body_template: string | null
+  link_mode?: NotifierLinkMode
 }
 
 export type OtlpProtocol = "http_protobuf" | "grpc"

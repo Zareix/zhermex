@@ -1,7 +1,7 @@
 import { WarningIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Outlet } from "@tanstack/react-router"
-import type * as React from "react"
+import { Outlet, useRouterState } from "@tanstack/react-router"
+import * as React from "react"
 
 import { AuthGate } from "@/components/AuthGate"
 import { ProfileFavicon } from "@/components/ProfileFavicon"
@@ -15,8 +15,12 @@ import { versionMismatch } from "@/lib/version"
 import { AppSidebar } from "./AppSidebar"
 import { MobileHeader } from "./MobileHeader"
 
+const PROFILE_SLUG_RE = /^[a-zA-Z0-9_-]{1,64}$/
+
 export function AppShell() {
   const queryClient = useQueryClient()
+  const searchStr = useRouterState({ select: (s) => s.location.searchStr })
+  const lastHandledProfileParam = React.useRef<string | null>(null)
 
   const authQuery = useQuery({
     queryKey: ["auth-status"],
@@ -61,6 +65,21 @@ export function AppShell() {
       void window.zhermexDesktop?.logout()
     },
   })
+
+  // Apply `?profile=<slug>` from notification deep links when already mounted on another profile.
+  const activeProfileSlug = authQuery.data?.active_profile?.slug
+  React.useEffect(() => {
+    const requested = new URLSearchParams(searchStr).get("profile")?.trim()
+    if (!requested || !PROFILE_SLUG_RE.test(requested)) {
+      lastHandledProfileParam.current = null
+      return
+    }
+    if (!activeProfileSlug || requested === activeProfileSlug) return
+    if (lastHandledProfileParam.current === requested) return
+    lastHandledProfileParam.current = requested
+    setActiveProfileSlug(requested)
+    void queryClient.invalidateQueries()
+  }, [searchStr, activeProfileSlug, queryClient])
 
   if (authQuery.isLoading) {
     return (

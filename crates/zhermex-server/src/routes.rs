@@ -21,8 +21,9 @@ use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::config::{
-    GlobalConfig, LogFormat, ModelPricing, ObservabilityConfig, OtlpConfig, OtlpProtocol,
-    ProfileConfig, RetentionConfig, StorageConfig, UploadsConfig, diff_json_keys,
+    GlobalConfig, LogFormat, ModelPricing, NotifierLinkMode, ObservabilityConfig, OtlpConfig,
+    OtlpProtocol, ProfileConfig, RetentionConfig, StorageConfig, UploadsConfig, diff_json_keys,
+    normalize_public_url,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
@@ -140,6 +141,7 @@ use crate::telemetry::RequestId;
         ToolUsageStat,
         McpServerUsageStat,
         LogFormat,
+        NotifierLinkMode,
         ObservabilityConfig,
         OtlpConfig,
         OtlpProtocol,
@@ -2208,6 +2210,21 @@ async fn put_config(
                 preserve_redacted_secrets(&existing, &mut parsed);
                 val
             };
+            parsed.server.public_url = parsed
+                .server
+                .public_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            if let Some(ref raw_url) = parsed.server.public_url
+                && !raw_url.contains("${")
+                && normalize_public_url(raw_url).is_none()
+            {
+                return Err(ApiError(ZhermexError::Validation(
+                    "server.public_url must start with http:// or https://".to_string(),
+                )));
+            }
             if parsed.uploads.max_file_bytes == 0
                 || parsed.uploads.max_files_per_message == 0
                 || parsed.uploads.max_message_total_bytes == 0
@@ -2271,17 +2288,18 @@ async fn test_notify(
     let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
     let requested = req.notifier.or(profile_cfg.notifications.default_notifier);
 
-    let (name, cfg) = {
+    let (name, cfg, server_cfg) = {
         let global = state.config.read().await;
+        let server_cfg = global.server.clone();
         if let Some(n) = requested {
             let c = global.notifiers.get(&n).cloned().ok_or_else(|| {
                 ApiError(ZhermexError::NotFound(format!(
                     "notifier '{n}' not found in config.yaml"
                 )))
             })?;
-            (n, c)
+            (n, c, server_cfg)
         } else {
-            global
+            let (k, v) = global
                 .notifiers
                 .iter()
                 .next()
@@ -2290,7 +2308,8 @@ async fn test_notify(
                     ApiError(ZhermexError::Validation(
                         "no notifier configured in config.yaml".to_string(),
                     ))
-                })?
+                })?;
+            (k, v, server_cfg)
         }
     };
 
@@ -2301,7 +2320,7 @@ async fn test_notify(
         body: req
             .body
             .unwrap_or_else(|| "Webhook notification is working.".to_string()),
-        url: None,
+        url: cfg.build_home_url(&server_cfg, &auth.active_profile.slug),
         group: Some("Zhermex".to_string()),
     };
     match send_notification_checked(&cfg, msg).await {

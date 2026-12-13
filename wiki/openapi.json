@@ -2735,6 +2735,7 @@
               "bind": "127.0.0.1:8787",
               "cookie_secure": false,
               "log_format": "compact",
+              "public_url": null,
               "session_ttl_days": 30
             }
           },
@@ -3303,6 +3304,9 @@
           "kind": {
             "$ref": "#/components/schemas/NotifierKind"
           },
+          "link_mode": {
+            "$ref": "#/components/schemas/NotifierLinkMode"
+          },
           "method": {
             "type": "string"
           },
@@ -3315,6 +3319,15 @@
         "type": "string",
         "enum": [
           "webhook"
+        ]
+      },
+      "NotifierLinkMode": {
+        "type": "string",
+        "description": "How automatic session links attached to notifications (long runs, prompt crons) are formatted.",
+        "enum": [
+          "web",
+          "app",
+          "none"
         ]
       },
       "ObservabilityConfig": {
@@ -4526,6 +4539,14 @@
               }
             ],
             "default": "compact"
+          },
+          "public_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional external base URL of this Zhermex instance (e.g. `https://zhermex.example.com`).\nSupports `${ENV_VAR}` interpolation and falls back to `ZHERMEX_PUBLIC_URL`.\nUsed to build clickable web links in push notifications (`link_mode: web`).",
+            "default": null
           },
           "session_ttl_days": {
             "type": "integer",

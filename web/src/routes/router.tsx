@@ -3,6 +3,7 @@ import { Suspense, lazy } from "react"
 import type { ComponentType } from "react"
 
 import { Skeleton } from "@/components/ui/skeleton"
+import { getActiveProfileSlug, setActiveProfileSlug } from "@/lib/api"
 import { isSettingsTab } from "@/lib/settings-tabs"
 import { AppShell } from "@/routes/layout/AppShell"
 import { NewChatPage } from "@/routes/pages/NewChatPage"
@@ -42,7 +43,15 @@ function withSuspense(Page: ComponentType) {
   }
 }
 
+const PROFILE_SLUG_RE = /^[a-zA-Z0-9_-]{1,64}$/
+
 const rootRoute = createRootRoute({
+  beforeLoad: ({ location }) => {
+    const requested = new URLSearchParams(location.searchStr).get("profile")?.trim()
+    if (requested && PROFILE_SLUG_RE.test(requested) && requested !== getActiveProfileSlug()) {
+      setActiveProfileSlug(requested)
+    }
+  },
   component: AppShell,
 })
 

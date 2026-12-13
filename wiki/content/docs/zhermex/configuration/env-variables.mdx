@@ -8,14 +8,15 @@ Zhermex keeps secrets out of YAML files by resolving `${VAR_NAME}` placeholders 
 
 ## Core runtime variables
 
-| Variable                                 | Description                                                                 | Default                                     |
-| :--------------------------------------- | :-------------------------------------------------------------------------- | :------------------------------------------ |
-| <EnvVar name="ZHERMEX_HOME" />           | Root directory for `config.yaml`, `global.db`, `backups/`, and `profiles/`. | `~/.zhermex` (`/data` in Docker)            |
-| <EnvVar name="ZHERMEX_BIND" />           | Listen address (`host:port`), overrides `server.bind`.                      | `127.0.0.1:8787` (`0.0.0.0:8787` in Docker) |
-| <EnvVar name="ZHERMEX_LOG" />            | `tracing` log filter directive.                                             | `zhermex=info,tower_http=info`              |
-| <EnvVar name="ZHERMEX_LOG_FORMAT" />     | Output format: `compact` or `json` (NDJSON). Overrides `server.log_format`. | `compact`                                   |
-| <EnvVar name="ZHERMEX_ADMIN_USER" />     | Optional initial admin username (applied only if `global.db` has 0 users).  | —                                           |
-| <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> | Optional initial admin password paired with `ZHERMEX_ADMIN_USER`.           | —                                           |
+| Variable                                 | Description                                                                               | Default                                     |
+| :--------------------------------------- | :---------------------------------------------------------------------------------------- | :------------------------------------------ |
+| <EnvVar name="ZHERMEX_HOME" />           | Root directory for `config.yaml`, `global.db`, `backups/`, and `profiles/`.               | `~/.zhermex` (`/data` in Docker)            |
+| <EnvVar name="ZHERMEX_BIND" />           | Listen address (`host:port`), overrides `server.bind`.                                    | `127.0.0.1:8787` (`0.0.0.0:8787` in Docker) |
+| <EnvVar name="ZHERMEX_PUBLIC_URL" />     | External base URL (e.g. `https://zhermex.example.com`), fallback for `server.public_url`. | —                                           |
+| <EnvVar name="ZHERMEX_LOG" />            | `tracing` log filter directive.                                                           | `zhermex=info,tower_http=info`              |
+| <EnvVar name="ZHERMEX_LOG_FORMAT" />     | Output format: `compact` or `json` (NDJSON). Overrides `server.log_format`.               | `compact`                                   |
+| <EnvVar name="ZHERMEX_ADMIN_USER" />     | Optional initial admin username (applied only if `global.db` has 0 users).                | —                                           |
+| <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> | Optional initial admin password paired with `ZHERMEX_ADMIN_USER`.                         | —                                           |
 
 ## Docker container tooling variables
 

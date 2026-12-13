@@ -8,6 +8,7 @@ Zhermex sépare la configuration en deux niveaux :
 
 - `ZHERMEX_HOME` : dossier racine (défaut `~/.zhermex`).
 - `ZHERMEX_BIND` : override `host:port` (ex: `0.0.0.0:8787`).
+- `ZHERMEX_PUBLIC_URL` : URL externe de l'instance (ex: `https://zhermex.example.com`), utilisée en fallback de `server.public_url` pour générer les liens cliquables des notifications en mode `link_mode: web`.
 - `ZHERMEX_LOG` : filtre `tracing` (ex: `zhermex=info`).
 - `ZHERMEX_LOG_FORMAT` : format de sortie des logs (`compact` par défaut, ou `json` pour des logs structurés NDJSON ; également configurable via `--log-format` ou `server.log_format` dans `config.yaml`).
 - `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_AUTH` / `OTEL_SERVICE_NAME` : utilisables via interpolation `${...}` (ou en fallback direct pour l'endpoint/service) lorsque `observability.otlp.enabled: true`.
@@ -20,6 +21,7 @@ Zhermex sépare la configuration en deux niveaux :
 ```yaml
 server:
   bind: "0.0.0.0:8787"
+  public_url: "https://zhermex.example.com" # optionnel (ou ZHERMEX_PUBLIC_URL) : base des liens web dans les notifs
   cookie_secure: false
   session_ttl_days: 30
   log_format: compact # compact (défaut) | json
@@ -53,6 +55,7 @@ notifiers:
     kind: webhook
     method: POST
     url: "${BARK_WEBHOOK_URL}"
+    link_mode: app # web (défaut, via server.public_url) | app (zhermex:// iOS & Desktop) | none
     headers:
       Content-Type: "application/json"
     body_template: |

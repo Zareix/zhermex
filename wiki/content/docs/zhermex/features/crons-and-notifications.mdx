@@ -41,5 +41,9 @@ Configure one or more webhook notifiers in `config.yaml` (using JSON body templa
 
 - **Cron policies & groups**: `never`, `on_error`, `on_output`, or `always`, with an optional per-cron `notify_group` (defaults to `"Zhermex Crons"`).
 - **Long-running turns**: `notifications.on_long_run_secs` notifies you automatically when an interactive chat turn runs longer than the configured threshold (e.g. `60` seconds).
+- **Direct session links (`link_mode`)**: each notifier in `config.yaml` can attach a clickable session link to long-run and prompt-cron notifications:
+  - `web` (default): opens `<server.public_url>/sessions/<id>?profile=<slug>` in the webapp (omitted if `server.public_url` / `ZHERMEX_PUBLIC_URL` is unset).
+  - `app`: opens `zhermex://session/<id>?profile=<slug>` directly in the native iOS or Electron Desktop app.
+  - `none`: disables automatic notification links.
 - **Direct agent notifications**: the agent can send proactive alerts at any time via the `notify` tool.
 - **Test button**: test your notifier from `/settings` or `POST /api/v1/notify/test`.

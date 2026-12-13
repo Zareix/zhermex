@@ -31,12 +31,16 @@ struct SessionsView: View {
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
-    Group {
-      if isSearching {
-        searchContent(palette: palette)
-      } else {
-        sessionsContent(palette: palette)
+    ZStack(alignment: .bottomTrailing) {
+      Group {
+        if isSearching {
+          searchContent(palette: palette)
+        } else {
+          sessionsContent(palette: palette)
+        }
       }
+
+      floatingNewChatButton(palette: palette)
     }
     .background(palette.background.ignoresSafeArea())
     .navigationTitle("Chats")
@@ -59,7 +63,7 @@ struct SessionsView: View {
         .accessibilityLabel("Switch profile")
       }
 
-      ToolbarItemGroup(placement: .topBarTrailing) {
+      ToolbarItem(placement: .topBarTrailing) {
         Button {
           includeCrons.toggle()
         } label: {
@@ -68,13 +72,6 @@ struct SessionsView: View {
             .opacity(includeCrons ? 1.0 : 0.65)
         }
         .accessibilityLabel(includeCrons ? "Hide cron sessions" : "Show cron sessions")
-
-        Button {
-          router.openNewChat()
-        } label: {
-          Image(systemName: "square.and.pencil")
-        }
-        .accessibilityLabel("New chat")
       }
     }
     .refreshable {
@@ -159,6 +156,22 @@ struct SessionsView: View {
     }
   }
 
+  private func floatingNewChatButton(palette: ZhermexPalette) -> some View {
+    Button {
+      router.openNewChat()
+    } label: {
+      Image(systemName: "square.and.pencil")
+        .font(.title3.weight(.semibold))
+        .foregroundStyle(palette.text)
+        .frame(width: 52, height: 52)
+        .glassEffect(.regular.interactive(), in: .circle)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("New chat")
+    .padding(.trailing, 20)
+    .padding(.bottom, 12)
+  }
+
   @ViewBuilder
   private func sessionsContent(palette: ZhermexPalette) -> some View {
     if isLoading && sessions.isEmpty {
@@ -212,6 +225,7 @@ struct SessionsView: View {
         }
       }
       .listStyle(.insetGrouped)
+      .contentMargins(.bottom, 80, for: .scrollContent)
     }
   }
 
@@ -255,6 +269,7 @@ struct SessionsView: View {
         }
       }
       .listStyle(.insetGrouped)
+      .contentMargins(.bottom, 80, for: .scrollContent)
     }
   }
 

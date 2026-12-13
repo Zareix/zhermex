@@ -282,6 +282,11 @@ impl std::str::FromStr for LogFormat {
 #[serde(default)]
 pub struct ServerConfig {
     pub bind: String,
+    /// Optional external base URL of this Zhermex instance (e.g. `https://zhermex.example.com`).
+    /// Supports `${ENV_VAR}` interpolation and falls back to `ZHERMEX_PUBLIC_URL`.
+    /// Used to build clickable web links in push notifications (`link_mode: web`).
+    #[serde(default)]
+    pub public_url: Option<String>,
     pub cookie_secure: bool,
     pub session_ttl_days: i64,
     pub log_format: LogFormat,
@@ -291,11 +296,58 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:8787".to_string(),
+            public_url: None,
             cookie_secure: false,
             session_ttl_days: 30,
             log_format: LogFormat::Compact,
         }
     }
+}
+
+impl ServerConfig {
+    /// Returns the normalized external base URL (without trailing `/`) if configured
+    /// via `server.public_url` (with `${ENV_VAR}` interpolation) or `ZHERMEX_PUBLIC_URL`.
+    /// Rejects non-`http://` / `https://` values.
+    pub fn resolved_public_url(&self) -> Option<String> {
+        let raw = self
+            .public_url
+            .as_deref()
+            .map(interpolate_env)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("ZHERMEX_PUBLIC_URL")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })?;
+        normalize_public_url(&raw)
+    }
+}
+
+/// Validates and strips trailing slashes from a public base URL (`http://` or `https://`).
+pub fn normalize_public_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))?;
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -327,6 +379,19 @@ pub enum NotifierKind {
     Webhook,
 }
 
+/// How automatic session links attached to notifications (long runs, prompt crons) are formatted.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifierLinkMode {
+    /// Open the webapp (`<server.public_url>/sessions/<id>?profile=<slug>`); omitted if `public_url` is unset.
+    #[default]
+    Web,
+    /// Open the native iOS / Desktop app directly (`zhermex://session/<id>?profile=<slug>`).
+    App,
+    /// Do not attach an automatic link to notifications.
+    None,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct NotifierConfig {
     pub kind: NotifierKind,
@@ -337,6 +402,58 @@ pub struct NotifierConfig {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body_template: Option<String>,
+    #[serde(default)]
+    pub link_mode: NotifierLinkMode,
+}
+
+impl NotifierConfig {
+    /// Builds the notification deep link for a session according to `self.link_mode`.
+    pub fn build_session_url(
+        &self,
+        server: &ServerConfig,
+        session_id: &str,
+        profile_slug: &str,
+    ) -> Option<String> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return None;
+        }
+        let encoded_sid = percent_encode_component(sid);
+        let profile = profile_slug.trim();
+        let query = if profile.is_empty() {
+            String::new()
+        } else {
+            format!("?profile={}", percent_encode_component(profile))
+        };
+
+        match self.link_mode {
+            NotifierLinkMode::Web => {
+                let base = server.resolved_public_url()?;
+                Some(format!("{base}/sessions/{encoded_sid}{query}"))
+            }
+            NotifierLinkMode::App => Some(format!("zhermex://session/{encoded_sid}{query}")),
+            NotifierLinkMode::None => None,
+        }
+    }
+
+    /// Builds a link to the Zhermex home / new-chat view (used for test notifications).
+    pub fn build_home_url(&self, server: &ServerConfig, profile_slug: &str) -> Option<String> {
+        let profile = profile_slug.trim();
+        let query = if profile.is_empty() {
+            String::new()
+        } else {
+            format!("?profile={}", percent_encode_component(profile))
+        };
+
+        match self.link_mode {
+            NotifierLinkMode::Web => {
+                let base = server.resolved_public_url()?;
+                Some(format!("{base}/{query}"))
+            }
+            NotifierLinkMode::App => Some(format!("zhermex://new{query}")),
+            NotifierLinkMode::None => None,
+        }
+    }
 }
 
 fn default_http_method() -> String {
@@ -934,5 +1051,60 @@ storage:
         assert_eq!(parsed.storage.retention.inactive_sessions_days, Some(90));
         assert_eq!(parsed.storage.retention.run_events_days, Some(7));
         assert!(parsed.storage.retention.vacuum);
+    }
+
+    #[test]
+    fn notifier_link_mode_builds_web_app_and_none_urls() {
+        let yaml = r#"
+server:
+  public_url: "https://zhermex.example.com///"
+notifiers:
+  web_default:
+    kind: webhook
+    url: "https://example.invalid/hook"
+  bark_app:
+    kind: webhook
+    url: "https://api.day.app/secret"
+    link_mode: app
+  silent:
+    kind: webhook
+    url: "https://example.invalid/hook"
+    link_mode: none
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(
+            parsed.notifiers["web_default"].link_mode,
+            NotifierLinkMode::Web
+        );
+        assert_eq!(
+            parsed.notifiers["bark_app"].link_mode,
+            NotifierLinkMode::App
+        );
+        assert_eq!(parsed.notifiers["silent"].link_mode, NotifierLinkMode::None);
+
+        assert_eq!(
+            parsed.notifiers["web_default"].build_session_url(&parsed.server, "sess_1", "perso"),
+            Some("https://zhermex.example.com/sessions/sess_1?profile=perso".to_string())
+        );
+        assert_eq!(
+            parsed.notifiers["bark_app"].build_session_url(&parsed.server, "sess_1", "perso"),
+            Some("zhermex://session/sess_1?profile=perso".to_string())
+        );
+        assert_eq!(
+            parsed.notifiers["silent"].build_session_url(&parsed.server, "sess_1", "perso"),
+            None
+        );
+
+        // Missing or invalid public_url omits web links while keeping app links working.
+        let mut no_public = parsed.server.clone();
+        no_public.public_url = Some("javascript:alert(1)".to_string());
+        assert_eq!(
+            parsed.notifiers["web_default"].build_session_url(&no_public, "sess_1", "default"),
+            None
+        );
+        assert_eq!(
+            parsed.notifiers["bark_app"].build_session_url(&no_public, "sess_1", "default"),
+            Some("zhermex://session/sess_1?profile=default".to_string())
+        );
     }
 }

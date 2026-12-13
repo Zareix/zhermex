@@ -14,6 +14,62 @@ const DIST_DIR = app.isPackaged
   : path.join(__dirname, "..", "web", "dist")
 const SCHEME = "app"
 const HOST = "zhermex" // app://zhermex/
+const DEEP_LINK_SCHEME = "zhermex"
+const PROFILE_SLUG_RE = /^[a-zA-Z0-9_-]{1,64}$/
+
+// Parses `zhermex://` deep links (shared with iOS) into an internal webapp path.
+function parseDeepLinkToAppPath(rawUrl) {
+  if (typeof rawUrl !== "string") return null
+  const trimmed = rawUrl.trim()
+  if (!/^zhermex:\/\//i.test(trimmed)) return null
+
+  const withoutScheme = trimmed.slice("zhermex://".length)
+  const hashIdx = withoutScheme.indexOf("#")
+  const withoutHash = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme
+  const queryIdx = withoutHash.indexOf("?")
+  const pathPart = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash
+  const queryPart = queryIdx >= 0 ? withoutHash.slice(queryIdx + 1) : ""
+
+  const safeDecode = (s) => {
+    try {
+      return decodeURIComponent(s.replace(/\+/g, " "))
+    } catch {
+      return s
+    }
+  }
+
+  const segments = pathPart
+    .split("/")
+    .map((s) => safeDecode(s).trim())
+    .filter(Boolean)
+
+  const params = new URLSearchParams(queryPart)
+  const rawProfile = params.get("profile")?.trim() ?? ""
+  const profileQuery =
+    rawProfile && PROFILE_SLUG_RE.test(rawProfile)
+      ? `?profile=${encodeURIComponent(rawProfile)}`
+      : ""
+
+  const route = (segments[0] ?? "new").toLowerCase()
+  if (route === "session" || (route === "chat" && segments.length >= 2)) {
+    const sid = (segments[1] ?? params.get("id") ?? params.get("session_id") ?? "").trim()
+    if (!sid || sid.includes("/") || sid === "." || sid === "..") return null
+    return `/sessions/${encodeURIComponent(sid)}${profileQuery}`
+  }
+  if (route === "new" || route === "chat") {
+    const sid = (params.get("session_id") ?? "").trim()
+    if (sid && !sid.includes("/") && sid !== "." && sid !== "..") {
+      return `/sessions/${encodeURIComponent(sid)}${profileQuery}`
+    }
+    return `/${profileQuery}`
+  }
+  return null
+}
+
+function findDeepLinkArg(argv) {
+  if (!Array.isArray(argv)) return null
+  return argv.find((arg) => typeof arg === "string" && /^zhermex:\/\//i.test(arg.trim())) ?? null
+}
 
 const MIME = {
   ".html": "text/html",
@@ -352,6 +408,25 @@ ipcMain.handle("desktop:install-update", () => {
 
 let mainWindow = null
 let onboardingWindow = null
+let pendingDeepLink = parseDeepLinkToAppPath(findDeepLinkArg(process.argv))
+
+function handleDeepLink(rawUrl) {
+  const targetPath = parseDeepLinkToAppPath(rawUrl)
+  if (!targetPath) return
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow
+      .loadURL(`app://${HOST}${targetPath}`)
+      .catch((err) => console.error("Failed to open deep link:", err))
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+    return
+  }
+  pendingDeepLink = targetPath
+  if (app.isReady()) {
+    const config = readConfig()
+    if (getToken() && config.serverUrl) createMainWindow()
+  }
+}
 
 // Dev/E2E helper: save a screenshot of the window once painted, then quit.
 function maybeDebugCapture(win, name) {
@@ -419,9 +494,13 @@ function createMainWindow() {
     mainWindow = null
   })
   lockDownWebContents(mainWindow.webContents)
+  const initialPath = pendingDeepLink ?? "/"
+  pendingDeepLink = null
   // Unhandled rejections are fatal in the main process: a failed load must not
   // take the app down (e.g. web/dist not built).
-  mainWindow.loadURL(`app://${HOST}/`).catch((err) => console.error("Failed to load app:", err))
+  mainWindow
+    .loadURL(`app://${HOST}${initialPath}`)
+    .catch((err) => console.error("Failed to load app:", err))
 }
 
 function createOnboardingWindow(cancelable) {
@@ -505,12 +584,32 @@ protocol.registerSchemesAsPrivileged([
 const envUserData = process.env.ZHERMEX_DESKTOP_USER_DATA
 if (envUserData) app.setPath("userData", envUserData)
 
+// Register custom URL protocol (`zhermex://`) for notification & OS deep links.
+if (process.defaultApp && process.argv.length >= 2) {
+  app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [
+    path.resolve(process.argv[1]),
+  ])
+} else {
+  app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME)
+}
+
+// macOS delivers protocol URLs via open-url (including cold launches before ready).
+app.on("open-url", (event, rawUrl) => {
+  event.preventDefault()
+  handleDeepLink(rawUrl)
+})
+
 // A second instance would race the first one on config.json and show duplicate
-// windows: focus the existing window instead.
+// windows: focus the existing window instead (and forward any zhermex:// URL).
 const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) app.quit()
 else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    const deepLink = findDeepLinkArg(argv)
+    if (deepLink) {
+      handleDeepLink(deepLink)
+      return
+    }
     const win = mainWindow ?? onboardingWindow
     if (!win) return
     if (win.isMinimized()) win.restore()
