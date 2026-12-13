@@ -1,11 +1,7 @@
-import type { ReactNode } from "react"
+import { type ReactNode, useState } from "react"
 
 import { useProviderModels } from "@/components/ModelSelector"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card"
 import { InputGroupButton } from "@/components/ui/input-group"
 import { Separator } from "@/components/ui/separator"
 import { type RunRecord, type TokenUsage } from "@/lib/api"
@@ -103,6 +99,7 @@ export function SessionInfoButton({
   /** Server-estimated active context; absent = last run's prompt tokens. */
   contextTokens?: number
 }) {
+  const [open, setOpen] = useState(false)
   const modelsQuery = useProviderModels(provider ?? "")
   const contextWindow =
     windowOverride ?? modelsQuery.data?.models.find((m) => m.id === model)?.context_window ?? null
@@ -132,22 +129,24 @@ export function SessionInfoButton({
   const ratio = maxTokens ? contextTokens / maxTokens : 0
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
+    <HoverCard open={open} onOpenChange={setOpen}>
+      <HoverCardTrigger
+        delay={150}
+        closeDelay={100}
         render={
           <InputGroupButton
             type="button"
             variant="ghost"
             size="icon-sm"
             className="flex items-center justify-center rounded-full"
-            title="Infos de session"
             aria-label="Infos de session"
+            onClick={() => setOpen((o) => !o)}
           />
         }
       >
         <ContextRing ratio={ratio} size={22} label={false} />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="end" className="w-72 text-xs">
+      </HoverCardTrigger>
+      <HoverCardContent side="top" align="end" className="w-72 text-xs">
         <div className="flex items-center gap-3">
           <ContextRing ratio={ratio} />
           <div className="min-w-0">
@@ -161,15 +160,6 @@ export function SessionInfoButton({
                   }`
                 : `~${fmtTokens(contextTokens)} tokens`}
             </p>
-            {/*<p className="text-muted-foreground">
-              {windowOverride != null
-                ? "Fenêtre fixée manuellement."
-                : contextWindow != null
-                  ? "Limite calculée sur la fenêtre remontée par le provider."
-                  : thresholdTokens
-                    ? "Limite fixe (fenêtre du modèle inconnue)."
-                    : "Fenêtre de contexte inconnue."}
-            </p>*/}
           </div>
         </div>
         <Separator className="my-2" />
@@ -185,7 +175,7 @@ export function SessionInfoButton({
             />
           )}
         </div>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </HoverCardContent>
+    </HoverCard>
   )
 }
