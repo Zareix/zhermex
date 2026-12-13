@@ -115,20 +115,20 @@ export function SessionInfoButton({
     { prompt: 0, completion: 0 },
   )
   const lastFinished = [...runs].reverse().find((r) => r.status !== "running")
-  const lastUsage = withUsage.at(-1)?.usage
-  // The billed prompt of the last call is the ground truth of what the model
-  // sees (messages + tool schemas); its completion joins the history for the
-  // next call. The server estimate misses tool schemas, so it only serves
-  // sessions with no finished run yet.
-  const contextTokens = lastUsage
-    ? lastUsage.prompt_tokens + lastUsage.completion_tokens
-    : (serverContextTokens ?? 0)
+  // Prefer the server's active-context estimate (anchored on the latest
+  // post-compaction assistant turn's real prompt_tokens + delta, and reset
+  // immediately after compaction). Never read `runs.at(-1).usage`: a
+  // multi-tool run sums prompt_tokens across every iteration.
+  const contextTokens = serverContextTokens ?? 0
   // Gauge max mirrors the server's resolve_compaction_threshold: percent of
-  // the window (override > provider) when set, else the fixed threshold.
+  // the window (override > provider) when set, else the fixed threshold
+  // (default 100k; 0 disables compaction so fall back to the model window).
   const maxTokens =
     compactionPercent && contextWindow
-      ? (contextWindow * compactionPercent) / 100
-      : (contextWindow ?? thresholdTokens ?? null)
+      ? Math.max(1, Math.floor((contextWindow * compactionPercent) / 100))
+      : thresholdTokens === 0
+        ? (contextWindow ?? null)
+        : (thresholdTokens ?? 100_000)
   const ratio = maxTokens ? contextTokens / maxTokens : 0
 
   return (

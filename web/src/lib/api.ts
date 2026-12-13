@@ -132,6 +132,17 @@ export interface RunRecord {
   duration_ms?: number | null
 }
 
+export interface SessionCompactionRecord {
+  id: string
+  session_id: string
+  after_message_id: string
+  through_message_id: string
+  compacted_messages: number
+  summary_chars: number
+  mode: string
+  created_at: string
+}
+
 export interface SessionDetailResponse {
   session: SessionRecord
   /** Owning profile. Older servers omit it. */
@@ -142,6 +153,8 @@ export interface SessionDetailResponse {
   active_run: RunRecord | null
   /** Every run (turn) of the session, oldest first. Older servers omit it. */
   runs?: RunRecord[]
+  /** Compaction checkpoints recorded on this session, oldest first. */
+  compactions?: SessionCompactionRecord[]
   latest_seq: number
 }
 
@@ -591,7 +604,13 @@ export type SessionEvent = {
       duration_ms?: number
     }
   | { type: "message_committed"; message_id: string; role: MessageRole }
-  | { type: "context_compacted"; compacted_messages: number; summary_chars: number }
+  | {
+      type: "context_compacted"
+      compacted_messages: number
+      summary_chars: number
+      after_message_id?: string
+      through_message_id?: string
+    }
   | {
       type: "session_updated"
       target_session_id: string

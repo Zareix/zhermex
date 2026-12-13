@@ -1,9 +1,10 @@
 import { WarningCircleIcon, ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useMemo, useRef, useState, useCallback } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from "react"
 import { ThinkingOrb } from "thinking-orbs"
 
+import { CompactionCheckpoint } from "@/components/chat/CompactionCheckpoint"
 import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
 import { QueuedMessages } from "@/components/chat/QueuedMessages"
@@ -31,7 +32,7 @@ import {
 } from "@/components/ui/message-scroller"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
-import { ApiClientError, type ContentPart, api } from "@/lib/api"
+import { ApiClientError, type ContentPart, type SessionCompactionRecord, api } from "@/lib/api"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
 import { useProfiles } from "@/lib/useProfiles"
 
@@ -231,6 +232,43 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const messages = detailQuery.data?.messages ?? []
   const queuedMessages = queueQuery.data ?? []
 
+  // Group compaction checkpoints by the message present when compaction ran.
+  // Legacy sessions compacted before `session_compactions` existed fall back
+  // to a single checkpoint at `session.summary_through_message_id`.
+  const { compactionsAfterMessage, latestCompactionId } = useMemo(() => {
+    const list: SessionCompactionRecord[] =
+      detailQuery.data?.compactions && detailQuery.data.compactions.length > 0
+        ? detailQuery.data.compactions
+        : detailQuery.data?.session.summary_through_message_id
+          ? [
+              {
+                id: `legacy-${detailQuery.data.session.summary_through_message_id}`,
+                session_id: detailQuery.data.session.id,
+                after_message_id: detailQuery.data.session.summary_through_message_id,
+                through_message_id: detailQuery.data.session.summary_through_message_id,
+                compacted_messages: 0,
+                summary_chars: detailQuery.data.session.summary?.length ?? 0,
+                mode: "auto",
+                created_at: detailQuery.data.session.updated_at,
+              },
+            ]
+          : []
+
+    const byMessage = new Map<string, SessionCompactionRecord[]>()
+    for (const c of list) {
+      const bucket = byMessage.get(c.after_message_id)
+      if (bucket) {
+        bucket.push(c)
+      } else {
+        byMessage.set(c.after_message_id, [c])
+      }
+    }
+    return {
+      compactionsAfterMessage: byMessage,
+      latestCompactionId: list.at(-1)?.id ?? null,
+    }
+  }, [detailQuery.data])
+
   const toolResultMap = useMemo(() => {
     const map = new Map<string, { content: string; is_error: boolean }>()
     for (const msg of messages) {
@@ -422,17 +460,32 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                 <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
               </Empty>
             ) : (
-              messages.map((msg) => (
-                <MessageRow
-                  key={msg.id}
-                  message={msg}
-                  toolResultMap={toolResultMap}
-                  isStickyUser={msg.id === lastUserMessageId}
-                  turnDuration={turnDurationByMessageId.get(msg.id)}
-                  turnProfile={turnProfile}
-                  turnPaused={msg.id !== lastAssistantMessageId}
-                />
-              ))
+              messages.map((msg) => {
+                const checkpoints = compactionsAfterMessage.get(msg.id)
+                return (
+                  <Fragment key={msg.id}>
+                    <MessageRow
+                      message={msg}
+                      toolResultMap={toolResultMap}
+                      isStickyUser={msg.id === lastUserMessageId}
+                      turnDuration={turnDurationByMessageId.get(msg.id)}
+                      turnProfile={turnProfile}
+                      turnPaused={msg.id !== lastAssistantMessageId}
+                    />
+                    {checkpoints?.map((compaction) => (
+                      <CompactionCheckpoint
+                        key={compaction.id}
+                        compaction={compaction}
+                        summary={
+                          compaction.id === latestCompactionId
+                            ? detailQuery.data.session.summary
+                            : null
+                        }
+                      />
+                    ))}
+                  </Fragment>
+                )
+              })
             )}
 
             {failedRun && (

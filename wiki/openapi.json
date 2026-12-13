@@ -4030,6 +4030,13 @@
               "type"
             ],
             "properties": {
+              "after_message_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Last message present in the session at the moment compaction ran\n(visual checkpoint anchor)."
+              },
               "compacted_messages": {
                 "type": "integer",
                 "minimum": 0
@@ -4037,6 +4044,13 @@
               "summary_chars": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "through_message_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Last message folded into the persisted summary (`summary_through_message_id`)."
               },
               "type": {
                 "type": "string",
@@ -4483,6 +4497,50 @@
           }
         }
       },
+      "SessionCompactionRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "session_id",
+          "after_message_id",
+          "through_message_id",
+          "compacted_messages",
+          "summary_chars",
+          "mode",
+          "created_at"
+        ],
+        "properties": {
+          "after_message_id": {
+            "type": "string",
+            "description": "Last message present in the session at the moment compaction ran\n(visual checkpoint anchor in the thread)."
+          },
+          "compacted_messages": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "`\"auto\"` or `\"manual\"`."
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "summary_chars": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "through_message_id": {
+            "type": "string",
+            "description": "Last message folded into the summary (`sessions.summary_through_message_id`)."
+          }
+        }
+      },
       "SessionDetailResponse": {
         "type": "object",
         "required": [
@@ -4491,6 +4549,7 @@
           "estimated_context_tokens",
           "messages",
           "runs",
+          "compactions",
           "latest_seq"
         ],
         "properties": {
@@ -4503,6 +4562,13 @@
                 "$ref": "#/components/schemas/RunRecord"
               }
             ]
+          },
+          "compactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionCompactionRecord"
+            },
+            "description": "Compaction checkpoints recorded on this session, oldest first."
           },
           "estimated_context_tokens": {
             "type": "integer",

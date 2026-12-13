@@ -32,8 +32,9 @@ use zhermex_core::traits::{
 use zhermex_storage::{
     AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
     CronRunRecord, DailyUsagePoint, McpServerUsageStat, MessageRecord, ModelUsageStat,
-    ProfileAvatar, ProfileRecord, QueuedMessageRecord, RunRecord, SessionRecord, SourceBucket,
-    SourceSplitStats, ToolUsageStat, UpdateCronInput, UsageTotals, UserRecord, UserRole,
+    ProfileAvatar, ProfileRecord, QueuedMessageRecord, RunRecord, SessionCompactionRecord,
+    SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat, UpdateCronInput, UsageTotals,
+    UserRecord, UserRole,
 };
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
@@ -192,6 +193,7 @@ use crate::telemetry::RequestId;
         ProfileRecord,
         AuthTokenRecord,
         SessionRecord,
+        SessionCompactionRecord,
         MessageRecord,
         RunRecord,
         SessionEvent,
@@ -1047,6 +1049,8 @@ pub struct SessionDetailResponse {
     /// `MessageRecord.run_id` to `RunRecord.duration_ms` to render the final
     /// per-turn duration after a reload.
     pub runs: Vec<RunRecord>,
+    /// Compaction checkpoints recorded on this session, oldest first.
+    pub compactions: Vec<SessionCompactionRecord>,
     pub latest_seq: i64,
 }
 
@@ -1101,8 +1105,17 @@ async fn get_session(
     // Load messages ONCE and estimate context from the loaded slice.
     let layout = state.home.profile(&profile_slug)?;
     let messages = store.list_messages(&id)?;
-    let estimated_context_tokens =
-        crate::runs::estimate_session_context_tokens_from_messages(&layout, &session, &messages)?;
+    let compactions = store.list_session_compactions(&id)?;
+    let uploads_limits = state.config.read().await.uploads;
+    let estimated_context_tokens = crate::runs::estimate_session_context_tokens_from_messages(
+        &state,
+        &layout,
+        &store,
+        &session,
+        &messages,
+        &compactions,
+        &uploads_limits,
+    )?;
     let active_run = store.get_active_run_for_session(&id)?;
     let runs = store.list_runs_for_session(&id)?;
     let latest_seq = store.latest_session_seq(&id)?;
@@ -1114,6 +1127,7 @@ async fn get_session(
         messages,
         active_run,
         runs,
+        compactions,
         latest_seq,
     }))
 }

@@ -84,6 +84,22 @@ pub struct QueuedMessageRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionCompactionRecord {
+    pub id: String,
+    pub session_id: String,
+    /// Last message present in the session at the moment compaction ran
+    /// (visual checkpoint anchor in the thread).
+    pub after_message_id: String,
+    /// Last message folded into the summary (`sessions.summary_through_message_id`).
+    pub through_message_id: String,
+    pub compacted_messages: usize,
+    pub summary_chars: usize,
+    /// `"auto"` or `"manual"`.
+    pub mode: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SessionSearchHit {
     pub session_id: String,
     pub message_id: String,
@@ -295,6 +311,20 @@ impl ProfileStore {
                 ON tool_executions(session_id);
             CREATE INDEX IF NOT EXISTS idx_tool_executions_run
                 ON tool_executions(run_id);
+
+            CREATE TABLE IF NOT EXISTS session_compactions (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                after_message_id TEXT NOT NULL,
+                through_message_id TEXT NOT NULL,
+                compacted_messages INTEGER NOT NULL,
+                summary_chars INTEGER NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'auto',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_session_compactions_session
+                ON session_compactions(session_id, created_at ASC);
 
             CREATE TABLE IF NOT EXISTS queued_messages (
                 id TEXT PRIMARY KEY,
@@ -632,6 +662,84 @@ impl ProfileStore {
         )
         .optional()
         .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    pub fn record_session_compaction(
+        &self,
+        session_id: &str,
+        after_message_id: &str,
+        through_message_id: &str,
+        compacted_messages: usize,
+        summary_chars: usize,
+        mode: &str,
+    ) -> Result<SessionCompactionRecord> {
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "INSERT INTO session_compactions (
+                id, session_id, after_message_id, through_message_id,
+                compacted_messages, summary_chars, mode, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                session_id,
+                after_message_id,
+                through_message_id,
+                compacted_messages as i64,
+                summary_chars as i64,
+                mode,
+                now,
+            ],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(SessionCompactionRecord {
+            id,
+            session_id: session_id.to_string(),
+            after_message_id: after_message_id.to_string(),
+            through_message_id: through_message_id.to_string(),
+            compacted_messages,
+            summary_chars,
+            mode: mode.to_string(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_session_compactions(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SessionCompactionRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, session_id, after_message_id, through_message_id,
+                        compacted_messages, summary_chars, mode, created_at
+                 FROM session_compactions
+                 WHERE session_id = ?1
+                 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                let compacted: i64 = row.get(4)?;
+                let summary_chars: i64 = row.get(5)?;
+                Ok(SessionCompactionRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    after_message_id: row.get(2)?,
+                    through_message_id: row.get(3)?,
+                    compacted_messages: usize::try_from(compacted).unwrap_or(0),
+                    summary_chars: usize::try_from(summary_chars).unwrap_or(0),
+                    mode: row.get(6)?,
+                    created_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+        }
+        Ok(out)
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {

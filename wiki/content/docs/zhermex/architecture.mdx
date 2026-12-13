@@ -50,6 +50,7 @@ Zhermex is organized as a modular Rust workspace (edition 2024) alongside its em
 ### `profiles/<slug>/state.db` (isolated per profile, WAL + FTS5)
 
 - `sessions`: `id`, `title`, `created_at`, `updated_at`, `source` (`chat` | `cron`), `cron_id`, `model_override`, `archived`, `summary`, `summary_through_message_id`
+- `session_compactions`: `id`, `session_id`, `after_message_id`, `through_message_id`, `compacted_messages`, `summary_chars`, `mode`, `created_at`
 - `messages`: `id`, `session_id`, `run_id`, `role`, `content_json`, `token_usage_json`, `created_at`
 - `messages_fts`: FTS5 virtual table kept in sync via triggers on `messages`
 - `runs`: `id`, `session_id`, `status`, `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`

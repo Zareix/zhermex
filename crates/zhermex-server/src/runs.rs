@@ -11,16 +11,18 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use zhermex_core::config::ProfileConfig;
+use zhermex_core::config::{ProfileConfig, UploadsConfig};
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::profile::ProfileLayout;
 use zhermex_core::traits::{
     ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification,
-    TokenUsage, ToolContext, ToolOutput,
+    TokenUsage, ToolContext, ToolDefinition, ToolOutput,
 };
 use zhermex_core::{Result, ZhermexError};
-use zhermex_storage::{MessageRecord, ProfileStore, RunRecord, SessionRecord};
+use zhermex_storage::{
+    MessageRecord, ProfileStore, RunRecord, SessionCompactionRecord, SessionRecord,
+};
 use zhermex_tools::build_builtin_registry;
 use zhermex_tools::sessions::SessionLifecycleHook;
 
@@ -71,23 +73,25 @@ async fn resolve_compaction_threshold(
     model_name: &str,
 ) -> usize {
     let ctx = &profile_cfg.context;
-    let window = match ctx.context_window_tokens {
-        Some(w) => Some(w as u64),
-        // shortcut: provider /models call (5-min cache) per threshold check
-        // in percent mode; falls back to the fixed threshold on failure.
-        None => provider.list_models().await.ok().and_then(|models| {
-            models
-                .into_iter()
-                .find(|m| m.id == model_name)
-                .and_then(|m| m.context_window)
-        }),
-    };
-    match (ctx.compaction_percent, window) {
-        (Some(pct), Some(window)) if (1..=100).contains(&pct) => {
-            ((window as usize).saturating_mul(pct as usize) / 100).max(1)
+    if let Some(pct) = ctx.compaction_percent
+        && (1..=100).contains(&pct)
+    {
+        let window = match ctx.context_window_tokens {
+            Some(w) => Some(w as u64),
+            // shortcut: provider /models call (5-min cache) per threshold check
+            // in percent mode; falls back to the fixed threshold on failure.
+            None => provider.list_models().await.ok().and_then(|models| {
+                models
+                    .into_iter()
+                    .find(|m| m.id == model_name)
+                    .and_then(|m| m.context_window)
+            }),
+        };
+        if let Some(window) = window {
+            return ((window as usize).saturating_mul(pct as usize) / 100).max(1);
         }
-        _ => ctx.compaction_threshold_tokens.unwrap_or(100_000),
     }
+    ctx.compaction_threshold_tokens.unwrap_or(100_000)
 }
 
 fn activity_of(kind: &RunEventKind) -> Option<RunActivity> {
@@ -1252,11 +1256,23 @@ async fn execute_run(
         let mut messages = ContextBuilder::new(&layout, &profile_cfg)
             .build_messages_with_summary(current_summary.as_deref(), active_history)?;
 
+        let uploads_limits = state.config.read().await.uploads;
+        let tool_defs = registry.definitions();
+        let compactions = store.list_session_compactions(session_id)?;
+        let latest_compaction_after_id = compactions.last().map(|c| c.after_message_id.as_str());
+
         let threshold =
             resolve_compaction_threshold(&profile_cfg, provider.as_ref(), model_name).await;
-        let estimated_tokens = estimate_messages_tokens(&messages);
+        let estimated_tokens = estimate_active_context_tokens(
+            &messages,
+            &active_records,
+            &tool_defs,
+            &uploads_limits,
+            current_summary.is_some(),
+            latest_compaction_after_id,
+        );
         if threshold > 0 && estimated_tokens >= threshold {
-            match find_safe_compaction_split(&active_records, COMPACTION_KEEP_RECENT_MESSAGES) {
+            match find_auto_compaction_split(&active_records) {
                 Some(split) => {
                     let compact_span = tracing::info_span!(
                         "context.compact",
@@ -1303,8 +1319,20 @@ async fn execute_run(
                             let summary_chars = new_summary.chars().count();
                             compact_span.record("summary_chars", summary_chars);
                             let through_id = active_records[split - 1].id.clone();
+                            let after_id = active_records
+                                .last()
+                                .map(|m| m.id.clone())
+                                .unwrap_or_else(|| through_id.clone());
                             let _ =
                                 store.update_session_summary(session_id, &new_summary, &through_id);
+                            let _ = store.record_session_compaction(
+                                session_id,
+                                &after_id,
+                                &through_id,
+                                split,
+                                summary_chars,
+                                "auto",
+                            );
                             let _ = emit_event(
                                 manager,
                                 store,
@@ -1314,6 +1342,8 @@ async fn execute_run(
                                 RunEventKind::ContextCompacted {
                                     compacted_messages: split,
                                     summary_chars,
+                                    after_message_id: Some(after_id),
+                                    through_message_id: Some(through_id.clone()),
                                 },
                             )
                             .await;
@@ -1426,7 +1456,6 @@ async fn execute_run(
         // Hydrate attachment parts (transient, DB rows untouched). Vision
         // probing only runs when an image attachment is actually present, so
         // normal text turns pay zero extra latency.
-        let uploads_limits = state.config.read().await.uploads;
         let has_image_attachment = messages.iter().any(|m| {
             m.role == MessageRole::User
                 && m.parts.iter().any(|p| {
@@ -1439,10 +1468,7 @@ async fn execute_run(
         } else {
             None
         };
-        let has_vision_tool = registry
-            .definitions()
-            .iter()
-            .any(|t| t.name == "vision_analyze");
+        let has_vision_tool = tool_defs.iter().any(|t| t.name == "vision_analyze");
         let messages = crate::attachments::hydrate_messages_for_llm(
             store,
             &layout,
@@ -1464,14 +1490,14 @@ async fn execute_run(
             model = %model_name,
             iteration = turn_num,
             message_count = messages.len(),
-            tool_count = registry.definitions().len(),
+            tool_count = tool_defs.len(),
             "run.iteration"
         );
 
         let request = ChatRequest {
             model: model_name.to_string(),
             messages,
-            tools: registry.definitions(),
+            tools: tool_defs,
             temperature: profile_cfg.model.temperature,
             max_tokens: profile_cfg.model.max_tokens,
             session_id: Some(session_id.to_string()),
@@ -3183,6 +3209,7 @@ pub async fn compact_session_now_traced(
     );
 
     let Some(split) = find_safe_compaction_split(active_records, COMPACTION_KEEP_RECENT_MESSAGES)
+        .or_else(|| find_safe_compaction_split(active_records, 2))
     else {
         let req_id = trace.request_id.as_deref().unwrap_or("");
         let user_id = trace.user_id.as_deref().unwrap_or("");
@@ -3217,7 +3244,17 @@ pub async fn compact_session_now_traced(
         .unwrap_or_else(|| profile_cfg.model.name.clone());
     let threshold_tokens =
         resolve_compaction_threshold(&profile_cfg, provider.as_ref(), &model_name).await;
-    let estimated_tokens = estimate_session_context_tokens(&store, &layout, &session)?;
+    let uploads_limits = state.config.read().await.uploads;
+    let compactions = store.list_session_compactions(session_id)?;
+    let estimated_tokens = estimate_session_context_tokens_from_messages(
+        state,
+        &layout,
+        &store,
+        &session,
+        &history_records,
+        &compactions,
+        &uploads_limits,
+    )?;
 
     let req_id = trace.request_id.as_deref().unwrap_or("");
     let user_id = trace.user_id.as_deref().unwrap_or("");
@@ -3311,7 +3348,19 @@ pub async fn compact_session_now_traced(
     let summary_chars = new_summary.chars().count();
     compact_span.record("summary_chars", summary_chars);
     let through_id = active_records[split - 1].id.clone();
+    let after_id = active_records
+        .last()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| through_id.clone());
     store.update_session_summary(session_id, &new_summary, &through_id)?;
+    let _ = store.record_session_compaction(
+        session_id,
+        &after_id,
+        &through_id,
+        split,
+        summary_chars,
+        "manual",
+    );
     tracing::info!(
         event = "context.compaction.completed",
         request_id = %req_id,
@@ -3336,30 +3385,112 @@ pub async fn compact_session_now_traced(
     })
 }
 
-/// Estimated tokens of the session's active context (summary + messages
-/// since it) — the same estimate the compaction thresholds compare against.
-pub(crate) fn estimate_session_context_tokens(
-    store: &ProfileStore,
-    layout: &ProfileLayout,
-    session: &SessionRecord,
-) -> Result<usize> {
-    let records = store.list_messages(&session.id)?;
-    estimate_session_context_tokens_from_messages(layout, session, &records)
-}
-
-/// Same as [`estimate_session_context_tokens`] but reuses already-loaded
-/// message records (avoids a second `list_messages` round trip).
+/// Estimates the session's active context tokens reusing already-loaded
+/// messages and compaction records — using the same logic as auto-compaction
+/// (post-compaction provider `prompt_tokens` + delta when available, else
+/// heuristic over system prompt, summary, active history and builtin tools).
 pub(crate) fn estimate_session_context_tokens_from_messages(
+    state: &AppState,
     layout: &ProfileLayout,
+    store: &ProfileStore,
     session: &SessionRecord,
     messages: &[MessageRecord],
+    compactions: &[SessionCompactionRecord],
+    uploads: &UploadsConfig,
 ) -> Result<usize> {
-    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
     let active = slice_active_history(messages, session.summary_through_message_id.as_deref());
+    let latest_after_id = compactions.last().map(|c| c.after_message_id.as_str());
+    if let Some(anchored) = estimate_anchored_context_tokens(
+        active,
+        uploads,
+        session.summary.is_some(),
+        latest_after_id,
+    ) {
+        return Ok(anchored);
+    }
+
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
     let history = active.iter().map(MessageRecord::to_chat_message).collect();
     let msgs = ContextBuilder::new(layout, &profile_cfg)
         .build_messages_with_summary(session.summary.as_deref(), history)?;
-    Ok(estimate_messages_tokens(&msgs))
+    // Pure in-memory builtin schemas (no MCP spawning on GET /sessions/{id}).
+    let registry = build_builtin_registry(
+        state.home.clone(),
+        layout.clone(),
+        state.config.clone(),
+        profile_cfg,
+        store.clone(),
+        None,
+        None,
+        None,
+    );
+    Ok(estimate_messages_tokens(&msgs, uploads)
+        .saturating_add(estimate_tools_tokens(&registry.definitions())))
+}
+
+/// Anchors context size on the latest post-compaction assistant message with
+/// real provider `prompt_tokens`, adding only the estimated delta since that
+/// turn (that assistant's serialized output + any later messages).
+fn estimate_anchored_context_tokens(
+    active_records: &[MessageRecord],
+    uploads: &UploadsConfig,
+    has_summary: bool,
+    latest_compaction_after_id: Option<&str>,
+) -> Option<usize> {
+    let start_idx = match latest_compaction_after_id {
+        Some(after_id) => active_records
+            .iter()
+            .position(|m| m.id == after_id)
+            .map(|pos| pos + 1)?,
+        // Legacy compacted session without a `session_compactions` record:
+        // avoid pre-compaction usage poisoning from kept recent messages.
+        None if has_summary => return None,
+        None => 0,
+    };
+
+    let (offset, anchor) =
+        active_records[start_idx..]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, m)| {
+                m.role == MessageRole::Assistant
+                    && m.usage.as_ref().is_some_and(|u| u.prompt_tokens > 0)
+            })?;
+
+    let anchor_idx = start_idx + offset;
+    let base = anchor
+        .usage
+        .as_ref()
+        .map(|u| u.prompt_tokens as usize)
+        .unwrap_or(0);
+    let delta: usize = active_records[anchor_idx..]
+        .iter()
+        .map(|r| estimate_message_tokens(&r.to_chat_message(), uploads))
+        .sum();
+    Some(base.saturating_add(delta))
+}
+
+/// Estimates the token count of the next LLM prompt: prefers real provider
+/// `prompt_tokens` from the latest post-compaction assistant turn + delta,
+/// falling back to the full heuristic over `messages` + `tools`.
+pub(crate) fn estimate_active_context_tokens(
+    messages: &[ChatMessage],
+    active_records: &[MessageRecord],
+    tools: &[ToolDefinition],
+    uploads: &UploadsConfig,
+    has_summary: bool,
+    latest_compaction_after_id: Option<&str>,
+) -> usize {
+    if let Some(anchored) = estimate_anchored_context_tokens(
+        active_records,
+        uploads,
+        has_summary,
+        latest_compaction_after_id,
+    ) {
+        return anchored;
+    }
+    estimate_messages_tokens(messages, uploads).saturating_add(estimate_tools_tokens(tools))
 }
 
 pub(crate) fn slice_active_history<'a>(
@@ -3372,6 +3503,19 @@ pub(crate) fn slice_active_history<'a>(
         return &records[pos + 1..];
     }
     records
+}
+
+/// Picks the compaction split index for auto-compaction: prefers keeping
+/// `COMPACTION_KEEP_RECENT_MESSAGES` (6) recent messages, falling back to
+/// fewer kept messages (4, 2, 1) when a short history already exceeds the
+/// token threshold (e.g. huge tool outputs or inlined attachments).
+pub(crate) fn find_auto_compaction_split(active: &[MessageRecord]) -> Option<usize> {
+    for keep in [COMPACTION_KEEP_RECENT_MESSAGES, 4, 2, 1] {
+        if let Some(split) = find_safe_compaction_split(active, keep) {
+            return Some(split);
+        }
+    }
+    None
 }
 
 pub(crate) fn find_safe_compaction_split(
@@ -3403,28 +3547,50 @@ async fn cleanup_unlinked_media(store: &ProfileStore, layout: &ProfileLayout, id
     }
 }
 
-pub(crate) fn estimate_messages_tokens(messages: &[ChatMessage]) -> usize {
-    messages.iter().map(estimate_message_tokens).sum()
+pub(crate) fn estimate_tools_tokens(tools: &[ToolDefinition]) -> usize {
+    tools
+        .iter()
+        .map(|t| (t.name.len() + t.description.len() + t.parameters.to_string().len()) / 4 + 16)
+        .sum()
 }
 
-fn estimate_message_tokens(msg: &ChatMessage) -> usize {
+pub(crate) fn estimate_messages_tokens(messages: &[ChatMessage], uploads: &UploadsConfig) -> usize {
+    messages
+        .iter()
+        .map(|m| estimate_message_tokens(m, uploads))
+        .sum()
+}
+
+fn estimate_message_tokens(msg: &ChatMessage, uploads: &UploadsConfig) -> usize {
     let mut tokens = 4usize;
+    let mut remaining_inline_budget = uploads.max_inline_total_bytes;
     for part in &msg.parts {
         tokens += match part {
-            ContentPart::Text { text } | ContentPart::Thinking { text } => text.len() / 4 + 2,
+            // Reasoning/thinking parts are never serialized back to the LLM.
+            ContentPart::Thinking { .. } => 0,
+            ContentPart::Text { text } => text.len() / 4 + 2,
             ContentPart::ToolResult { content, .. } => content.len() / 4 + 4,
             ContentPart::ToolCall {
                 name, arguments, ..
             } => (name.len() + arguments.to_string().len()) / 4 + 8,
             ContentPart::ImageUrl { .. } => 1000,
-            ContentPart::Attachment { mime_type, .. } => {
+            ContentPart::Attachment {
+                mime_type,
+                size_bytes,
+                ..
+            } => {
                 if msg.role == MessageRole::Assistant {
                     // Hydrates to a short `[Attached media: ...]` marker.
                     24
                 } else if crate::attachments::is_safe_inline_image(mime_type) {
                     1000
+                } else if *size_bytes <= uploads.max_inline_text_bytes
+                    && *size_bytes <= remaining_inline_budget
+                {
+                    remaining_inline_budget -= *size_bytes;
+                    (*size_bytes as usize) / 4 + 32
                 } else {
-                    128
+                    48
                 }
             }
         };
@@ -3636,6 +3802,171 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, vec!["call_0", "call_1", "call_2"]);
+    }
+
+    fn make_record(
+        id: &str,
+        role: MessageRole,
+        parts: Vec<ContentPart>,
+        prompt_tokens: Option<u64>,
+    ) -> MessageRecord {
+        MessageRecord {
+            id: id.to_string(),
+            session_id: "s".to_string(),
+            run_id: None,
+            role,
+            parts,
+            usage: prompt_tokens.map(|p| TokenUsage {
+                prompt_tokens: p,
+                completion_tokens: 50,
+                total_tokens: p + 50,
+            }),
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn estimate_message_tokens_skips_thinking_and_counts_inline_text_attachments() {
+        let uploads = UploadsConfig::default();
+        let thinking_only = ChatMessage {
+            role: MessageRole::Assistant,
+            parts: vec![ContentPart::Thinking {
+                text: "a".repeat(40_000),
+            }],
+        };
+        assert_eq!(estimate_message_tokens(&thinking_only, &uploads), 4);
+
+        let text_file = ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Attachment {
+                id: "att1".to_string(),
+                filename: "notes.txt".to_string(),
+                mime_type: "text/plain".to_string(),
+                size_bytes: 16_000,
+            }],
+        };
+        assert!(estimate_message_tokens(&text_file, &uploads) >= 4_000);
+
+        // Files larger than max_inline_text_bytes are not inlined, so they only cost the path note.
+        let large_bin = ChatMessage {
+            role: MessageRole::User,
+            parts: vec![ContentPart::Attachment {
+                id: "att2".to_string(),
+                filename: "dump.bin".to_string(),
+                mime_type: "application/octet-stream".to_string(),
+                size_bytes: 2_000_000,
+            }],
+        };
+        assert_eq!(estimate_message_tokens(&large_bin, &uploads), 52);
+    }
+
+    #[test]
+    fn estimate_active_context_anchors_post_compaction_and_avoids_stale_usage() {
+        let uploads = UploadsConfig::default();
+        let tools = vec![ToolDefinition {
+            name: "read_file".to_string(),
+            description: "Reads a file from disk".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }),
+        }];
+        let pre_msg = make_record(
+            "m1",
+            MessageRole::Assistant,
+            vec![ContentPart::Text {
+                text: "old reply".to_string(),
+            }],
+            Some(95_000),
+        );
+        let trigger_user = make_record(
+            "m2",
+            MessageRole::User,
+            vec![ContentPart::Text {
+                text: "next question".to_string(),
+            }],
+            None,
+        );
+        let post_assistant = make_record(
+            "m3",
+            MessageRole::Assistant,
+            vec![ContentPart::Text {
+                text: "fresh reply".to_string(),
+            }],
+            Some(12_000),
+        );
+        let follow_up = make_record(
+            "m4",
+            MessageRole::User,
+            vec![ContentPart::Text {
+                text: "x".repeat(400),
+            }],
+            None,
+        );
+
+        let sys_msg = ChatMessage {
+            role: MessageRole::System,
+            parts: vec![ContentPart::Text {
+                text: "system".to_string(),
+            }],
+        };
+
+        // 1. Before compaction: anchors on m1's real prompt_tokens (95k) + delta.
+        let pre_active = vec![pre_msg.clone(), trigger_user.clone()];
+        let pre_msgs: Vec<ChatMessage> = std::iter::once(sys_msg.clone())
+            .chain(pre_active.iter().map(MessageRecord::to_chat_message))
+            .collect();
+        let est =
+            estimate_active_context_tokens(&pre_msgs, &pre_active, &tools, &uploads, false, None);
+        assert!(est > 95_000 && est < 95_200, "got {est}");
+
+        // 2. Immediately after compaction at m2: m1 is pre-compaction, so MUST NOT reuse 95k!
+        let est_after = estimate_active_context_tokens(
+            &pre_msgs,
+            &pre_active,
+            &tools,
+            &uploads,
+            true,
+            Some("m2"),
+        );
+        assert!(
+            est_after < 500,
+            "stale pre-compaction usage leaked: {est_after}"
+        );
+        assert!(est_after > estimate_messages_tokens(&pre_msgs, &uploads));
+
+        // 3. After a post-compaction assistant turn (m3 = 12k): anchors on m3 + delta(m3, m4).
+        let post_active = vec![pre_msg, trigger_user, post_assistant, follow_up];
+        let post_msgs: Vec<ChatMessage> = std::iter::once(sys_msg)
+            .chain(post_active.iter().map(MessageRecord::to_chat_message))
+            .collect();
+        let est_post = estimate_active_context_tokens(
+            &post_msgs,
+            &post_active,
+            &tools,
+            &uploads,
+            true,
+            Some("m2"),
+        );
+        assert!(est_post > 12_100 && est_post < 12_300, "got {est_post}");
+    }
+
+    #[test]
+    fn find_auto_compaction_split_handles_short_tool_heavy_histories() {
+        let records = vec![
+            make_record("u1", MessageRole::User, vec![], None),
+            make_record("a1", MessageRole::Assistant, vec![], None),
+            make_record("t1", MessageRole::Tool, vec![], None),
+            make_record("a2", MessageRole::Assistant, vec![], None),
+            make_record("u2", MessageRole::User, vec![], None),
+        ];
+        // With only 5 messages, keeping 6 fails, but auto-compaction falls back
+        // to keeping 2 recent messages [a2, u2] and compacting [u1, a1, t1].
+        assert_eq!(
+            find_safe_compaction_split(&records, COMPACTION_KEEP_RECENT_MESSAGES),
+            None
+        );
+        assert_eq!(find_auto_compaction_split(&records), Some(3));
     }
 }
 

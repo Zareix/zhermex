@@ -15,25 +15,25 @@ Zhermex completely decouples agent execution from client HTTP connections so lon
 
 ### Typed SSE events
 
-| Event `type`                   | Payload highlights                                                            |
-| :----------------------------- | :---------------------------------------------------------------------------- |
-| `run_started`                  | `model`                                                                       |
-| `thinking_delta`               | `delta` (collapsed by default in UI)                                          |
-| `text_delta`                   | `delta`                                                                       |
-| `tool_started`                 | `tool_call_id`, `name`, `arguments`                                           |
-| `tool_output`                  | `tool_call_id`, `chunk` (live streamed stdout/stderr)                         |
-| `tool_finished`                | `tool_call_id`, `content`, `is_error`                                         |
-| `message_committed`            | `message_id`, `role`                                                          |
-| `context_compacted`            | `compacted_messages`, `summary_chars`                                         |
-| `run_completed`                | `usage` (prompt / completion / total tokens)                                  |
-| `run_failed` / `run_cancelled` | `error` (for failures); triggered cleanly via `POST /api/v1/runs/{id}/cancel` |
+| Event `type`                   | Payload highlights                                                              |
+| :----------------------------- | :------------------------------------------------------------------------------ |
+| `run_started`                  | `model`                                                                         |
+| `thinking_delta`               | `delta` (collapsed by default in UI)                                            |
+| `text_delta`                   | `delta`                                                                         |
+| `tool_started`                 | `tool_call_id`, `name`, `arguments`                                             |
+| `tool_output`                  | `tool_call_id`, `chunk` (live streamed stdout/stderr)                           |
+| `tool_finished`                | `tool_call_id`, `content`, `is_error`                                           |
+| `message_committed`            | `message_id`, `role`                                                            |
+| `context_compacted`            | `compacted_messages`, `summary_chars`, `after_message_id`, `through_message_id` |
+| `run_completed`                | `usage` (prompt / completion / total tokens)                                    |
+| `run_failed` / `run_cancelled` | `error` (for failures); triggered cleanly via `POST /api/v1/runs/{id}/cancel`   |
 
 ## Automatic & manual context compaction
 
-When active session context reaches `profile.context.compaction_threshold_tokens` (default `100,000`) and older turns exist:
+Before every LLM turn, Zhermex calculates active context usage from the last post-compaction assistant turn's real provider `prompt_tokens` plus any newly added messages (falling back to a heuristic over system prompt, summary, non-thinking history, inlined text attachments, and tool schemas). When it reaches the configured threshold (`profile.context.compaction_percent` % of the model's context window, or `profile.context.compaction_threshold_tokens`, default `100,000`):
 
-1. Zhermex summarizes older turns using the active model while keeping the most recent messages intact (never splitting a `tool_call` / `tool_result` pair).
-2. The structured summary and watermark (`summary`, `summary_through_message_id`) are stored on the session — **all original messages remain untouched in SQLite and searchable via FTS5**.
-3. A `context_compacted` event is emitted and `<conversation_summary>` is injected into subsequent system prompts.
+1. Zhermex summarizes older turns using the active model while keeping recent messages intact (preferring 6 recent messages, shrinking cleanly on short tool-heavy threads, and never splitting a `tool_call` / `tool_result` pair).
+2. The structured summary and watermark (`summary`, `summary_through_message_id`) are stored on the session alongside a persisted checkpoint (`session_compactions`) — **all original messages remain untouched in SQLite and searchable via FTS5**.
+3. A `context_compacted` event is emitted, a visual compaction checkpoint appears in the chat thread where compaction occurred (with a quick summary viewer), and `<conversation_summary>` is injected into subsequent system prompts.
 
 You can also trigger compaction manually at any time via `POST /api/v1/sessions/{id}/compact` or from the session menu in the webapp and mobile app.

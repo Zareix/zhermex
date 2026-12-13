@@ -50,6 +50,13 @@ pub enum RunEventKind {
     ContextCompacted {
         compacted_messages: usize,
         summary_chars: usize,
+        /// Last message present in the session at the moment compaction ran
+        /// (visual checkpoint anchor).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_message_id: Option<String>,
+        /// Last message folded into the persisted summary (`summary_through_message_id`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_message_id: Option<String>,
     },
     SessionUpdated {
         target_session_id: String,

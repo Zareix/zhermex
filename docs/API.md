@@ -69,7 +69,7 @@ export const zhermex = createClient<paths>({
 | **Profils** | `GET /profiles` · `POST /profiles` | Liste et création de profils isolés (`slug`, `display_name`). |
 | **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel) + flag `is_running`. |
 | | `POST /sessions` | Crée une session (`title?`, `model_override?`). |
-| | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `messages`, `runs`, `active_run`, `last_seq`), renommage / changement de modèle, suppression. `runs` liste tous les tours de la session (du plus ancien au plus récent) avec `duration_ms` (durée du tour persistée, ou dérivée de `finished_at - started_at` pour les anciens runs). |
+| | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `estimated_context_tokens`, `messages`, `runs`, `compactions`, `active_run`, `latest_seq`), renommage / changement de modèle, suppression. `runs` liste tous les tours de la session (du plus ancien au plus récent) avec `duration_ms`. `compactions` liste les checkpoints de compaction (`after_message_id`, `through_message_id`, `compacted_messages`, `summary_chars`, `mode`, `created_at`). |
 | | `GET /sessions/search?q=...&limit=20` | Recherche full-text SQLite FTS5 sur l'historique du profil. |
 | | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). Avec `queue: true` (défaut `false`) : si un run est actif, le message est placé dans la file d'attente durable (`202 { queued: true, message_id, position }`) au lieu d'échouer en `409` ; il sera envoyé automatiquement à la fin du run (voir "File d'attente" plus bas). |
 | | `POST /sessions/{id}/steer` | **Steering (#16)** : injecte un message utilisateur dans le run actif (`{ content }`), interrompt la génération courante, préserve la sortie partielle et poursuit le même run avec la nouvelle instruction (`202 { run_id, message_id }`). `409` si aucun run actif. |
@@ -103,7 +103,7 @@ export const zhermex = createClient<paths>({
    - `tool_output` (`tool_call_id`, `chunk`)
    - `tool_finished` (`tool_call_id`, `content`, `is_error`, `duration_ms?`)
    - `message_committed` (`message_id`, `role`)
-   - `context_compacted` (`compacted_messages`, `summary_chars`)
+   - `context_compacted` (`compacted_messages`, `summary_chars`, `after_message_id?`, `through_message_id?`)
    - `run_completed` (`usage`, `duration_ms?` — durée murale du tour en ms, mesurée par le serveur et persistée sur `runs.duration_ms`)
    - `run_failed` (`error`)
    - `run_cancelled`
@@ -125,7 +125,9 @@ export const zhermex = createClient<paths>({
 
 ## 5. Compaction Automatique
 
-Quand l'estimation de tokens du contexte actif atteint `profile.context.compaction_threshold_tokens` (défaut `100 000`) et qu'il existe suffisamment de tours anciens, Zhermex :
-1. résume automatiquement les anciens tours via le modèle actif (en conservant les 6 derniers messages intacts sans jamais couper une paire `tool_call` / `tool_result`),
-2. persiste `summary` et `summary_through_message_id` sur la session (tous les anciens messages restent dans SQLite et indexés FTS5),
+Avant chaque appel LLM de la boucle d'agent, Zhermex calcule la charge de contexte active en s'ancrant en priorité sur le `prompt_tokens` réel renvoyé par le provider sur le dernier message assistant **post-compaction** (plus le delta estimé des messages ajoutés depuis), ou en repli sur l'heuristique (prompt système + résumé + historique actif hors `thinking` + pièces jointes texte inlinées + schémas d'outils).
+
+Quand ce total atteint la limite résolue (`profile.context.compaction_percent` % de la fenêtre modèle, ou `profile.context.compaction_threshold_tokens`, défaut `100 000`) et qu'une coupe sûre existe (en conservant les 6 derniers messages intacts, avec repli progressif sur 4/2/1 sur les historiques courts à gros volume d'outils, sans jamais couper une paire `tool_call` / `tool_result`), Zhermex :
+1. résume automatiquement les anciens tours via le modèle actif,
+2. persiste `summary` et `summary_through_message_id` sur la session et enregistre un checkpoint dans `session_compactions` (`after_message_id`, `through_message_id`, `mode`) — tous les anciens messages restent dans SQLite et indexés FTS5,
 3. émet un événement `context_compacted` et injecte `<conversation_summary>` dans le prompt système des tours suivants.

@@ -1176,12 +1176,47 @@ mod tests {
         assert!(updated.summary_through_message_id.is_some());
         assert_eq!(store.list_messages(&session.id).unwrap().len(), 12);
 
-        // Verify ContextCompacted event was persisted
+        // Verify ContextCompacted event and compaction checkpoint were persisted
         let events = store.list_events_after(&session.id, 0).unwrap();
         assert!(
             events
                 .iter()
                 .any(|e| e.kind.event_type() == "context_compacted")
+        );
+        let compactions = store.list_session_compactions(&session.id).unwrap();
+        assert_eq!(compactions.len(), 1);
+        assert_eq!(compactions[0].mode, "auto");
+        assert_eq!(compactions[0].compacted_messages, 5);
+        assert_eq!(
+            Some(compactions[0].through_message_id.as_str()),
+            updated.summary_through_message_id.as_deref()
+        );
+        // Checkpoint is anchored right after the user message that triggered compaction (msg #11, before msg #12 assistant reply).
+        let all_msgs = store.list_messages(&session.id).unwrap();
+        assert_eq!(compactions[0].after_message_id, all_msgs[10].id);
+
+        // Verify GET /api/v1/sessions/{id} exposes the checkpoint
+        let detail_res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/sessions/{}", session.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail_res.status(), StatusCode::OK);
+        let detail_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(detail_res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail_json["compactions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            detail_json["compactions"][0]["after_message_id"].as_str(),
+            Some(all_msgs[10].id.as_str())
         );
 
         // Verify the final LLM call received `<conversation_summary>` and trimmed history
@@ -1198,6 +1233,179 @@ mod tests {
         assert!(final_sys.contains("Rust agent named Zhermex"));
         // 1 system + 6 recent kept messages (11 active - 5 compacted)
         assert_eq!(reqs[1].messages.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn auto_compaction_triggers_from_provider_prompt_tokens_and_does_not_loop() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use zhermex_core::traits::{ContentPart, MessageRole, TokenUsage};
+
+        struct UsageAwareProvider {
+            compactor_calls: Arc<AtomicUsize>,
+            seen_requests: Arc<Mutex<Vec<ChatRequest>>>,
+        }
+
+        #[async_trait]
+        impl LlmProvider for UsageAwareProvider {
+            async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+                let is_compactor = req.messages.first().is_some_and(|m| {
+                    m.parts.iter().any(|p| match p {
+                        ContentPart::Text { text } => text.contains("conversation compactor"),
+                        _ => false,
+                    })
+                });
+                self.seen_requests.lock().unwrap().push(req);
+
+                if is_compactor {
+                    self.compactor_calls.fetch_add(1, Ordering::SeqCst);
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "## Summary\n- Compacted from real usage.".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ])));
+                }
+
+                // Post-compaction turn reports a small real prompt_tokens count.
+                Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Post-compaction reply.".to_string(),
+                    }),
+                    Ok(LlmEvent::Usage(TokenUsage {
+                        prompt_tokens: 1_200,
+                        completion_tokens: 20,
+                        total_tokens: 1_220,
+                    })),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ])))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let compactor_calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let state = AppState::init(home.clone())
+            .unwrap()
+            .with_provider_override(Arc::new(UsageAwareProvider {
+                compactor_calls: compactor_calls.clone(),
+                seen_requests: seen.clone(),
+            }));
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "username": "admin", "password": "password123" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        // Threshold 50k: raw text is tiny (~100 tokens), only real provider usage crosses it.
+        let layout = home.profile("default").unwrap();
+        let mut pcfg =
+            zhermex_core::config::ProfileConfig::load_or_create(&layout.config_path()).unwrap();
+        pcfg.context.compaction_threshold_tokens = Some(50_000);
+        pcfg.save(&layout.config_path(), None).unwrap();
+
+        let store = state.profile_store("default").await.unwrap();
+        let session = store.create_session("Usage chat", "chat").unwrap();
+        for i in 0..4 {
+            store
+                .insert_message(
+                    &session.id,
+                    None,
+                    MessageRole::User,
+                    &[ContentPart::Text {
+                        text: format!("Short user msg {i}"),
+                    }],
+                    None,
+                )
+                .unwrap();
+            let usage = (i == 3).then_some(TokenUsage {
+                prompt_tokens: 55_000,
+                completion_tokens: 30,
+                total_tokens: 55_030,
+            });
+            store
+                .insert_message(
+                    &session.id,
+                    None,
+                    MessageRole::Assistant,
+                    &[ContentPart::Text {
+                        text: format!("Short assistant msg {i}"),
+                    }],
+                    usage.as_ref(),
+                )
+                .unwrap();
+        }
+
+        // First send -> crosses 50k via last assistant's real prompt_tokens (55k) -> compacts once.
+        let send = |body: &str| {
+            app.clone().oneshot(
+                Request::post(format!("/api/v1/sessions/{}/messages", session.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "content": body }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            send("Trigger compaction").await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        for _ in 0..80 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session.id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(compactor_calls.load(Ordering::SeqCst), 1);
+
+        // Second send -> post-compaction assistant reported 1_200 prompt_tokens, must NOT re-compact.
+        assert_eq!(
+            send("Follow-up after compact").await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+        for _ in 0..80 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session.id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            compactor_calls.load(Ordering::SeqCst),
+            1,
+            "must not re-trigger compaction using pre-compaction kept message usage"
+        );
     }
 
     #[tokio::test]
