@@ -2738,6 +2738,23 @@
               "session_ttl_days": 30
             }
           },
+          "storage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorageConfig"
+              }
+            ],
+            "default": {
+              "auto_vacuum_migrate": true,
+              "retention": {
+                "archived_sessions_days": null,
+                "enabled": false,
+                "inactive_sessions_days": null,
+                "run_events_days": null,
+                "vacuum": false
+              }
+            }
+          },
           "uploads": {
             "oneOf": [
               {
@@ -3853,6 +3870,52 @@
           }
         }
       },
+      "RetentionConfig": {
+        "type": "object",
+        "description": "Opt-in retention policy for per-profile `state.db` (disabled by default).",
+        "properties": {
+          "archived_sessions_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Delete archived sessions whose `updated_at` is older than N days.",
+            "default": null,
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Master switch; disabled by default so existing instances keep all history.",
+            "default": false
+          },
+          "inactive_sessions_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Delete non-archived sessions inactive (`updated_at`) for N days.",
+            "default": null,
+            "minimum": 0
+          },
+          "run_events_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Purge `run_events` of finished runs older than N days (keeps `runs` and\n`tool_executions` intact for usage analytics).",
+            "default": null,
+            "minimum": 0
+          },
+          "vacuum": {
+            "type": "boolean",
+            "description": "Run `incremental_vacuum` (or full `VACUUM` if `auto_vacuum = 0`) during\nmaintenance passes once freelist pages cross the reclaim threshold.",
+            "default": false
+          }
+        }
+      },
       "RunActivity": {
         "type": "string",
         "description": "What the agent is currently doing in an active run, surfaced in the sessions\nlist for the UI status indicator.",
@@ -4929,6 +4992,31 @@
           }
         }
       },
+      "StorageConfig": {
+        "type": "object",
+        "description": "SQLite storage retention & compaction settings (`config.yaml` -> `storage`).",
+        "properties": {
+          "auto_vacuum_migrate": {
+            "type": "boolean",
+            "description": "One-shot migration of legacy `auto_vacuum = NONE` databases to\n`INCREMENTAL` on open (runs a single `VACUUM`). Enabled by default;\nset to `false` to skip automatic migration.",
+            "default": true
+          },
+          "retention": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetentionConfig"
+              }
+            ],
+            "default": {
+              "archived_sessions_days": null,
+              "enabled": false,
+              "inactive_sessions_days": null,
+              "run_events_days": null,
+              "vacuum": false
+            }
+          }
+        }
+      },
       "StorageHealthSummary": {
         "type": "object",
         "required": [
@@ -4936,9 +5024,22 @@
           "profile_db_bytes",
           "profile_sessions_count",
           "profile_messages_count",
-          "profile_runs_count"
+          "profile_runs_count",
+          "run_events_count",
+          "freelist_pages",
+          "free_bytes"
         ],
         "properties": {
+          "free_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "freelist_pages": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "global_db_bytes": {
             "type": "integer",
             "format": "int64",
@@ -4958,6 +5059,10 @@
             "format": "int64"
           },
           "profile_sessions_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "run_events_count": {
             "type": "integer",
             "format": "int64"
           }

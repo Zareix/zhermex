@@ -31,6 +31,15 @@ uploads:
   max_inline_text_bytes: 32768      # 32 KiB max pour inliner un fichier texte dans le prompt
   max_inline_total_bytes: 65536     # 64 KiB budget total d'inline texte par message
 
+storage:
+  auto_vacuum_migrate: true         # migration one-shot vers auto_vacuum=INCREMENTAL au démarrage (désactivable)
+  retention:
+    enabled: false                  # opt-in (désactivée par défaut)
+    archived_sessions_days: null    # supprime les sessions archivées inactives depuis N jours
+    inactive_sessions_days: null    # supprime les sessions non archivées inactives depuis N jours
+    run_events_days: null           # purge les run_events de runs terminés de plus de N jours (préserve runs & stats)
+    vacuum: false                   # lance PRAGMA incremental_vacuum (ou VACUUM) au-delà de 256 pages libres (~1 Mo)
+
 providers:
   opencode_go:
     kind: openai_compat

@@ -22,7 +22,7 @@ use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::config::{
     GlobalConfig, LogFormat, ModelPricing, ObservabilityConfig, OtlpConfig, OtlpProtocol,
-    ProfileConfig, UploadsConfig, diff_json_keys,
+    ProfileConfig, RetentionConfig, StorageConfig, UploadsConfig, diff_json_keys,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
@@ -207,6 +207,8 @@ use crate::telemetry::RequestId;
         GlobalConfig,
         ProfileConfig,
         UploadsConfig,
+        StorageConfig,
+        RetentionConfig,
         AttachmentUploadResponse,
     ))
 )]
@@ -2849,6 +2851,9 @@ pub struct StorageHealthSummary {
     pub profile_sessions_count: i64,
     pub profile_messages_count: i64,
     pub profile_runs_count: i64,
+    pub run_events_count: i64,
+    pub freelist_pages: u64,
+    pub free_bytes: u64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -2942,7 +2947,7 @@ async fn health_details(
         })
         .collect();
 
-    let (sessions_count, messages_count, runs_count) = store.counts_summary()?;
+    let storage_stats = store.storage_stats()?;
     let global_db_bytes = sqlite_bundle_bytes(&state.home.global_db_path());
     let profile_db_bytes = sqlite_bundle_bytes(&layout.state_db_path());
 
@@ -2993,9 +2998,12 @@ async fn health_details(
         storage: StorageHealthSummary {
             global_db_bytes,
             profile_db_bytes,
-            profile_sessions_count: sessions_count,
-            profile_messages_count: messages_count,
-            profile_runs_count: runs_count,
+            profile_sessions_count: storage_stats.sessions_count,
+            profile_messages_count: storage_stats.messages_count,
+            profile_runs_count: storage_stats.runs_count,
+            run_events_count: storage_stats.run_events_count,
+            freelist_pages: storage_stats.freelist_pages,
+            free_bytes: storage_stats.free_bytes,
         },
         crons: CronsHealthSummary {
             total: crons_total,

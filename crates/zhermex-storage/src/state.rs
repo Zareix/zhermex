@@ -1,12 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use chrono::Utc;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+use zhermex_core::config::RetentionConfig;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{ChatMessage, ContentPart, MessageRole, TokenUsage};
 use zhermex_core::{Result, ZhermexError};
@@ -120,6 +122,49 @@ pub struct AttachmentRecord {
     pub created_at: String,
 }
 
+/// Row counts and SQLite page/freelist metrics for a profile `state.db`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProfileStorageStats {
+    pub sessions_count: i64,
+    pub messages_count: i64,
+    pub runs_count: i64,
+    pub run_events_count: i64,
+    pub tool_executions_count: i64,
+    pub page_size: u64,
+    pub page_count: u64,
+    pub freelist_pages: u64,
+    pub free_bytes: u64,
+    /// SQLite `PRAGMA auto_vacuum` mode (`0` = NONE, `1` = FULL, `2` = INCREMENTAL).
+    pub auto_vacuum: i64,
+}
+
+/// Summary of rows/files matched by a retention preview or deleted by a retention pass.
+#[derive(Debug, Clone, Default)]
+pub struct RetentionOutcome {
+    pub archived_sessions: usize,
+    pub inactive_sessions: usize,
+    pub sessions_deleted: usize,
+    pub messages_deleted: usize,
+    pub run_events_deleted: usize,
+    pub attachment_files: Vec<String>,
+}
+
+impl RetentionOutcome {
+    pub fn is_empty(&self) -> bool {
+        self.sessions_deleted == 0 && self.run_events_deleted == 0
+    }
+}
+
+/// Result of a `VACUUM` / `PRAGMA incremental_vacuum` pass.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VacuumOutcome {
+    pub ran: bool,
+    pub mode: &'static str,
+    pub pages_freed: u64,
+    pub freed_bytes: u64,
+    pub duration_ms: u64,
+}
+
 #[derive(Clone)]
 pub struct ProfileStore {
     pub(crate) conn: Arc<Mutex<Connection>>,
@@ -127,11 +172,28 @@ pub struct ProfileStore {
 
 impl ProfileStore {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_options(path, true)
+    }
+
+    pub fn open_with_options(path: &Path, auto_vacuum_migrate: bool) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)
             .map_err(|e| ZhermexError::Storage(format!("failed to open state.db: {e}")))?;
+
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        // Must run before any table/WAL page is written on brand-new databases so
+        // `auto_vacuum = INCREMENTAL` takes effect without a one-shot VACUUM.
+        let initial_pages: i64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if initial_pages == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
 
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -145,8 +207,6 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.pragma_update(None, "mmap_size", 67_108_864_i64)
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -157,8 +217,53 @@ impl ProfileStore {
             .and_then(|s| s.to_str())
             .unwrap_or("");
         store.migrate()?;
+        if auto_vacuum_migrate {
+            store.ensure_incremental_auto_vacuum(profile_slug)?;
+        }
         store.mark_orphaned_runs_failed(profile_slug)?;
         Ok(store)
+    }
+
+    /// One-shot migration for legacy databases created with `auto_vacuum = NONE`:
+    /// switching to `INCREMENTAL` requires a single `VACUUM` rewrite.
+    fn ensure_incremental_auto_vacuum(&self, profile_slug: &str) -> Result<()> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        if mode == 2 {
+            return Ok(());
+        }
+        let page_size: u64 = conn
+            .pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let before_pages: u64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        let started = Instant::now();
+        conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        let after_pages: u64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let pages_freed = before_pages.saturating_sub(after_pages);
+        let freed_bytes = pages_freed.saturating_mul(page_size);
+        tracing::info!(
+            event = "storage.vacuum.completed",
+            profile = %profile_slug,
+            mode = "auto_vacuum_migrate",
+            pages_freed,
+            freed_bytes,
+            duration_ms,
+            "storage.vacuum.completed"
+        );
+        Ok(())
     }
 
     fn migrate(&self) -> Result<()> {
@@ -1342,7 +1447,10 @@ impl ProfileStore {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let start_seq: i64 = conn
             .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE session_id = ?1",
+                "SELECT MAX(
+                    COALESCE((SELECT MAX(seq) FROM run_events WHERE session_id = ?1), 0),
+                    COALESCE((SELECT MAX(last_seq) FROM runs WHERE session_id = ?1), 0)
+                 ) + 1",
                 params![session_id],
                 |row| row.get(0),
             )
@@ -1500,17 +1608,301 @@ impl ProfileStore {
     }
 
     pub fn counts_summary(&self) -> Result<(i64, i64, i64)> {
+        let stats = self.storage_stats()?;
+        Ok((stats.sessions_count, stats.messages_count, stats.runs_count))
+    }
+
+    pub fn storage_stats(&self) -> Result<ProfileStorageStats> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
-        let sessions: i64 = conn
+        let sessions_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        let messages: i64 = conn
+        let messages_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        let runs: i64 = conn
+        let runs_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        Ok((sessions, messages, runs))
+        let run_events_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM run_events", [], |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let tool_executions_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tool_executions", [], |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let page_size: u64 = conn
+            .pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let page_count: u64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let freelist_pages: u64 = conn
+            .pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let auto_vacuum: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(ProfileStorageStats {
+            sessions_count,
+            messages_count,
+            runs_count,
+            run_events_count,
+            tool_executions_count,
+            page_size,
+            page_count,
+            freelist_pages,
+            free_bytes: freelist_pages.saturating_mul(page_size),
+            auto_vacuum,
+        })
+    }
+
+    /// Read-only dry-run of retention cutoffs (`archived_sessions_days`,
+    /// `inactive_sessions_days`, `run_events_days`). Evaluates configured
+    /// cutoffs regardless of `cfg.enabled` so admins can preview before enabling.
+    pub fn preview_retention(
+        &self,
+        cfg: &RetentionConfig,
+        now: DateTime<Utc>,
+    ) -> Result<RetentionOutcome> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        Self::run_retention_inner(&conn, cfg, now, false)
+    }
+
+    /// Applies retention cutoffs inside a single transaction. Never touches any
+    /// session with an active `running` run, nor any `run_events` of a `running`
+    /// run or a run with events newer than the cutoff.
+    pub fn apply_retention(
+        &self,
+        cfg: &RetentionConfig,
+        now: DateTime<Utc>,
+    ) -> Result<RetentionOutcome> {
+        let mut conn = self.conn.lock().expect("state db mutex poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let outcome = Self::run_retention_inner(&tx, cfg, now, true)?;
+        tx.commit()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(outcome)
+    }
+
+    fn run_retention_inner(
+        conn: &Connection,
+        cfg: &RetentionConfig,
+        now: DateTime<Utc>,
+        mutate: bool,
+    ) -> Result<RetentionOutcome> {
+        let mut archived_ids = Vec::new();
+        if let Some(days) = cfg.archived_sessions_days {
+            let cutoff = (now - ChronoDuration::days(i64::from(days))).to_rfc3339();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id FROM sessions s
+                     WHERE s.archived = 1
+                       AND s.updated_at < ?1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM runs r
+                           WHERE r.session_id = s.id AND r.status = 'running'
+                       )",
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![cutoff], |r| r.get::<_, String>(0))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            for r in rows {
+                archived_ids.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+            }
+        }
+
+        let mut inactive_ids = Vec::new();
+        if let Some(days) = cfg.inactive_sessions_days {
+            let cutoff = (now - ChronoDuration::days(i64::from(days))).to_rfc3339();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id FROM sessions s
+                     WHERE s.archived = 0
+                       AND s.updated_at < ?1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM runs r
+                           WHERE r.session_id = s.id AND r.status = 'running'
+                       )",
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![cutoff], |r| r.get::<_, String>(0))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            for r in rows {
+                inactive_ids.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+            }
+        }
+
+        let session_ids: Vec<String> = archived_ids
+            .iter()
+            .chain(inactive_ids.iter())
+            .cloned()
+            .collect();
+        let deleting_set: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+
+        let mut messages_deleted: usize = 0;
+        let mut run_events_deleted: usize = 0;
+        let mut attachment_files = Vec::new();
+
+        for sid in &session_ids {
+            let msgs: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                    params![sid],
+                    |r| r.get(0),
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            messages_deleted += usize::try_from(msgs).unwrap_or(0);
+
+            let evs: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM run_events WHERE session_id = ?1",
+                    params![sid],
+                    |r| r.get(0),
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            run_events_deleted += usize::try_from(evs).unwrap_or(0);
+
+            let mut att_stmt = conn
+                .prepare("SELECT storage_name FROM attachments WHERE session_id = ?1")
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let att_rows = att_stmt
+                .query_map(params![sid], |r| r.get::<_, String>(0))
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            for r in att_rows {
+                attachment_files.push(r.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+            }
+
+            if mutate {
+                conn.execute("DELETE FROM sessions WHERE id = ?1", params![sid])
+                    .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            }
+        }
+
+        if let Some(days) = cfg.run_events_days {
+            let cutoff = (now - ChronoDuration::days(i64::from(days))).to_rfc3339();
+            if mutate {
+                let removed = conn
+                    .execute(
+                        "DELETE FROM run_events
+                         WHERE run_id IN (
+                             SELECT r.id FROM runs r
+                             WHERE r.status != 'running'
+                               AND COALESCE(r.finished_at, r.started_at) < ?1
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM run_events re
+                                   WHERE re.run_id = r.id AND re.created_at >= ?1
+                               )
+                         )",
+                        params![cutoff],
+                    )
+                    .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+                run_events_deleted += removed;
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT re.session_id FROM run_events re
+                         WHERE re.run_id IN (
+                             SELECT r.id FROM runs r
+                             WHERE r.status != 'running'
+                               AND COALESCE(r.finished_at, r.started_at) < ?1
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM run_events re2
+                                   WHERE re2.run_id = r.id AND re2.created_at >= ?1
+                               )
+                         )",
+                    )
+                    .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+                let rows = stmt
+                    .query_map(params![cutoff], |r| r.get::<_, String>(0))
+                    .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+                for r in rows {
+                    let sid = r.map_err(|e| ZhermexError::Storage(e.to_string()))?;
+                    if !deleting_set.contains(sid.as_str()) {
+                        run_events_deleted += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(RetentionOutcome {
+            archived_sessions: archived_ids.len(),
+            inactive_sessions: inactive_ids.len(),
+            sessions_deleted: session_ids.len(),
+            messages_deleted,
+            run_events_deleted,
+            attachment_files,
+        })
+    }
+
+    /// Reclaims free SQLite pages back to the filesystem. Uses
+    /// `PRAGMA incremental_vacuum` when `auto_vacuum = INCREMENTAL` (unless
+    /// `force_full` is set), falling back to a full `VACUUM`.
+    pub fn vacuum_free_pages(
+        &self,
+        min_freelist_pages: u64,
+        force_full: bool,
+    ) -> Result<VacuumOutcome> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let page_size: u64 = conn
+            .pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let before_pages: u64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let freelist_pages: u64 = conn
+            .pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let auto_vacuum: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        if !force_full && freelist_pages < min_freelist_pages {
+            return Ok(VacuumOutcome {
+                ran: false,
+                mode: "skipped",
+                pages_freed: 0,
+                freed_bytes: 0,
+                duration_ms: 0,
+            });
+        }
+
+        let mode = if auto_vacuum == 2 && !force_full {
+            "incremental"
+        } else {
+            "full"
+        };
+        let started = Instant::now();
+        if mode == "incremental" {
+            conn.execute_batch("PRAGMA incremental_vacuum;")
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        } else {
+            conn.execute_batch("VACUUM;")
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        }
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        let after_pages: u64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))
+            .map(|v| v.max(0) as u64)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let pages_freed = before_pages.saturating_sub(after_pages);
+        Ok(VacuumOutcome {
+            ran: true,
+            mode,
+            pages_freed,
+            freed_bytes: pages_freed.saturating_mul(page_size),
+            duration_ms,
+        })
     }
 
     /// Atomically allocates the next `seq` for a session, persists the event, and returns it.
@@ -1533,7 +1925,10 @@ impl ProfileStore {
         let next_seq: i64 = {
             let mut stmt = tx
                 .prepare_cached(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE session_id = ?1",
+                    "SELECT MAX(
+                        COALESCE((SELECT MAX(seq) FROM run_events WHERE session_id = ?1), 0),
+                        COALESCE((SELECT MAX(last_seq) FROM runs WHERE session_id = ?1), 0)
+                     ) + 1",
                 )
                 .map_err(|e| ZhermexError::Storage(e.to_string()))?;
             stmt.query_row(params![session_id], |row| row.get(0))
@@ -1603,7 +1998,10 @@ impl ProfileStore {
     pub fn latest_session_seq(&self, session_id: &str) -> Result<i64> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM run_events WHERE session_id = ?1",
+            "SELECT MAX(
+                COALESCE((SELECT MAX(seq) FROM run_events WHERE session_id = ?1), 0),
+                COALESCE((SELECT MAX(last_seq) FROM runs WHERE session_id = ?1), 0)
+             )",
             params![session_id],
             |row| row.get(0),
         )
@@ -2470,5 +2868,325 @@ mod tests {
             .insert_message(&session.id, None, MessageRole::User, &text_parts("x"), None)
             .unwrap();
         store.checkpoint_wal_passive().unwrap();
+    }
+
+    #[test]
+    fn auto_vacuum_incremental_on_new_db_and_migrates_legacy_db() {
+        let dir = tempdir().unwrap();
+        let fresh = ProfileStore::open(&dir.path().join("fresh.db")).unwrap();
+        assert_eq!(fresh.storage_stats().unwrap().auto_vacuum, 2);
+
+        // Simulate a legacy DB created with SQLite default auto_vacuum = 0 (NONE).
+        let legacy_path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&legacy_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA auto_vacuum = NONE;
+                 CREATE TABLE legacy_marker (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+
+        // Disabled migration preserves auto_vacuum = 0.
+        let untouched = ProfileStore::open_with_options(&legacy_path, false).unwrap();
+        assert_eq!(untouched.storage_stats().unwrap().auto_vacuum, 0);
+        drop(untouched);
+
+        // Enabled migration performs one-shot VACUUM -> INCREMENTAL (2).
+        let migrated = ProfileStore::open_with_options(&legacy_path, true).unwrap();
+        assert_eq!(migrated.storage_stats().unwrap().auto_vacuum, 2);
+    }
+
+    #[test]
+    fn retention_purges_by_cutoff_cascades_preserves_usage_and_protects_running_runs() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+
+        let now = Utc::now();
+        let days_ago = |d: i64| (now - ChronoDuration::days(d)).to_rfc3339();
+
+        // 1. Old archived session (40d) with message, attachment, finished run & tool execution.
+        let s_arch_old = store.create_session("Old archived", "chat").unwrap();
+        store
+            .update_session(&s_arch_old.id, None, Some(true), None)
+            .unwrap();
+        store
+            .insert_message(
+                &s_arch_old.id,
+                None,
+                MessageRole::User,
+                &text_parts("unique_archived_fts_needle"),
+                None,
+            )
+            .unwrap();
+        store
+            .insert_attachment(
+                "att-old",
+                Some(&s_arch_old.id),
+                "old.txt",
+                "text/plain",
+                42,
+                "att-old",
+                "deadbeef",
+            )
+            .unwrap();
+        let r_arch_old = store.create_run(&s_arch_old.id, "m").unwrap();
+        store
+            .append_session_event(
+                &r_arch_old.id,
+                &s_arch_old.id,
+                RunEventKind::TextDelta {
+                    delta: "hi".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .record_tool_execution(&r_arch_old.id, &s_arch_old.id, "tc1", "fs", None, 10, false)
+            .unwrap();
+        store
+            .finish_run(&r_arch_old.id, "completed", None, None)
+            .unwrap();
+
+        // 2. Old archived session WITH an active running run -> must NOT be deleted.
+        let s_arch_running = store.create_session("Archived running", "chat").unwrap();
+        store
+            .update_session(&s_arch_running.id, None, Some(true), None)
+            .unwrap();
+        let r_arch_running = store.create_run(&s_arch_running.id, "m").unwrap();
+        store
+            .append_session_event(
+                &r_arch_running.id,
+                &s_arch_running.id,
+                RunEventKind::TextDelta {
+                    delta: "live".to_string(),
+                },
+            )
+            .unwrap();
+
+        // 3. Old inactive non-archived session (100d).
+        let s_inactive = store.create_session("Inactive", "chat").unwrap();
+        store
+            .insert_message(
+                &s_inactive.id,
+                None,
+                MessageRole::User,
+                &text_parts("unique_inactive_fts_needle"),
+                None,
+            )
+            .unwrap();
+
+        // 4. Recent session (2d) with an old finished run (15d) + a running run.
+        let s_recent = store.create_session("Recent", "chat").unwrap();
+        let r_old_finished = store.create_run(&s_recent.id, "m").unwrap();
+        store
+            .append_session_event(
+                &r_old_finished.id,
+                &s_recent.id,
+                RunEventKind::TextDelta {
+                    delta: "old event".to_string(),
+                },
+            )
+            .unwrap();
+        store
+            .record_tool_execution(
+                &r_old_finished.id,
+                &s_recent.id,
+                "tc2",
+                "shell",
+                None,
+                25,
+                false,
+            )
+            .unwrap();
+        let usage = TokenUsage {
+            prompt_tokens: 1_000,
+            completion_tokens: 200,
+            total_tokens: 1_200,
+        };
+        store
+            .finish_run(&r_old_finished.id, "completed", None, Some(&usage))
+            .unwrap();
+        let r_active = store.create_run(&s_recent.id, "m").unwrap();
+        let ev_active = store
+            .append_session_event(
+                &r_active.id,
+                &s_recent.id,
+                RunEventKind::TextDelta {
+                    delta: "active event".to_string(),
+                },
+            )
+            .unwrap();
+
+        // Backdate timestamps directly in SQLite to simulate aged rows.
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id IN (?2, ?3)",
+                params![days_ago(40), s_arch_old.id, s_arch_running.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![days_ago(100), s_inactive.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![days_ago(2), s_recent.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE runs SET started_at = ?1, finished_at = ?1 WHERE id = ?2",
+                params![days_ago(15), r_old_finished.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE run_events SET created_at = ?1 WHERE run_id IN (?2, ?3)",
+                params![days_ago(15), r_old_finished.id, r_active.id],
+            )
+            .unwrap();
+        }
+
+        let cfg = RetentionConfig {
+            enabled: true,
+            archived_sessions_days: Some(30),
+            inactive_sessions_days: Some(90),
+            run_events_days: Some(7),
+            vacuum: false,
+        };
+
+        // Preview matches apply 1:1 without mutating anything.
+        let preview = store.preview_retention(&cfg, now).unwrap();
+        assert_eq!(preview.archived_sessions, 1);
+        assert_eq!(preview.inactive_sessions, 1);
+        assert_eq!(preview.sessions_deleted, 2);
+        assert_eq!(preview.messages_deleted, 2);
+        assert_eq!(preview.run_events_deleted, 2); // 1 cascaded from s_arch_old + 1 from r_old_finished
+        assert_eq!(preview.attachment_files, vec!["att-old".to_string()]);
+        assert_eq!(store.storage_stats().unwrap().sessions_count, 4);
+
+        // Apply retention.
+        let applied = store.apply_retention(&cfg, now).unwrap();
+        assert_eq!(applied.archived_sessions, preview.archived_sessions);
+        assert_eq!(applied.inactive_sessions, preview.inactive_sessions);
+        assert_eq!(applied.sessions_deleted, preview.sessions_deleted);
+        assert_eq!(applied.messages_deleted, preview.messages_deleted);
+        assert_eq!(applied.run_events_deleted, preview.run_events_deleted);
+        assert_eq!(applied.attachment_files, preview.attachment_files);
+
+        // Cascaded sessions and their FTS entries are gone.
+        assert!(store.get_session(&s_arch_old.id).unwrap().is_none());
+        assert!(store.get_session(&s_inactive.id).unwrap().is_none());
+        assert!(
+            store
+                .search_messages_fts("unique_archived_fts_needle", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .search_messages_fts("unique_inactive_fts_needle", 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Active-run sessions and running run_events are completely untouched.
+        assert!(store.get_session(&s_arch_running.id).unwrap().is_some());
+        assert_eq!(
+            store
+                .list_events_after(&s_arch_running.id, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(store.get_session(&s_recent.id).unwrap().is_some());
+        let recent_events = store.list_events_after(&s_recent.id, 0).unwrap();
+        assert_eq!(recent_events.len(), 1);
+        assert_eq!(recent_events[0].run_id, r_active.id);
+        assert_eq!(recent_events[0].seq, ev_active.seq);
+
+        // Old finished run + tool_execution + usage analytics remain intact!
+        assert!(store.get_run(&r_old_finished.id).unwrap().is_some());
+        let report = store
+            .query_usage_stats(
+                "2020-01-01T00:00:00Z",
+                "2099-01-01T00:00:00Z",
+                &std::collections::BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(report.totals.prompt_tokens, 1_000);
+        assert_eq!(report.totals.completion_tokens, 200);
+        assert_eq!(report.tools.len(), 1);
+        assert_eq!(report.tools[0].tool_name, "shell");
+
+        // Monotonic seq stays above previously emitted seq even if all run_events of a session are purged.
+        store
+            .finish_run(&r_active.id, "completed", None, None)
+            .unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE runs SET started_at = ?1, finished_at = ?1 WHERE id = ?2",
+                params![days_ago(15), r_active.id],
+            )
+            .unwrap();
+        }
+        let seq_before = store.latest_session_seq(&s_recent.id).unwrap();
+        store.apply_retention(&cfg, now).unwrap();
+        assert!(store.list_events_after(&s_recent.id, 0).unwrap().is_empty());
+        assert_eq!(store.latest_session_seq(&s_recent.id).unwrap(), seq_before);
+        let r_next = store.create_run(&s_recent.id, "m").unwrap();
+        assert_eq!(r_next.start_seq, seq_before + 1);
+        let ev_next = store
+            .append_session_event(
+                &r_next.id,
+                &s_recent.id,
+                RunEventKind::RunStarted {
+                    model: "m".to_string(),
+                },
+            )
+            .unwrap();
+        assert_eq!(ev_next.seq, seq_before + 1);
+    }
+
+    #[test]
+    fn vacuum_reclaims_freelist_pages_incrementally() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let session = store.create_session("Big", "chat").unwrap();
+        let big = "x".repeat(20_000);
+        for _ in 0..40 {
+            store
+                .insert_message(
+                    &session.id,
+                    None,
+                    MessageRole::User,
+                    &text_parts(&big),
+                    None,
+                )
+                .unwrap();
+        }
+        store.delete_session(&session.id).unwrap();
+
+        let stats_before = store.storage_stats().unwrap();
+        assert_eq!(stats_before.auto_vacuum, 2);
+        assert!(stats_before.freelist_pages > 10);
+        assert!(stats_before.free_bytes > 0);
+
+        // Threshold above current freelist skips vacuum.
+        let skipped = store
+            .vacuum_free_pages(stats_before.freelist_pages + 100, false)
+            .unwrap();
+        assert!(!skipped.ran);
+
+        // Running incremental vacuum reclaims the free pages.
+        let vac = store.vacuum_free_pages(1, false).unwrap();
+        assert!(vac.ran);
+        assert_eq!(vac.mode, "incremental");
+        assert!(vac.pages_freed > 0);
+        assert!(vac.freed_bytes > 0);
+
+        let stats_after = store.storage_stats().unwrap();
+        assert!(stats_after.freelist_pages < stats_before.freelist_pages);
     }
 }

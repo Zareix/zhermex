@@ -194,7 +194,19 @@ location / {
 
 ---
 
-## 4. Secrets & Backups
+## 4. Secrets, Backups & Maintenance SQLite
 
 - **Secrets** : stocker les clés API (`OPENCODE_GO_API_KEY`, `OPENROUTER_API_KEY`, `BARK_WEBHOOK_URL`, etc.) uniquement en variables d'environnement (`.env` en mode `600`, `sops-nix`, ou secrets Docker) et les référencer dans les YAML via `${VAR_NAME}`.
 - **Backups** : Zhermex sauvegarde automatiquement chaque ancienne version de `config.yaml` / `profile.yaml` dans `backups/`. Pour sauvegarder tout l'état (SQLite + mémoire + skills + config), sauvegarder le répertoire `$ZHERMEX_HOME` (ou utiliser `sqlite3 state.db ".backup ..."` à chaud grâce au mode WAL).
+- **Rétention & compaction disque (`state.db`)** :
+  - Désactivée par défaut (`storage.retention.enabled: false`). Une fois activée dans `config.yaml` (ou via `/settings` → *Storage & Retention*), la passe de maintenance (toutes les 5 min) purge les sessions archivées / inactives et/ou les `run_events` terminés au-delà des délais configurés, puis récupère les pages libres si `vacuum: true`.
+  - Les nouvelles bases `state.db` sont créées avec `PRAGMA auto_vacuum = INCREMENTAL`. Les anciennes bases (`auto_vacuum = NONE`) sont migrées une seule fois à l'ouverture via un `VACUUM` one-shot (loggué `storage.vacuum.completed`, désactivable via `storage.auto_vacuum_migrate: false`).
+  - **Effet de bord** : la suppression de sessions retire leurs messages de la recherche full-text (`session_search` / FTS5) et supprime leurs pièces jointes sur disque. En revanche, la purge `run_events_days` seule conserve `runs` et `tool_executions`, donc `/api/v1/stats` et la page Usage restent inchangés. Les runs actifs (`running`) ne sont jamais touchés.
+  - **Observabilité** : `GET /api/v1/health/details` expose `storage.profile_db_bytes`, `storage.run_events_count`, `storage.freelist_pages` et `storage.free_bytes` (exploitables pour une alerte Gatus/monitoring).
+  - **CLI manuelle** :
+    ```bash
+    zhermex maintenance --dry-run          # aperçu sans modification
+    zhermex maintenance --apply            # applique la rétention configurée
+    zhermex maintenance --vacuum           # récupère les pages libres (incremental_vacuum / VACUUM)
+    zhermex maintenance --apply --vacuum --profile default
+    ```

@@ -16,6 +16,7 @@ pub use global::{
     AuthTokenRecord, GlobalStore, ProfileAvatar, ProfileRecord, UserRecord, UserRole,
 };
 pub use state::{
-    AttachmentRecord, MessageRecord, ProfileStore, QueuedMessageRecord, RunRecord,
-    SessionCompactionRecord, SessionRecord, SessionSearchHit,
+    AttachmentRecord, MessageRecord, ProfileStorageStats, ProfileStore, QueuedMessageRecord,
+    RetentionOutcome, RunRecord, SessionCompactionRecord, SessionRecord, SessionSearchHit,
+    VacuumOutcome,
 };

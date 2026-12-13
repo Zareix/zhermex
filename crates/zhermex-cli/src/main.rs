@@ -126,6 +126,22 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+
+    /// Inspect or run storage retention and SQLite vacuum across profiles
+    Maintenance {
+        /// Preview what configured retention cutoffs would remove (no changes)
+        #[arg(long, conflicts_with_all = ["apply", "vacuum"])]
+        dry_run: bool,
+        /// Apply the retention cutoffs configured in config.yaml (`storage.retention`)
+        #[arg(long)]
+        apply: bool,
+        /// Reclaim free SQLite pages (`incremental_vacuum` or full `VACUUM`)
+        #[arg(long)]
+        vacuum: bool,
+        /// Restrict maintenance to a single profile slug
+        #[arg(long)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -321,6 +337,166 @@ async fn async_main() -> Result<()> {
             }
         },
         Commands::Openapi { .. } => unreachable!("handled before tracing initialization"),
+        Commands::Maintenance {
+            dry_run,
+            apply,
+            vacuum,
+            profile,
+        } => {
+            let cfg = loaded_cfg.unwrap_or_default();
+            run_cli_maintenance(&home, &cfg, dry_run, apply, vacuum, profile.as_deref())?;
+        }
+    }
+
+    Ok(())
+}
+
+fn run_cli_maintenance(
+    home: &HomeLayout,
+    cfg: &GlobalConfig,
+    dry_run: bool,
+    apply: bool,
+    vacuum: bool,
+    only_profile: Option<&str>,
+) -> Result<()> {
+    let preview_only = dry_run || (!apply && !vacuum);
+    let mut slugs = Vec::new();
+    if let Some(slug) = only_profile {
+        let layout = home.profile(slug)?;
+        if !layout.state_db_path().is_file() {
+            bail!(
+                "profile '{slug}' has no state.db at {}",
+                layout.state_db_path().display()
+            );
+        }
+        slugs.push(slug.to_string());
+    } else if home.profiles_dir().is_dir() {
+        for entry in std::fs::read_dir(home.profiles_dir())? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() && path.join("state.db").is_file() {
+                slugs.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+        slugs.sort();
+    }
+
+    if slugs.is_empty() {
+        println!(
+            "No profile databases found under {}.",
+            home.profiles_dir().display()
+        );
+        return Ok(());
+    }
+
+    let retention = cfg.storage.retention;
+    let now = chrono::Utc::now();
+
+    for slug in slugs {
+        let layout = home.profile(&slug)?;
+        let db_path = layout.state_db_path();
+        let store = ProfileStore::open_with_options(&db_path, cfg.storage.auto_vacuum_migrate)?;
+        let stats = store.storage_stats()?;
+        let db_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+
+        println!(
+            "Profile '{slug}': state.db={} B, sessions={}, messages={}, runs={}, run_events={}, freelist={} pages ({} B), auto_vacuum={}",
+            db_bytes,
+            stats.sessions_count,
+            stats.messages_count,
+            stats.runs_count,
+            stats.run_events_count,
+            stats.freelist_pages,
+            stats.free_bytes,
+            stats.auto_vacuum
+        );
+
+        if preview_only {
+            if !retention.has_any_cutoff() {
+                println!(
+                    "  [dry-run] No retention cutoffs configured in config.yaml (storage.retention)."
+                );
+            } else {
+                let plan = store.preview_retention(&retention, now)?;
+                println!(
+                    "  [dry-run] Would delete: {} sessions ({} archived, {} inactive), {} messages, {} run_events, {} upload files (retention.enabled={})",
+                    plan.sessions_deleted,
+                    plan.archived_sessions,
+                    plan.inactive_sessions,
+                    plan.messages_deleted,
+                    plan.run_events_deleted,
+                    plan.attachment_files.len(),
+                    retention.enabled
+                );
+            }
+            continue;
+        }
+
+        let mut upload_freed_bytes = 0u64;
+        let mut applied_outcome = None;
+        if apply {
+            if !retention.has_any_cutoff() {
+                println!(
+                    "  [apply] No retention cutoffs configured in config.yaml (storage.retention); nothing to delete."
+                );
+            } else {
+                let outcome = store.apply_retention(&retention, now)?;
+                let uploads_dir = layout.uploads_dir();
+                for name in &outcome.attachment_files {
+                    let p = uploads_dir.join(name);
+                    if let Ok(meta) = std::fs::metadata(&p) {
+                        upload_freed_bytes = upload_freed_bytes.saturating_add(meta.len());
+                    }
+                    let _ = std::fs::remove_file(p);
+                }
+                println!(
+                    "  [apply] Deleted: {} sessions ({} archived, {} inactive), {} messages, {} run_events, {} upload files ({} B)",
+                    outcome.sessions_deleted,
+                    outcome.archived_sessions,
+                    outcome.inactive_sessions,
+                    outcome.messages_deleted,
+                    outcome.run_events_deleted,
+                    outcome.attachment_files.len(),
+                    upload_freed_bytes
+                );
+                applied_outcome = Some(outcome);
+            }
+        }
+
+        let mut vacuum_freed_bytes = 0u64;
+        if vacuum {
+            let vac = store.vacuum_free_pages(0, false)?;
+            store.checkpoint_wal_passive()?;
+            vacuum_freed_bytes = vac.freed_bytes;
+            tracing::info!(
+                event = "storage.vacuum.completed",
+                profile = %slug,
+                mode = vac.mode,
+                pages_freed = vac.pages_freed,
+                freed_bytes = vac.freed_bytes,
+                duration_ms = vac.duration_ms,
+                "storage.vacuum.completed"
+            );
+            println!(
+                "  [vacuum] mode={}, pages_freed={}, freed_bytes={} B, duration={} ms",
+                vac.mode, vac.pages_freed, vac.freed_bytes, vac.duration_ms
+            );
+        }
+
+        if let Some(outcome) = applied_outcome
+            && !outcome.is_empty()
+        {
+            tracing::info!(
+                event = "storage.retention.removed",
+                profile = %slug,
+                sessions = outcome.sessions_deleted,
+                messages = outcome.messages_deleted,
+                run_events = outcome.run_events_deleted,
+                run_events_days = ?retention.run_events_days,
+                freed_bytes = upload_freed_bytes.saturating_add(vacuum_freed_bytes),
+                "storage.retention.removed"
+            );
+        }
     }
 
     Ok(())

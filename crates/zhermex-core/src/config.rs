@@ -58,6 +58,53 @@ impl Default for UploadsConfig {
     }
 }
 
+/// SQLite storage retention & compaction settings (`config.yaml` -> `storage`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// One-shot migration of legacy `auto_vacuum = NONE` databases to
+    /// `INCREMENTAL` on open (runs a single `VACUUM`). Enabled by default;
+    /// set to `false` to skip automatic migration.
+    pub auto_vacuum_migrate: bool,
+    pub retention: RetentionConfig,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            auto_vacuum_migrate: true,
+            retention: RetentionConfig::default(),
+        }
+    }
+}
+
+/// Opt-in retention policy for per-profile `state.db` (disabled by default).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct RetentionConfig {
+    /// Master switch; disabled by default so existing instances keep all history.
+    pub enabled: bool,
+    /// Delete archived sessions whose `updated_at` is older than N days.
+    pub archived_sessions_days: Option<u32>,
+    /// Delete non-archived sessions inactive (`updated_at`) for N days.
+    pub inactive_sessions_days: Option<u32>,
+    /// Purge `run_events` of finished runs older than N days (keeps `runs` and
+    /// `tool_executions` intact for usage analytics).
+    pub run_events_days: Option<u32>,
+    /// Run `incremental_vacuum` (or full `VACUUM` if `auto_vacuum = 0`) during
+    /// maintenance passes once freelist pages cross the reclaim threshold.
+    pub vacuum: bool,
+}
+
+impl RetentionConfig {
+    /// True if at least one retention cutoff is configured.
+    pub fn has_any_cutoff(&self) -> bool {
+        self.archived_sessions_days.is_some()
+            || self.inactive_sessions_days.is_some()
+            || self.run_events_days.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct GlobalConfig {
@@ -66,6 +113,7 @@ pub struct GlobalConfig {
     pub notifiers: BTreeMap<String, NotifierConfig>,
     pub observability: ObservabilityConfig,
     pub uploads: UploadsConfig,
+    pub storage: StorageConfig,
 }
 
 impl Default for GlobalConfig {
@@ -87,6 +135,7 @@ impl Default for GlobalConfig {
             notifiers: BTreeMap::new(),
             observability: ObservabilityConfig::default(),
             uploads: UploadsConfig::default(),
+            storage: StorageConfig::default(),
         }
     }
 }
@@ -856,5 +905,34 @@ uploads:
         let backup_path = backup.expect("expected backup path on overwrite");
         assert!(backup_path.is_file());
         assert!(backup_path.starts_with(&backup_dir));
+    }
+
+    #[test]
+    fn storage_retention_defaults_disabled_and_parses_yaml() {
+        let def = GlobalConfig::default();
+        assert!(def.storage.auto_vacuum_migrate);
+        assert!(!def.storage.retention.enabled);
+        assert_eq!(def.storage.retention.archived_sessions_days, None);
+        assert_eq!(def.storage.retention.inactive_sessions_days, None);
+        assert_eq!(def.storage.retention.run_events_days, None);
+        assert!(!def.storage.retention.vacuum);
+
+        let yaml = r#"
+storage:
+  auto_vacuum_migrate: false
+  retention:
+    enabled: true
+    archived_sessions_days: 30
+    inactive_sessions_days: 90
+    run_events_days: 7
+    vacuum: true
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert!(!parsed.storage.auto_vacuum_migrate);
+        assert!(parsed.storage.retention.enabled);
+        assert_eq!(parsed.storage.retention.archived_sessions_days, Some(30));
+        assert_eq!(parsed.storage.retention.inactive_sessions_days, Some(90));
+        assert_eq!(parsed.storage.retention.run_events_days, Some(7));
+        assert!(parsed.storage.retention.vacuum);
     }
 }

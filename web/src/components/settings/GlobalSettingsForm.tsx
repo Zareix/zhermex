@@ -37,7 +37,9 @@ import {
   type NotifierConfig,
   type OtlpProtocol,
   type ProviderConfig,
+  type StorageConfig,
   type UploadsConfig,
+  DEFAULT_STORAGE_CONFIG,
   DEFAULT_UPLOADS_CONFIG,
 } from "@/lib/api"
 
@@ -92,6 +94,12 @@ interface GlobalFormValues {
   otlpServiceName: string
   otlpCaptureContent: boolean
   otlpHeaders: EnvRow[]
+  storageAutoVacuumMigrate: boolean
+  retentionEnabled: boolean
+  retentionArchivedDays: string
+  retentionInactiveDays: string
+  retentionRunEventsDays: string
+  retentionVacuum: boolean
 }
 
 function uploadsToFormValues(
@@ -123,8 +131,31 @@ function formValuesToUploads(v: GlobalFormValues): UploadsConfig {
   }
 }
 
+function parseOptionalDays(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n < 0) return null
+  return Math.floor(n)
+}
+
+function formValuesToStorage(v: GlobalFormValues): StorageConfig {
+  return {
+    auto_vacuum_migrate: v.storageAutoVacuumMigrate,
+    retention: {
+      enabled: v.retentionEnabled,
+      archived_sessions_days: parseOptionalDays(v.retentionArchivedDays),
+      inactive_sessions_days: parseOptionalDays(v.retentionInactiveDays),
+      run_events_days: parseOptionalDays(v.retentionRunEventsDays),
+      vacuum: v.retentionVacuum,
+    },
+  }
+}
+
 function globalToFormValues(g: GlobalConfig): GlobalFormValues {
   const { otlp } = g.observability
+  const storage = g.storage ?? DEFAULT_STORAGE_CONFIG
+  const { retention } = storage
   return {
     bind: g.server.bind,
     cookieSecure: g.server.cookie_secure,
@@ -150,6 +181,15 @@ function globalToFormValues(g: GlobalConfig): GlobalFormValues {
     otlpServiceName: otlp.service_name,
     otlpCaptureContent: otlp.capture_content,
     otlpHeaders: Object.entries(otlp.headers).map(([key, value]) => ({ key, value })),
+    storageAutoVacuumMigrate: storage.auto_vacuum_migrate,
+    retentionEnabled: retention.enabled,
+    retentionArchivedDays:
+      retention.archived_sessions_days != null ? String(retention.archived_sessions_days) : "",
+    retentionInactiveDays:
+      retention.inactive_sessions_days != null ? String(retention.inactive_sessions_days) : "",
+    retentionRunEventsDays:
+      retention.run_events_days != null ? String(retention.run_events_days) : "",
+    retentionVacuum: retention.vacuum,
   }
 }
 
@@ -195,6 +235,7 @@ function formValuesToGlobal(v: GlobalFormValues, base: GlobalConfig): GlobalConf
     providers,
     notifiers,
     uploads: formValuesToUploads(v),
+    storage: formValuesToStorage(v),
     observability: {
       otlp: {
         enabled: v.otlpEnabled,
@@ -910,6 +951,140 @@ export function GlobalSettingsForm({
                 </div>
               )}
             </form.Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* Storage & Retention */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Storage & Retention</CardTitle>
+          <CardDescription>
+            Opt-in SQLite retention for per-profile <code>state.db</code> (disabled by default).
+            Purged messages are removed from full-text search; usage analytics (<code>runs</code>{" "}
+            and <code>tool_executions</code>) are kept when only pruning <code>run_events</code>.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <form.Field name="retentionEnabled">
+              {(field) => (
+                <Field orientation="horizontal" className="items-center justify-between">
+                  <FieldContent>
+                    <FieldLabel htmlFor="retention-enabled">Enable automatic retention</FieldLabel>
+                    <FieldDescription>
+                      Runs during the 5-minute maintenance pass. Never touches active runs.
+                    </FieldDescription>
+                  </FieldContent>
+                  <Switch
+                    id="retention-enabled"
+                    checked={field.state.value}
+                    onCheckedChange={(checked) => field.handleChange(checked)}
+                  />
+                </Field>
+              )}
+            </form.Field>
+
+            <div className="grid gap-4 sm:grid-cols-3">
+              <form.Field name="retentionArchivedDays">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="retention-archived-days">
+                      Archived sessions (days)
+                    </FieldLabel>
+                    <Input
+                      id="retention-archived-days"
+                      type="number"
+                      min={0}
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="Keep forever"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+
+              <form.Field name="retentionInactiveDays">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="retention-inactive-days">
+                      Inactive sessions (days)
+                    </FieldLabel>
+                    <Input
+                      id="retention-inactive-days"
+                      type="number"
+                      min={0}
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="Keep forever"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+
+              <form.Field name="retentionRunEventsDays">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="retention-run-events-days">
+                      Finished run events (days)
+                    </FieldLabel>
+                    <Input
+                      id="retention-run-events-days"
+                      type="number"
+                      min={0}
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="Keep forever"
+                      className="font-mono"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Field name="retentionVacuum">
+                {(field) => (
+                  <Field orientation="horizontal" className="items-center justify-between">
+                    <FieldContent>
+                      <FieldLabel htmlFor="retention-vacuum">
+                        Reclaim free pages (vacuum)
+                      </FieldLabel>
+                      <FieldDescription>
+                        Runs incremental vacuum when freelist exceeds 256 pages (~1 MiB).
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      id="retention-vacuum"
+                      checked={field.state.value}
+                      onCheckedChange={(checked) => field.handleChange(checked)}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+
+              <form.Field name="storageAutoVacuumMigrate">
+                {(field) => (
+                  <Field orientation="horizontal" className="items-center justify-between">
+                    <FieldContent>
+                      <FieldLabel htmlFor="storage-autovacuum-migrate">
+                        Auto-migrate to incremental vacuum
+                      </FieldLabel>
+                      <FieldDescription>
+                        One-shot VACUUM when opening legacy databases without incremental vacuum.
+                      </FieldDescription>
+                    </FieldContent>
+                    <Switch
+                      id="storage-autovacuum-migrate"
+                      checked={field.state.value}
+                      onCheckedChange={(checked) => field.handleChange(checked)}
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
           </FieldGroup>
         </CardContent>
       </Card>

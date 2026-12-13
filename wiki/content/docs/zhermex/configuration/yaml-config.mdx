@@ -18,6 +18,15 @@ server:
   session_ttl_days: 30
   log_format: compact # compact (default) | json
 
+storage:
+  auto_vacuum_migrate: true # one-shot migration of legacy DBs to auto_vacuum=INCREMENTAL
+  retention:
+    enabled: false # opt-in (disabled by default)
+    archived_sessions_days: null # delete archived sessions older than N days
+    inactive_sessions_days: null # delete non-archived sessions inactive for N days
+    run_events_days: null # purge run_events of finished runs older than N days (keeps usage stats)
+    vacuum: false # reclaim free pages during maintenance when freelist > 256 pages (~1 MiB)
+
 providers:
   opencode_go:
     kind: openai_compat

@@ -279,12 +279,37 @@ export interface AttachmentRecord {
   url: string
 }
 
+export interface RetentionConfig {
+  enabled: boolean
+  archived_sessions_days: number | null
+  inactive_sessions_days: number | null
+  run_events_days: number | null
+  vacuum: boolean
+}
+
+export interface StorageConfig {
+  auto_vacuum_migrate: boolean
+  retention: RetentionConfig
+}
+
+export const DEFAULT_STORAGE_CONFIG: StorageConfig = {
+  auto_vacuum_migrate: true,
+  retention: {
+    enabled: false,
+    archived_sessions_days: null,
+    inactive_sessions_days: null,
+    run_events_days: null,
+    vacuum: false,
+  },
+}
+
 export interface GlobalConfig {
   server: ServerConfig
   providers: Record<string, ProviderConfig>
   notifiers: Record<string, NotifierConfig>
   observability: ObservabilityConfig
   uploads?: UploadsConfig
+  storage?: StorageConfig
 }
 
 export interface UsageTotals {
@@ -394,6 +419,9 @@ export interface StorageHealthSummary {
   profile_sessions_count: number
   profile_messages_count: number
   profile_runs_count: number
+  run_events_count?: number
+  freelist_pages?: number
+  free_bytes?: number
 }
 
 export interface ScheduledCronItem {

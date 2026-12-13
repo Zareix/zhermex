@@ -3759,6 +3759,7 @@ name = "zhermex-cli"
 version = "1.8.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "libmimalloc-sys",
  "mimalloc",

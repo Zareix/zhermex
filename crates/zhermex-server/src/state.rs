@@ -5,7 +5,7 @@ use std::time::Instant;
 use chrono::{Duration as ChronoDuration, Utc};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
-use zhermex_core::config::ProviderConfig;
+use zhermex_core::config::{ProviderConfig, RetentionConfig};
 use zhermex_core::traits::LlmProvider;
 use zhermex_core::{GlobalConfig, HomeLayout, Result, ZhermexError};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
@@ -13,6 +13,10 @@ use zhermex_tools::mcp::McpClientManager;
 
 use crate::crons::CronEngine;
 use crate::runs::RunManager;
+
+/// Minimum freelist pages (~1 MiB at 4 KiB pages) before automatic maintenance
+/// runs `incremental_vacuum` / `VACUUM`, avoiding work on nearly-compact DBs.
+const AUTO_VACUUM_MIN_FREELIST_PAGES: u64 = 256;
 
 /// Cached LLM provider instances: reused `reqwest` connection pools and
 /// preserved `models_cache` across turns. Keyed by provider name, storing
@@ -107,7 +111,12 @@ impl AppState {
     pub fn ensure_profile_on_disk(&self, slug: &str) -> Result<ProfileStore> {
         let layout = self.home.profile(slug)?;
         layout.ensure_initialized()?;
-        ProfileStore::open(&layout.state_db_path())
+        let auto_vacuum_migrate = self
+            .config
+            .try_read()
+            .map(|c| c.storage.auto_vacuum_migrate)
+            .unwrap_or(true);
+        ProfileStore::open_with_options(&layout.state_db_path(), auto_vacuum_migrate)
     }
 
     /// Returns the cached provider for `provider_name`, rebuilding it when the
@@ -150,7 +159,8 @@ impl AppState {
     }
 
     /// One maintenance pass: reap idle MCP clients, prune idle SSE channels,
-    /// prune expired sessions / orphan uploads and checkpoint the WALs.
+    /// prune expired sessions / orphan uploads, apply opt-in storage retention
+    /// + vacuum, and checkpoint the WALs.
     pub(crate) async fn run_maintenance_pass(&self) {
         let reaped = self
             .mcp_manager
@@ -164,8 +174,25 @@ impl AppState {
             tracing::debug!(count = pruned_channels, "pruned idle session channels");
         }
 
+        let retention = self.config.read().await.storage.retention;
+        if retention.enabled
+            && let Ok(profiles) = self.global_store.list_all_profiles()
+        {
+            // Ensure dormant profiles with an existing state.db are also maintained.
+            for profile in profiles {
+                if let Ok(layout) = self.home.profile(&profile.slug)
+                    && layout.state_db_path().is_file()
+                {
+                    let _ = self.profile_store(&profile.slug).await;
+                }
+            }
+        }
+
         for (slug, store) in self.loaded_profile_stores().await {
             self.prune_orphan_uploads(&slug, &store).await;
+            if retention.enabled {
+                self.run_profile_retention(&slug, &store, retention).await;
+            }
             if let Err(err) = tokio::task::spawn_blocking({
                 let store = store.clone();
                 move || store.checkpoint_wal_passive()
@@ -190,6 +217,94 @@ impl AppState {
 
         if let Some(reclaim) = self.memory_reclaim {
             let _ = tokio::task::spawn_blocking(reclaim).await;
+        }
+    }
+
+    async fn run_profile_retention(
+        &self,
+        slug: &str,
+        store: &ProfileStore,
+        retention: RetentionConfig,
+    ) {
+        let mut upload_freed_bytes = 0u64;
+        let outcome = if retention.has_any_cutoff() {
+            match tokio::task::spawn_blocking({
+                let store = store.clone();
+                move || store.apply_retention(&retention, Utc::now())
+            })
+            .await
+            {
+                Ok(Ok(outcome)) => {
+                    if !outcome.attachment_files.is_empty()
+                        && let Ok(layout) = self.home.profile(slug)
+                    {
+                        let uploads_dir = layout.uploads_dir();
+                        for name in &outcome.attachment_files {
+                            let p = uploads_dir.join(name);
+                            if let Ok(meta) = tokio::fs::metadata(&p).await {
+                                upload_freed_bytes = upload_freed_bytes.saturating_add(meta.len());
+                            }
+                            let _ = tokio::fs::remove_file(p).await;
+                        }
+                    }
+                    Some(outcome)
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, profile = %slug, "storage retention failed");
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(error = ?err, profile = %slug, "storage retention task failed");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let mut vacuum_freed_bytes = 0u64;
+        if retention.vacuum {
+            match tokio::task::spawn_blocking({
+                let store = store.clone();
+                move || store.vacuum_free_pages(AUTO_VACUUM_MIN_FREELIST_PAGES, false)
+            })
+            .await
+            {
+                Ok(Ok(vac)) if vac.ran => {
+                    vacuum_freed_bytes = vac.freed_bytes;
+                    tracing::info!(
+                        event = "storage.vacuum.completed",
+                        profile = %slug,
+                        mode = vac.mode,
+                        pages_freed = vac.pages_freed,
+                        freed_bytes = vac.freed_bytes,
+                        duration_ms = vac.duration_ms,
+                        "storage.vacuum.completed"
+                    );
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, profile = %slug, "storage vacuum failed");
+                }
+                Err(err) => {
+                    tracing::warn!(error = ?err, profile = %slug, "storage vacuum task failed");
+                }
+            }
+        }
+
+        if let Some(outcome) = outcome
+            && !outcome.is_empty()
+        {
+            tracing::info!(
+                event = "storage.retention.removed",
+                profile = %slug,
+                sessions = outcome.sessions_deleted,
+                messages = outcome.messages_deleted,
+                run_events = outcome.run_events_deleted,
+                run_events_days = ?retention.run_events_days,
+                freed_bytes = upload_freed_bytes.saturating_add(vacuum_freed_bytes),
+                "storage.retention.removed"
+            );
         }
     }
 
@@ -255,5 +370,37 @@ mod tests {
         state.run_maintenance_pass().await;
 
         assert!(RECLAIM_CALLS.load(Ordering::SeqCst) > before);
+    }
+
+    #[tokio::test]
+    async fn maintenance_pass_respects_opt_in_retention() {
+        let dir = tempdir().unwrap();
+        let state = AppState::init(HomeLayout::from_root(dir.path())).unwrap();
+        let store = state.profile_store("default").await.unwrap();
+        let session = store.create_session("Old archived", "chat").unwrap();
+        store
+            .update_session(&session.id, None, Some(true), None)
+            .unwrap();
+
+        // Configure 0-day cutoff while keeping `enabled: false` (default opt-in).
+        {
+            let mut cfg = state.config.write().await;
+            cfg.storage.retention.enabled = false;
+            cfg.storage.retention.archived_sessions_days = Some(0);
+        }
+        state.run_maintenance_pass().await;
+        assert!(
+            store.get_session(&session.id).unwrap().is_some(),
+            "retention must not delete anything while enabled=false"
+        );
+
+        // Opt-in enabled -> deletes the archived session on the next pass.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        {
+            let mut cfg = state.config.write().await;
+            cfg.storage.retention.enabled = true;
+        }
+        state.run_maintenance_pass().await;
+        assert!(store.get_session(&session.id).unwrap().is_none());
     }
 }

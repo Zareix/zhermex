@@ -122,6 +122,13 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | `skill.deleted` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`) |
 | `memory.updated` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `target` (`memory` \| `user` \| `soul`), `chars`, `actor` (`api` \| `tool`) |
 
+### Stockage & Maintenance SQLite
+
+| Événement | Niveau | Champs spécifiques |
+| --- | --- | --- |
+| `storage.retention.removed` | `info` | `profile`, `sessions`, `messages`, `run_events`, `run_events_days`, `freed_bytes` |
+| `storage.vacuum.completed` | `info` | `profile`, `mode` (`auto_vacuum_migrate` \| `incremental` \| `full`), `pages_freed`, `freed_bytes`, `duration_ms` |
+
 ### Crons
 
 | Événement | Niveau | Champs spécifiques |

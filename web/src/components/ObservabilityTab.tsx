@@ -633,7 +633,16 @@ export function ObservabilityTab() {
                     {formatBytes(health.storage.global_db_bytes)} global.db ·{" "}
                     {formatNumber(health.storage.profile_sessions_count)} sessions ·{" "}
                     {formatNumber(health.storage.profile_messages_count)} msgs
+                    {health.storage.run_events_count != null
+                      ? ` · ${formatNumber(health.storage.run_events_count)} events`
+                      : ""}
                   </p>
+                  {health.storage.free_bytes != null && health.storage.freelist_pages != null && (
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Reclaimable: {formatBytes(health.storage.free_bytes)} (
+                      {formatNumber(health.storage.freelist_pages)} free pages)
+                    </p>
+                  )}
                 </div>
 
                 <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs">

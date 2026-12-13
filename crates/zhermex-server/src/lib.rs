@@ -1882,6 +1882,9 @@ mod tests {
         assert!(details["storage"]["global_db_bytes"].as_u64().unwrap() > 0);
         assert!(details["storage"]["profile_db_bytes"].as_u64().unwrap() > 0);
         assert_eq!(details["storage"]["profile_runs_count"], 1);
+        assert!(details["storage"]["run_events_count"].is_i64());
+        assert!(details["storage"]["freelist_pages"].is_u64());
+        assert!(details["storage"]["free_bytes"].is_u64());
         assert_eq!(details["observability"]["otlp_enabled"], false);
         assert_eq!(details["observability"]["otlp_capture_content"], false);
 
