@@ -7,7 +7,7 @@ struct ZhermexShortcutsProvider: AppShortcutsProvider {
       phrases: [
         "Demander à \(.applicationName)",
         "Poser une question à \(.applicationName)",
-        "Ask \(.applicationName)",
+        "Ask \(.applicationName)"
       ],
       shortTitle: "Demander à Zhermex",
       systemImageName: "brain.head.profile"
@@ -18,7 +18,7 @@ struct ZhermexShortcutsProvider: AppShortcutsProvider {
       phrases: [
         "Nouveau chat dans \(.applicationName)",
         "Ouvrir \(.applicationName)",
-        "New chat in \(.applicationName)",
+        "New chat in \(.applicationName)"
       ],
       shortTitle: "Nouveau chat",
       systemImageName: "square.and.pencil"
@@ -29,7 +29,7 @@ struct ZhermexShortcutsProvider: AppShortcutsProvider {
       phrases: [
         "Ouvrir une session dans \(.applicationName)",
         "Reprendre un chat dans \(.applicationName)",
-        "Open session in \(.applicationName)",
+        "Open session in \(.applicationName)"
       ],
       shortTitle: "Ouvrir une session",
       systemImageName: "bubble.left.and.bubble.right"

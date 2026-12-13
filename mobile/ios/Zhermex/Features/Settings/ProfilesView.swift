@@ -184,7 +184,8 @@ private struct CreateProfileSheet: View {
     isCreating = true
     errorMessage = nil
     do {
-      let created = try await ZhermexAPIClient.shared.createProfile(slug: cleanSlug, displayName: resolvedName)
+      let created = try await ZhermexAPIClient.shared.createProfile(
+        slug: cleanSlug, displayName: resolvedName)
       try await auth.refreshProfiles()
       onCreated(created)
       dismiss()

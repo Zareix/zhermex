@@ -14,7 +14,7 @@ private let safeInlineImageMimes: Set<String> = [
   "image/png",
   "image/jpeg",
   "image/webp",
-  "image/gif",
+  "image/gif"
 ]
 
 /// Same allow-list as the server's `is_safe_inline_image` (`attachments.rs`).

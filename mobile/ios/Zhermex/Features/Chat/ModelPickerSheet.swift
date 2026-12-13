@@ -66,7 +66,7 @@ struct ModelPickerSheet: View {
                   .foregroundStyle(palette.textMuted)
               } else {
                 ForEach(filteredModels) { model in
-                  let title = (model.name?.isEmpty == false) ? model.name! : model.id
+                  let title = model.name.flatMap { $0.isEmpty ? nil : $0 } ?? model.id
                   let subtitle = (model.name != nil && model.name != model.id) ? model.id : providerName
                   modelRow(
                     title: title,

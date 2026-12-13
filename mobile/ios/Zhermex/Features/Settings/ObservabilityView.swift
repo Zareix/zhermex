@@ -15,7 +15,7 @@ struct ObservabilityView: View {
   private let dayOptions: [(label: String, days: Int)] = [
     ("7d", 7),
     ("30d", 30),
-    ("90d", 90),
+    ("90d", 90)
   ]
 
   var body: some View {
@@ -183,7 +183,7 @@ struct ObservabilityView: View {
           }
           .chartForegroundStyleScale([
             "Chat": palette.accent,
-            "Cron": palette.textMuted,
+            "Cron": palette.textMuted
           ])
           .frame(height: 180)
           .padding(.vertical, 6)
@@ -203,7 +203,7 @@ struct ObservabilityView: View {
           }
           .chartForegroundStyleScale([
             "Chat": palette.accent,
-            "Cron": palette.textMuted,
+            "Cron": palette.textMuted
           ])
           .frame(height: 180)
           .padding(.vertical, 6)

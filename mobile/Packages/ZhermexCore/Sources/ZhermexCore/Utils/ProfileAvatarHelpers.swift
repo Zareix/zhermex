@@ -4,7 +4,7 @@ import Foundation
 public let botAvatarTypes: [String] = [
   "clover", "flower", "triangle", "square", "blob", "ghost", "circle", "drop",
   "star", "droid", "mech", "alien", "hexagon", "cat", "cloud", "pill",
-  "pebble", "puddle",
+  "pebble", "puddle"
 ]
 
 /// Per-body-type preset colours (mirrors `bot-avatars` botAvatarPalette).
@@ -26,7 +26,7 @@ public let botAvatarColors: [String: String] = [
   "cloud": "#CFD5E4",
   "pill": "#ACAAF3",
   "pebble": "#ABC793",
-  "puddle": "#EE8BDB",
+  "puddle": "#EE8BDB"
 ]
 
 /// Deterministic avatar for profiles without a custom one: hash the slug into

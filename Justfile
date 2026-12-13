@@ -61,9 +61,33 @@ clean:
     cargo clean
     rm -rf web/dist
 
+# Format Swift sources for mobile (Apple swift-format)
+mobile-fmt:
+    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE swift format format -i -p -r --configuration mobile/.swift-format mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Zhermex
+
+# Check Swift formatting (swift-format) and lint (swift-format lint + SwiftLint)
+mobile-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    CLEAN_ENV=(env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE)
+    SWIFT_DIRS=(mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Zhermex)
+    unformatted=()
+    while IFS= read -r -d '' file; do
+      if ! diff -q "$file" <("${CLEAN_ENV[@]}" swift format format --configuration mobile/.swift-format "$file") >/dev/null; then
+        unformatted+=("$file")
+      fi
+    done < <(find "${SWIFT_DIRS[@]}" -name '*.swift' -print0)
+    if ((${#unformatted[@]} > 0)); then
+      printf 'Unformatted Swift files (run `just mobile-fmt`):\n' >&2
+      printf '  %s\n' "${unformatted[@]}" >&2
+      exit 1
+    fi
+    "${CLEAN_ENV[@]}" swift format lint --strict -p -r --configuration mobile/.swift-format "${SWIFT_DIRS[@]}"
+    (cd mobile && swiftlint lint --strict --config .swiftlint.yml)
+
 # Run Swift unit tests for mobile (ZhermexCore)
 mobile-test:
-    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE swift test --package-path mobile/Packages/ZhermexCore
+    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE swift test --package-path mobile/Packages/ZhermexCore -Xswiftc -warnings-as-errors
 
 # Build native SwiftUI iOS app for simulator (Debug)
 mobile-ios-build:

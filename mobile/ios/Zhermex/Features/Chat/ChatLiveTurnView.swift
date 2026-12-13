@@ -18,8 +18,8 @@ struct ChatLiveTurnView: View {
     let isThinkingActive = store.isRunning && !store.thinkingDone
     let thinkingSubtitle: String? =
       (store.thinkingExpanded || store.thinkingDone) && store.thinkingChars > 0
-        ? "\(store.thinkingChars) chars"
-        : nil
+      ? "\(store.thinkingChars) chars"
+      : nil
 
     VStack(alignment: .leading, spacing: 8) {
       if store.hasThinking {

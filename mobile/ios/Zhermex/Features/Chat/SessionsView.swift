@@ -261,7 +261,8 @@ struct SessionsView: View {
   @ViewBuilder
   private func sessionRow(_ session: SessionListItem, palette: ZhermexPalette) -> some View {
     let owningProfile = profileForSession(session)
-    let profileName = owningProfile?.displayName ?? session.profileSlug ?? auth.activeProfile?.displayName ?? "Zhermex"
+    let profileName =
+      owningProfile?.displayName ?? session.profileSlug ?? auth.activeProfile?.displayName ?? "Zhermex"
     let subtitle = sessionSubtitle(session, profileName: profileName)
     let title = session.title.isEmpty ? "Untitled session" : session.title
     let state = avatarState(for: session)

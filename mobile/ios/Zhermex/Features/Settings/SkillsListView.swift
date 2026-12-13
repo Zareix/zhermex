@@ -121,7 +121,9 @@ struct SkillsListView: View {
         }
       }
     } message: { skill in
-      Text("Delete \"\(skill.name.isEmpty ? skill.slug : skill.name)\" (\(skill.slug))? This removes SKILL.md from this profile.")
+      Text(
+        "Delete \"\(skill.name.isEmpty ? skill.slug : skill.name)\" (\(skill.slug))? This removes SKILL.md from this profile."
+      )
     }
   }
 

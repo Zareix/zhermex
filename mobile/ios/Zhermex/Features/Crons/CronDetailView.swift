@@ -89,7 +89,8 @@ struct CronDetailView: View {
             )
           }
 
-          LabeledContent("Next Run", value: CronFormatters.formatDate(cron.nextRunAt, timeZoneId: cron.timezone))
+          LabeledContent(
+            "Next Run", value: CronFormatters.formatDate(cron.nextRunAt, timeZoneId: cron.timezone))
 
           if let lastRunAt = cron.lastRunAt {
             LabeledContent("Last Run", value: CronFormatters.formatDate(lastRunAt, timeZoneId: cron.timezone))

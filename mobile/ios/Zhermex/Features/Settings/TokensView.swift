@@ -157,7 +157,9 @@ struct TokensView: View {
         }
       }
     } message: { token in
-      Text("Revoke \"\(token.label.isEmpty ? "Session token" : token.label)\"? Any client using it will immediately lose access.")
+      Text(
+        "Revoke \"\(token.label.isEmpty ? "Session token" : token.label)\"? Any client using it will immediately lose access."
+      )
     }
   }
 

@@ -33,7 +33,15 @@ struct ChatView: View {
     let navTitle = controller.resolvedTitle(fallback: route.title)
 
     Group {
-      if controller.showGreeting {
+      if route.sessionId != nil && controller.session == nil && controller.error == nil {
+        VStack(spacing: 8) {
+          ProgressView()
+          Text("Syncing messages from Zhermex…")
+            .font(.footnote)
+            .foregroundStyle(palette.textMuted)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if controller.showGreeting {
         greetingView(palette: palette)
       } else {
         timelineView(palette: palette)
@@ -209,21 +217,16 @@ struct ChatView: View {
             }
           }
 
-          if controller.isLoading && controller.messages.isEmpty {
-            VStack(spacing: 8) {
-              ProgressView()
-              Text("Syncing messages from Zhermex…")
-                .font(.footnote)
-                .foregroundStyle(palette.textMuted)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 48)
-          } else if controller.messages.isEmpty && !controller.showLiveAssistant {
+          if controller.messages.isEmpty && !controller.showLiveAssistant {
             VStack(spacing: 6) {
-              Text(controller.sessionId != nil ? "Send a message to start this conversation." : "Ask anything — detached agent runs stream live over SSE.")
-                .font(.subheadline)
-                .foregroundStyle(palette.textMuted)
-                .multilineTextAlignment(.center)
+              Text(
+                controller.sessionId != nil
+                  ? "Send a message to start this conversation."
+                  : "Ask anything — detached agent runs stream live over SSE."
+              )
+              .font(.subheadline)
+              .foregroundStyle(palette.textMuted)
+              .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 48)
@@ -648,11 +651,12 @@ final class ChatSessionController {
     pendingModelOverride = route.modelOverride
     isLoading = route.sessionId != nil
 
-    await loadConfig()
-
     if let sid = route.sessionId {
-      await loadSessionDetail(id: sid, scrollToBottom: true)
+      async let configTask: Void = loadConfig()
+      async let sessionTask: Void = loadSessionDetail(id: sid)
+      _ = await (configTask, sessionTask)
     } else {
+      await loadConfig()
       let prompt = route.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       if !prompt.isEmpty {
         if route.autoSend {
@@ -724,7 +728,8 @@ final class ChatSessionController {
         supportsVision = nil
         return
       }
-      let modelsRes = try await ZhermexAPIClient.shared.listProviderModels(provider: resolvedCfg.profile.model.provider)
+      let modelsRes = try await ZhermexAPIClient.shared.listProviderModels(
+        provider: resolvedCfg.profile.model.provider)
       if modelsRes.supported {
         supportsVision = modelsRes.models.first(where: { $0.id == model })?.supportsVision
       } else {
@@ -735,7 +740,7 @@ final class ChatSessionController {
     }
   }
 
-  private func loadSessionDetail(id: String, scrollToBottom: Bool) async {
+  private func loadSessionDetail(id: String) async {
     isLoading = true
     defer { isLoading = false }
 
@@ -755,9 +760,6 @@ final class ChatSessionController {
       error = nil
 
       ensureStreamConnected(sessionId: id, afterSeq: detail.latestSeq)
-      if scrollToBottom {
-        forceScrollTrigger += 1
-      }
       await refreshVisionCapability(modelOverride: detail.session.modelOverride)
     } catch {
       self.error = formatNetworkError(error)
@@ -873,7 +875,7 @@ final class ChatSessionController {
   ) async {
     let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
     let uploaded = attachments.compactMap(\.uploadedRecord)
-    guard (!trimmed.isEmpty || !uploaded.isEmpty), !isSending else { return }
+    guard !trimmed.isEmpty || !uploaded.isEmpty, !isSending else { return }
 
     let parts = buildContentParts(text: trimmed, records: uploaded)
     let previousDraft = draftText
@@ -1031,9 +1033,11 @@ final class ChatSessionController {
   func handleCapturedImage(_ image: UIImage, prefix: String = "photo") {
     let pixelCount = Int(image.size.width * image.scale * image.size.height * image.scale)
     if pixelCount <= 2_500_000, let png = image.pngData() {
-      enqueueAttachment(data: png, filename: "\(prefix)-\(timestampLabel()).png", mimeType: "image/png", isImage: true)
+      enqueueAttachment(
+        data: png, filename: "\(prefix)-\(timestampLabel()).png", mimeType: "image/png", isImage: true)
     } else if let jpeg = image.jpegData(compressionQuality: 0.9) {
-      enqueueAttachment(data: jpeg, filename: "\(prefix)-\(timestampLabel()).jpg", mimeType: "image/jpeg", isImage: true)
+      enqueueAttachment(
+        data: jpeg, filename: "\(prefix)-\(timestampLabel()).jpg", mimeType: "image/jpeg", isImage: true)
     } else {
       attachmentNotice = "Unable to encode image."
     }

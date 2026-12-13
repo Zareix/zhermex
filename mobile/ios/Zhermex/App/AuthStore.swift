@@ -144,13 +144,10 @@ final class AuthStore {
 
     let savedSlug = settings.getProfileSlug()
     let matched =
-      (savedSlug.flatMap { slug in profileList.first(where: { $0.slug == slug }) })
+      savedSlug.flatMap { slug in profileList.first(where: { $0.slug == slug }) }
       ?? me.activeProfile
-      ?? profileList.first
 
-    if let matched {
-      settings.setProfileSlug(matched.slug)
-    }
+    settings.setProfileSlug(matched.slug)
     settings.setServerUrl(normalized)
 
     serverUrl = normalized

@@ -71,7 +71,8 @@ struct ZhermexSessionQuery: EntityStringQuery, Sendable {
 
     let recent = (try? await client.listSessions(limit: 40)) ?? []
     let lowered = trimmed.lowercased()
-    var results = recent
+    var results =
+      recent
       .filter { $0.title.lowercased().contains(lowered) }
       .map(Self.mapSession)
 

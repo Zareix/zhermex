@@ -81,7 +81,8 @@ struct McpView: View {
                   .foregroundStyle(palette.error)
                   .padding(8)
                   .frame(maxWidth: .infinity, alignment: .leading)
-                  .background(palette.error.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                  .background(
+                    palette.error.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
               }
             }
             .padding(.vertical, 2)

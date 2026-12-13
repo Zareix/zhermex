@@ -278,7 +278,7 @@ nonisolated struct ZhermexIntentClient: Sendable {
     guard let http = response as? HTTPURLResponse else {
       throw ZhermexIntentError.invalidResponse
     }
-    guard (200 ..< 300).contains(http.statusCode) else {
+    guard (200..<300).contains(http.statusCode) else {
       throw ZhermexIntentError.httpError(
         status: http.statusCode,
         message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
@@ -387,7 +387,8 @@ nonisolated struct ZhermexIntentClient: Sendable {
 
   private func extractAssistantReply(from messages: [MessageDTO], runId: String) -> String? {
     let runAssistantMessages = messages.filter { $0.role == "assistant" && $0.runId == runId }
-    let candidates = runAssistantMessages.isEmpty
+    let candidates =
+      runAssistantMessages.isEmpty
       ? messages.filter { $0.role == "assistant" }
       : runAssistantMessages
 
@@ -440,7 +441,7 @@ nonisolated struct ZhermexIntentClient: Sendable {
     guard let http = response as? HTTPURLResponse else {
       throw ZhermexIntentError.invalidResponse
     }
-    guard (200 ..< 300).contains(http.statusCode) else {
+    guard (200..<300).contains(http.statusCode) else {
       let message =
         (try? JSONDecoder().decode(ServerErrorEnvelope.self, from: data).error)
         ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
@@ -478,8 +479,8 @@ nonisolated struct ZhermexIntentClient: Sendable {
   }
 }
 
-private extension String {
-  nonisolated var nonEmpty: String? {
+extension String {
+  fileprivate nonisolated var nonEmpty: String? {
     isEmpty ? nil : self
   }
 }

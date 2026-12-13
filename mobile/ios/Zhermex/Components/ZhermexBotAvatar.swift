@@ -62,6 +62,8 @@ struct ZhermexBotAvatar: View {
       jump: Self.calmJump
     )
     .frame(width: size, height: size)
+    // BotAvatarsKit attaches `.onTapGesture` unconditionally even when `interactive == false`.
+    .allowsHitTesting(false)
   }
 
   private func mappedShading(_ raw: String?) -> BotAvatarShading {

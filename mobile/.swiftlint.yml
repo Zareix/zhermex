@@ -1,0 +1,62 @@
+included:
+  - Packages/ZhermexCore/Sources
+  - Packages/ZhermexCore/Tests
+  - ios/Zhermex
+
+excluded:
+  - ios/.build
+  - DerivedData
+  - Packages/ZhermexCore/.build
+  - Packages/ZhermexCore/.swiftpm
+
+# Formatting is owned by Apple `swift format` (mobile/.swift-format).
+# Keep SwiftLint focused on semantic, safety, and SwiftUI anti-pattern checks.
+disabled_rules:
+  - closing_brace
+  - closure_parameter_position
+  - colon
+  - comma
+  - cyclomatic_complexity
+  - file_length
+  - function_body_length
+  - function_name_whitespace
+  - function_parameter_count
+  - identifier_name
+  - implicit_optional_initialization
+  - large_tuple
+  - line_length
+  - multiple_closures_with_trailing_closure
+  - nesting
+  - opening_brace
+  - optional_data_string_conversion
+  - return_arrow_whitespace
+  - statement_position
+  - todo
+  - trailing_comma
+  - trailing_newline
+  - trailing_whitespace
+  - type_body_length
+  - vertical_parameter_alignment
+  - vertical_whitespace
+
+opt_in_rules:
+  - contains_over_filter_count
+  - contains_over_first_not_nil
+  - first_where
+  - force_unwrapping
+  - identical_operands
+  - implicitly_unwrapped_optional
+  - last_where
+  - private_over_fileprivate
+  - reduce_boolean
+  - redundant_nil_coalescing
+  - toggle_bool
+  - unneeded_override
+  - unowned_variable_capture
+  - weak_delegate
+
+force_cast: error
+force_try: error
+force_unwrapping: error
+implicitly_unwrapped_optional: warning
+duplicate_imports: error

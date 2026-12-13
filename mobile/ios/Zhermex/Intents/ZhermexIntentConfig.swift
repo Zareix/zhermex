@@ -54,7 +54,7 @@ nonisolated struct ZhermexIntentConfig: Sendable {
       kSecAttrService: keychainService,
       kSecAttrAccount: account,
       kSecReturnData: true,
-      kSecMatchLimit: kSecMatchLimitOne,
+      kSecMatchLimit: kSecMatchLimitOne
     ]
 
     var item: CFTypeRef?
@@ -94,11 +94,11 @@ nonisolated enum ZhermexIntentError: Error, CustomLocalizedStringResourceConvert
       return "L'URL du serveur Zhermex configurée est invalide."
     case .emptyPrompt:
       return "Le message envoyé à Zhermex ne peut pas être vide."
-    case let .httpError(status, message):
+    case .httpError(let status, let message):
       return "Erreur serveur Zhermex (HTTP \(status)) : \(message)"
     case .invalidResponse:
       return "Réponse inattendue du serveur Zhermex."
-    case let .runFailed(message):
+    case .runFailed(let message):
       return "Échec de l'exécution Zhermex : \(message)"
     case .runCancelled:
       return "L'exécution Zhermex a été annulée."

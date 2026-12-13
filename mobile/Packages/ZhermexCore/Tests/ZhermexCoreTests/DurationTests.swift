@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import ZhermexCore
 
 @Suite("DurationFormatting")
@@ -59,14 +60,14 @@ struct DurationTests {
       makeMessage(id: "u2", role: .user, runId: "r2"),
       makeMessage(id: "a3", role: .assistant, runId: "r2"),
       makeMessage(id: "u3", role: .user, runId: "r3"),
-      makeMessage(id: "a4", role: .assistant, runId: "r3"),
+      makeMessage(id: "a4", role: .assistant, runId: "r3")
     ]
 
     let labels = turnDurationLabelsByMessage(
       runs: [
         makeRun(id: "r1", status: "completed", durationMs: 42_000),
         makeRun(id: "r2", status: "cancelled", durationMs: 3_000),
-        makeRun(id: "r3", status: "failed", durationMs: 1_000),
+        makeRun(id: "r3", status: "failed", durationMs: 1_000)
       ],
       messages: messages,
       activeRunId: nil,
@@ -87,13 +88,13 @@ struct DurationTests {
       makeMessage(id: "t1", role: .tool, runId: "r1"),
       makeMessage(id: "a2", role: .assistant, runId: "r1"),
       makeMessage(id: "u2", role: .user, runId: "r2"),
-      makeMessage(id: "a3", role: .assistant, runId: "r2"),
+      makeMessage(id: "a3", role: .assistant, runId: "r2")
     ]
 
     let duringActive = turnDurationLabelsByMessage(
       runs: [
         makeRun(id: "r1", status: "completed", durationMs: 42_000),
-        makeRun(id: "r2", status: "running", durationMs: nil),
+        makeRun(id: "r2", status: "running", durationMs: nil)
       ],
       messages: messages,
       activeRunId: "r2",
@@ -104,7 +105,7 @@ struct DurationTests {
     let afterCompletion = turnDurationLabelsByMessage(
       runs: [
         makeRun(id: "r1", status: "completed", durationMs: 42_000),
-        makeRun(id: "r2", status: "running", durationMs: nil),
+        makeRun(id: "r2", status: "running", durationMs: nil)
       ],
       messages: messages,
       activeRunId: nil,

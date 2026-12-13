@@ -47,7 +47,8 @@ struct NotificationsView: View {
           }
           LabeledContent("Cron Failure Alert") {
             Text(config.profile.notifications.onCronFailure ? "On" : "Off")
-              .foregroundStyle(config.profile.notifications.onCronFailure ? palette.success : palette.textMuted)
+              .foregroundStyle(
+                config.profile.notifications.onCronFailure ? palette.success : palette.textMuted)
           }
         }
 

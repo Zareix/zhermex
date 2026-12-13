@@ -2,15 +2,15 @@ import SwiftUI
 import ZhermexCore
 
 private let defaultSkillTemplate = """
----
-name: my-skill
-description: Describe when the agent should use this skill.
----
+  ---
+  name: my-skill
+  description: Describe when the agent should use this skill.
+  ---
 
-# Instructions
+  # Instructions
 
-Add clear step-by-step instructions here.
-"""
+  Add clear step-by-step instructions here.
+  """
 
 struct SkillEditorView: View {
   let slug: String?

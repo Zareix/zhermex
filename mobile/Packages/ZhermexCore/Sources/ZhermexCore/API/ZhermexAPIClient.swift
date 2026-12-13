@@ -150,7 +150,8 @@ public func formatNetworkError(_ error: Error) -> String {
   {
     return String(raw[range]).trimmingCharacters(in: .whitespacesAndNewlines)
   }
-  let firstLine = raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
+  let firstLine =
+    raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
   if firstLine.count > 120 {
     return "\(firstLine.prefix(117))…"
   }
@@ -286,7 +287,8 @@ public final class ZhermexAPIClient: Sendable {
     try await request(path: "/sessions/search?q=\(encodeQueryValue(query))&limit=\(limit)")
   }
 
-  public func createSession(title: String? = nil, modelOverride: String? = nil) async throws -> SessionRecord {
+  public func createSession(title: String? = nil, modelOverride: String? = nil) async throws -> SessionRecord
+  {
     try await request(
       path: "/sessions",
       method: "POST",
@@ -497,11 +499,13 @@ public final class ZhermexAPIClient: Sendable {
       urlRequest.setValue(resolvedProfile, forHTTPHeaderField: "X-Zhermex-Profile")
     }
 
-    let safeFilename = filename
+    let safeFilename =
+      filename
       .replacingOccurrences(of: "\"", with: "_")
       .replacingOccurrences(of: "\r", with: "")
       .replacingOccurrences(of: "\n", with: "")
-    let resolvedMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let resolvedMime =
+      mimeType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? "application/octet-stream"
       : mimeType
 
@@ -875,8 +879,8 @@ private struct PutContentRequest: Encodable {
   let content: String
 }
 
-private extension Data {
-  mutating func appendString(_ string: String) {
+extension Data {
+  fileprivate mutating func appendString(_ string: String) {
     if let data = string.data(using: .utf8) {
       append(data)
     }

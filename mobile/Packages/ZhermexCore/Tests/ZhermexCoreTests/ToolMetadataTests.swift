@@ -1,4 +1,5 @@
 import Testing
+
 @testable import ZhermexCore
 
 @Suite("ToolMetadata")
@@ -24,9 +25,9 @@ struct ToolMetadataTests {
         role: .assistant,
         parts: [
           .toolCall(id: "tc_1", name: "terminal", arguments: .object(["command": .string("ls")])),
-          .toolCall(id: "tc_2", name: "read_file", arguments: .object(["path": .string("README.md")])),
+          .toolCall(id: "tc_2", name: "read_file", arguments: .object(["path": .string("README.md")]))
         ]
-      ),
+      )
     ]
 
     let liveCalls = [
@@ -50,7 +51,7 @@ struct ToolMetadataTests {
         arguments: .object(["pattern": .string("foo")]),
         output: "",
         status: .running
-      ),
+      )
     ]
 
     let committedIds = collectCommittedToolCallIds(messages)
@@ -83,7 +84,7 @@ struct ToolMetadataTests {
   func resolvesCommittedToolCallsPriority() {
     let persistedResults: [String: ToolResultEntry] = [
       "tc_1": ToolResultEntry(content: "persisted output", isError: false),
-      "tc_err": ToolResultEntry(content: "boom", isError: true),
+      "tc_err": ToolResultEntry(content: "boom", isError: true)
     ]
 
     let liveById: [String: LiveToolCall] = [
@@ -107,7 +108,7 @@ struct ToolMetadataTests {
         arguments: .object(["path": .string("a.txt")]),
         output: "hi",
         status: .done
-      ),
+      )
     ]
 
     #expect(

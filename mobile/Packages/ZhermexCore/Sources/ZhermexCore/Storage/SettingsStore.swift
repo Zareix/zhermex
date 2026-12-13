@@ -73,8 +73,9 @@ public final class SettingsStore: @unchecked Sendable {
   public func getProfileSlug() -> String? {
     lock.lock()
     defer { lock.unlock() }
-    guard let slug = defaults.string(forKey: Keys.profileSlug)?
-      .trimmingCharacters(in: .whitespacesAndNewlines),
+    guard
+      let slug = defaults.string(forKey: Keys.profileSlug)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
       !slug.isEmpty
     else {
       return nil
@@ -164,10 +165,12 @@ public final class SettingsStore: @unchecked Sendable {
 
   public func getToken() -> String? {
     do {
-      guard let value = try KeychainStore.getString(
-        service: KeychainStore.service,
-        account: KeychainStore.tokenAccount
-      ), !value.isEmpty else {
+      guard
+        let value = try KeychainStore.getString(
+          service: KeychainStore.service,
+          account: KeychainStore.tokenAccount
+        ), !value.isEmpty
+      else {
         return nil
       }
       return value

@@ -33,7 +33,7 @@ public enum KeychainStore: Sendable {
       kSecAttrService: service,
       kSecAttrAccount: account,
       kSecReturnData: true,
-      kSecMatchLimit: kSecMatchLimitOne,
+      kSecMatchLimit: kSecMatchLimitOne
     ]
 
     var item: CFTypeRef?
@@ -61,11 +61,11 @@ public enum KeychainStore: Sendable {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
-      kSecAttrAccount: account,
+      kSecAttrAccount: account
     ]
     let attributesToUpdate: [CFString: Any] = [
       kSecValueData: data,
-      kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     ]
 
     let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
@@ -101,7 +101,7 @@ public enum KeychainStore: Sendable {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
-      kSecAttrAccount: account,
+      kSecAttrAccount: account
     ]
 
     let status = SecItemDelete(query as CFDictionary)

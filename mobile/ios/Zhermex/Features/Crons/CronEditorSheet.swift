@@ -13,7 +13,7 @@ private let schedulePresets: [SchedulePreset] = [
   SchedulePreset(label: "Daily 08:00", expression: "0 8 * * *"),
   SchedulePreset(label: "Daily 09:00", expression: "0 9 * * *"),
   SchedulePreset(label: "Weekdays 09:00", expression: "0 9 * * 1-5"),
-  SchedulePreset(label: "Weekly Mon 09:00", expression: "0 9 * * 1"),
+  SchedulePreset(label: "Weekly Mon 09:00", expression: "0 9 * * 1")
 ]
 
 struct CronEditorSheet: View {

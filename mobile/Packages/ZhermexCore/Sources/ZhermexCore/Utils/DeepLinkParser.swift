@@ -44,7 +44,8 @@ public enum DeepLinkParser: Sendable {
       queryPart = ""
     }
 
-    let segments = pathPart
+    let segments =
+      pathPart
       .split(separator: "/", omittingEmptySubsequences: false)
       .map { safeDecode(String($0)).trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }

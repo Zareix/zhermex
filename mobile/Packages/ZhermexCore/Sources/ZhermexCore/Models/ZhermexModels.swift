@@ -1308,7 +1308,8 @@ public struct SessionEvent: Codable, Sendable, Equatable {
       try container.encode("context_compacted", forKey: .type)
       try container.encode(compactedMessages, forKey: .compactedMessages)
       try container.encode(summaryChars, forKey: .summaryChars)
-    case .sessionUpdated(let targetSessionId, let title, let archived, let modelOverride, let hasModelOverride):
+    case .sessionUpdated(
+      let targetSessionId, let title, let archived, let modelOverride, let hasModelOverride):
       try container.encode("session_updated", forKey: .type)
       try container.encode(targetSessionId, forKey: .targetSessionId)
       try container.encodeIfPresent(title, forKey: .title)

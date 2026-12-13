@@ -15,8 +15,10 @@ Native iOS 26+ SwiftUI client written in Swift 6 (`SWIFT_DEFAULT_ACTOR_ISOLATION
 ## Commands
 
 ```bash
-just mobile-test         # Run ZhermexCore Swift Testing suite
-just mobile-ios-build    # Build Debug for iOS Simulator
-just mobile-ios-release  # Build Release for iOS Simulator
+just mobile-fmt          # Format Swift sources with Apple swift-format (mobile/.swift-format)
+just mobile-check        # Verify swift-format + swift-format lint + SwiftLint (--strict)
+just mobile-test         # Run ZhermexCore Swift Testing suite (-warnings-as-errors)
+just mobile-ios-build    # Build Debug for iOS Simulator (SWIFT_TREAT_WARNINGS_AS_ERRORS=YES)
+just mobile-ios-release  # Build Release for iOS Simulator (SWIFT_TREAT_WARNINGS_AS_ERRORS=YES)
 just mobile-open         # Open Zhermex.xcodeproj in Xcode
 ```
