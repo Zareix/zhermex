@@ -1,0 +1,1191 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import ZhermexCore
+
+struct ChatView: View {
+  let route: ChatRoute
+
+  @Environment(AuthStore.self) private var auth
+  @Environment(AppRouter.self) private var router
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var controller = ChatSessionController()
+
+  @State private var showSessionActions = false
+  @State private var showModelPicker = false
+  @State private var showSendChoice = false
+  @State private var showAttachmentPicker = false
+  @State private var showPhotosPicker = false
+  @State private var selectedPhotoItems: [PhotosPickerItem] = []
+  @State private var showFileImporter = false
+  @State private var showCamera = false
+  @State private var previewAttachment: AttachmentPreviewItem?
+  @State private var isFollowingBottom = true
+  @State private var isNearBottom = true
+  @State private var isUserScrolling = false
+
+  var body: some View {
+    let palette = ZhermexPalette.forScheme(colorScheme)
+    let navTitle = controller.resolvedTitle(fallback: route.title)
+
+    Group {
+      if controller.showGreeting {
+        greetingView(palette: palette)
+      } else {
+        timelineView(palette: palette)
+      }
+    }
+    .background(palette.background.ignoresSafeArea())
+    .navigationTitle(navTitle)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
+    .toolbar {
+      if controller.sessionId != nil {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            showSessionActions = true
+          } label: {
+            Image(systemName: "ellipsis.circle")
+          }
+          .accessibilityLabel("Session options")
+        }
+      }
+    }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      composerDock(palette: palette)
+    }
+    .task(id: route.nonce) {
+      await controller.configure(route: route, router: router, onSessionDeleted: { dismiss() })
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase == .active {
+        controller.handleForegroundResume()
+      }
+    }
+    .onDisappear {
+      controller.cleanup()
+    }
+    .sheet(isPresented: $showSessionActions) {
+      if let sid = controller.sessionId {
+        SessionActionsSheet(
+          sessionId: sid,
+          initialTitle: controller.resolvedTitle(fallback: "Chat"),
+          currentModelOverride: controller.activeModel,
+          onTitleChanged: { nextTitle in
+            controller.applyLocalTitleUpdate(nextTitle)
+          },
+          onModelChanged: { nextModel in
+            controller.applyLocalModelUpdate(nextModel)
+          },
+          onCompacted: {
+            Task { await controller.refreshMessages() }
+          },
+          onDeleted: {
+            dismiss()
+          }
+        )
+      }
+    }
+    .sheet(isPresented: $showModelPicker) {
+      ModelPickerSheet(
+        sessionId: controller.sessionId,
+        currentModel: controller.activeModel
+      ) { selectedModel in
+        controller.applyLocalModelUpdate(selectedModel)
+      }
+    }
+    .sheet(isPresented: $showSendChoice) {
+      SendChoiceSheet { choice in
+        Task {
+          switch choice {
+          case .steer:
+            await controller.sendDraft(steerIfRunning: true)
+          case .queue:
+            await controller.queueDraft()
+          }
+        }
+      }
+    }
+    .sheet(isPresented: $showAttachmentPicker) {
+      AttachmentPickerSheet(
+        supportsVision: controller.supportsVision,
+        hasVisionFallback: controller.hasVisionFallback,
+        hasClipboardContent: controller.hasClipboardAttachmentContent()
+      ) { action in
+        switch action {
+        case .photoLibrary:
+          showPhotosPicker = true
+        case .camera:
+          showCamera = true
+        case .files:
+          showFileImporter = true
+        case .pasteClipboard:
+          controller.pasteFromClipboard()
+        }
+      }
+    }
+    .photosPicker(
+      isPresented: $showPhotosPicker,
+      selection: $selectedPhotoItems,
+      maxSelectionCount: max(1, controller.remainingAttachmentSlots),
+      matching: .images
+    )
+    .onChange(of: selectedPhotoItems) { _, items in
+      guard !items.isEmpty else { return }
+      selectedPhotoItems = []
+      Task { await controller.handlePickedPhotos(items) }
+    }
+    .fileImporter(
+      isPresented: $showFileImporter,
+      allowedContentTypes: [.item],
+      allowsMultipleSelection: true
+    ) { result in
+      switch result {
+      case .success(let urls):
+        Task { await controller.handleImportedFiles(urls) }
+      case .failure(let err):
+        controller.attachmentNotice = formatNetworkError(err)
+      }
+    }
+    .fullScreenCover(isPresented: $showCamera) {
+      CameraCaptureView { image in
+        if let image {
+          controller.handleCapturedImage(image)
+        }
+      }
+      .ignoresSafeArea()
+    }
+    .sheet(item: $previewAttachment) { item in
+      AttachmentPreviewSheet(item: item)
+    }
+  }
+
+  // MARK: - Subviews
+
+  @ViewBuilder
+  private func greetingView(palette: ZhermexPalette) -> some View {
+    VStack(spacing: 12) {
+      ZhermexBotAvatar(profile: auth.activeProfile, size: 72)
+      Text("Zhermex")
+        .font(.largeTitle.weight(.semibold))
+        .foregroundStyle(palette.text)
+      Text("Ask anything and zhermex will get it done.")
+        .font(.subheadline)
+        .foregroundStyle(palette.textMuted)
+        .multilineTextAlignment(.center)
+    }
+    .padding(.horizontal, 28)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .contentShape(Rectangle())
+    .onTapGesture {
+      dismissKeyboard()
+    }
+  }
+
+  @ViewBuilder
+  private func timelineView(palette: ZhermexPalette) -> some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 14) {
+          if let summary = controller.session?.summary, !summary.isEmpty {
+            LocalCollapsibleBlock(
+              title: "Compacted conversation summary",
+              subtitle: "context",
+              statusColor: palette.accent
+            ) {
+              Image(systemName: "text.justify.left")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textMuted)
+            } content: {
+              Text(summary)
+                .font(.footnote)
+                .foregroundStyle(palette.textMuted)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
+
+          if controller.isLoading && controller.messages.isEmpty {
+            VStack(spacing: 8) {
+              ProgressView()
+              Text("Syncing messages from Zhermex…")
+                .font(.footnote)
+                .foregroundStyle(palette.textMuted)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+          } else if controller.messages.isEmpty && !controller.showLiveAssistant {
+            VStack(spacing: 6) {
+              Text(controller.sessionId != nil ? "Send a message to start this conversation." : "Ask anything — detached agent runs stream live over SSE.")
+                .font(.subheadline)
+                .foregroundStyle(palette.textMuted)
+                .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 48)
+          } else {
+            let lastAssistantId = controller.messages.last(where: { $0.role == .assistant })?.id
+            ForEach(controller.messages) { msg in
+              ChatMessageRow(
+                message: msg,
+                toolResults: controller.toolResults,
+                streamStore: controller.streamStore,
+                profile: auth.activeProfile,
+                isLatestAssistant: msg.id == lastAssistantId && !controller.streamStore.isRunning,
+                durationLabel: controller.durationLabels[msg.id],
+                onPreviewAttachment: { item in
+                  previewAttachment = item
+                }
+              )
+            }
+          }
+
+          if controller.showLiveAssistant {
+            ChatLiveTurnView(
+              store: controller.streamStore,
+              committedToolCallIds: controller.committedToolCallIds,
+              profile: auth.activeProfile
+            )
+          }
+
+          if let activeError = controller.error ?? controller.streamStore.error, !activeError.isEmpty {
+            Text(activeError)
+              .font(.footnote)
+              .foregroundStyle(palette.error)
+              .textSelection(.enabled)
+              .padding(12)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                  .strokeBorder(palette.error, lineWidth: 1)
+              )
+          }
+
+          Color.clear
+            .frame(height: 4)
+            .id("bottom-anchor")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+      }
+      .defaultScrollAnchor(.bottom)
+      .scrollDismissesKeyboard(.interactively)
+      .onScrollPhaseChange { _, newPhase in
+        let userActive = newPhase == .interacting || newPhase == .decelerating
+        isUserScrolling = userActive
+        if userActive && !isNearBottom {
+          isFollowingBottom = false
+        }
+      }
+      .onScrollGeometryChange(for: Bool.self) { geo in
+        let distanceFromBottom = geo.contentSize.height - geo.visibleRect.maxY
+        return geo.contentSize.height <= geo.visibleRect.height + 24 || distanceFromBottom <= 64
+      } action: { _, nearBottom in
+        isNearBottom = nearBottom
+        if nearBottom {
+          isFollowingBottom = true
+        } else if isUserScrolling {
+          isFollowingBottom = false
+        }
+      }
+      .onChange(of: controller.forceScrollTrigger) { _, _ in
+        isFollowingBottom = true
+        isNearBottom = true
+        withAnimation(.easeOut(duration: 0.2)) {
+          proxy.scrollTo("bottom-anchor", anchor: .bottom)
+        }
+      }
+      .onChange(of: controller.scrollTrigger) { _, _ in
+        guard isFollowingBottom else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+          proxy.scrollTo("bottom-anchor", anchor: .bottom)
+        }
+      }
+      .onChange(of: controller.streamStore.text.count) { _, _ in
+        guard isFollowingBottom else { return }
+        proxy.scrollTo("bottom-anchor", anchor: .bottom)
+      }
+      .onChange(of: controller.streamStore.toolCalls.count) { _, _ in
+        guard isFollowingBottom else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+          proxy.scrollTo("bottom-anchor", anchor: .bottom)
+        }
+      }
+      .onChange(of: controller.streamStore.hasThinking) { _, _ in
+        guard isFollowingBottom else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+          proxy.scrollTo("bottom-anchor", anchor: .bottom)
+        }
+      }
+      .overlay(alignment: .bottom) {
+        if !isNearBottom {
+          followBottomButton(palette: palette) {
+            isFollowingBottom = true
+            isNearBottom = true
+            withAnimation(.snappy(duration: 0.25)) {
+              proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            }
+          }
+          .padding(.bottom, 10)
+          .transition(.scale(scale: 0.85).combined(with: .opacity))
+        }
+      }
+      .animation(.snappy(duration: 0.2), value: isNearBottom)
+    }
+  }
+
+  @ViewBuilder
+  private func followBottomButton(palette: ZhermexPalette, action: @escaping () -> Void) -> some View {
+    let isStreaming = controller.streamStore.isRunning
+    Button(action: action) {
+      if isStreaming {
+        HStack(spacing: 6) {
+          Image(systemName: "arrow.down")
+            .font(.footnote.weight(.semibold))
+          Text("Follow")
+            .font(.footnote.weight(.semibold))
+        }
+        .foregroundStyle(palette.text)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glassEffect(.regular.interactive(), in: .capsule)
+      } else {
+        Image(systemName: "arrow.down")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(palette.text)
+          .frame(width: 38, height: 38)
+          .glassEffect(.regular.interactive(), in: .circle)
+      }
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(isStreaming ? "Resume following thread" : "Scroll to bottom")
+  }
+
+  @ViewBuilder
+  private func composerDock(palette: ZhermexPalette) -> some View {
+    VStack(spacing: 8) {
+      if !controller.queuedMessages.isEmpty {
+        queuedBar(palette: palette)
+      }
+
+      if let notice = controller.attachmentNotice, !notice.isEmpty {
+        HStack(spacing: 8) {
+          Text(notice)
+            .font(.caption)
+            .foregroundStyle(palette.error)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Button {
+            controller.attachmentNotice = nil
+          } label: {
+            Image(systemName: "xmark")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(palette.textMuted)
+          }
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(palette.error, lineWidth: 1)
+        )
+      }
+
+      ChatComposerView(
+        text: $controller.draftText,
+        draftAttachments: controller.draftAttachments,
+        modelLabel: controller.activeModel ?? controller.defaultModelLabel,
+        statusColor: statusDotColor(palette: palette),
+        isRunning: controller.isRunActive,
+        isSending: controller.isSending,
+        canSend: controller.canSend,
+        onTapAttach: {
+          dismissKeyboard()
+          showAttachmentPicker = true
+        },
+        onTapModel: {
+          dismissKeyboard()
+          showModelPicker = true
+        },
+        onRemoveAttachment: { localId in
+          controller.removeDraftAttachment(localId: localId)
+        },
+        onPreviewAttachment: { item in
+          previewAttachment = AttachmentPreviewItem(
+            id: item.localId,
+            remoteId: item.uploadedRecord?.id,
+            localData: item.data,
+            filename: item.filename,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+            isImage: item.isImage
+          )
+        },
+        onSend: {
+          if controller.isRunActive {
+            showSendChoice = true
+          } else {
+            Task { await controller.sendDraft(steerIfRunning: false) }
+          }
+        },
+        onStop: {
+          Task { await controller.cancelActiveRun() }
+        }
+      )
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 4)
+    .padding(.bottom, 8)
+  }
+
+  @ViewBuilder
+  private func queuedBar(palette: ZhermexPalette) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Label("Queued (\(controller.queuedMessages.count))", systemImage: "tray.full")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(palette.textMuted)
+        Spacer()
+        if !controller.streamStore.isRunning {
+          Button("Send now") {
+            Task { await controller.drainQueue() }
+          }
+          .font(.caption.weight(.semibold))
+        }
+      }
+
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          ForEach(controller.queuedMessages) { item in
+            HStack(spacing: 6) {
+              Text(queuedPreview(item))
+                .font(.caption)
+                .foregroundStyle(palette.text)
+                .lineLimit(1)
+                .frame(maxWidth: 160)
+              Button {
+                Task { await controller.removeQueuedMessage(item.id) }
+              } label: {
+                Image(systemName: "xmark")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(palette.textMuted)
+              }
+              .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(palette.surfaceMuted, in: Capsule())
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(palette.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(palette.border, lineWidth: 1)
+    )
+  }
+
+  private func statusDotColor(palette: ZhermexPalette) -> Color {
+    if controller.sessionId == nil { return palette.textMuted }
+    if controller.streamStore.isRunning { return palette.warning }
+    if controller.streamStore.connected { return palette.success }
+    return palette.textMuted
+  }
+
+  private func queuedPreview(_ q: QueuedMessageRecord) -> String {
+    let text = q.parts.compactMap { part in
+      if case .text(let s) = part { return s }
+      return nil
+    }
+    .joined(separator: " ")
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let attCount = q.parts.filter {
+      if case .attachment = $0 { return true }
+      return false
+    }.count
+
+    var segments: [String] = []
+    if attCount > 0 { segments.append("📎 \(attCount)") }
+    if !text.isEmpty { segments.append(text) }
+    return segments.isEmpty ? "(empty)" : segments.joined(separator: " · ")
+  }
+
+  private func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+  }
+}
+
+// MARK: - Controller
+
+@Observable
+final class ChatSessionController {
+  var sessionId: String?
+  var session: SessionRecord?
+  var messages: [MessageRecord] = []
+  var runs: [RunRecord] = []
+  var queuedMessages: [QueuedMessageRecord] = []
+
+  var draftText = ""
+  var draftAttachments: [DraftAttachment] = []
+  var attachmentNotice: String?
+
+  var defaultModelLabel = "Default model"
+  var pendingModelOverride: String?
+  var supportsVision: Bool?
+  var hasVisionFallback = false
+
+  var isLoading = false
+  var isSending = false
+  var error: String?
+  var scrollTrigger = 0
+  var forceScrollTrigger = 0
+
+  let streamStore = SessionStreamStore()
+  private var streamClient: SessionStreamClient?
+  private var router: AppRouter?
+  private var onSessionDeleted: (() -> Void)?
+  private var handledNonce: String?
+  private var refetchTask: Task<Void, Never>?
+
+  private var maxFileBytes = AttachmentDefaults.maxFileBytes
+  private var maxFilesPerMessage = AttachmentDefaults.maxFilesPerMessage
+  private var maxMessageTotalBytes = AttachmentDefaults.maxMessageTotalBytes
+
+  var activeModel: String? {
+    session?.modelOverride ?? pendingModelOverride
+  }
+
+  var isRunActive: Bool {
+    streamStore.isRunning && streamStore.activeRunId != nil
+  }
+
+  var showLiveAssistant: Bool {
+    streamStore.isRunning || streamStore.hasLiveContent
+  }
+
+  var showGreeting: Bool {
+    sessionId == nil
+      && !isLoading
+      && messages.isEmpty
+      && !showLiveAssistant
+      && (error ?? streamStore.error) == nil
+  }
+
+  var canSend: Bool {
+    let hasText = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let hasReadyAttachment = draftAttachments.contains { $0.uploadedRecord != nil }
+    let isUploading = draftAttachments.contains(where: \.isUploading)
+    return !isSending && !isUploading && (hasText || hasReadyAttachment)
+  }
+
+  var remainingAttachmentSlots: Int {
+    max(0, maxFilesPerMessage - draftAttachments.count)
+  }
+
+  var committedToolCallIds: Set<String> {
+    collectCommittedToolCallIds(messages)
+  }
+
+  var toolResults: [String: ToolResultEntry] {
+    var map: [String: ToolResultEntry] = [:]
+    for msg in messages where msg.role == .tool {
+      for part in msg.parts {
+        if case .toolResult(let callId, let content, let isError) = part {
+          map[callId] = ToolResultEntry(content: content, isError: isError)
+        }
+      }
+    }
+    return map
+  }
+
+  var durationLabels: [String: String] {
+    turnDurationLabelsByMessage(
+      runs: runs,
+      messages: messages,
+      activeRunId: streamStore.isRunning ? streamStore.activeRunId : nil,
+      lastCompletion: streamStore.lastCompletion
+    )
+  }
+
+  func resolvedTitle(fallback: String) -> String {
+    if let title = session?.title, !title.isEmpty {
+      return title
+    }
+    return fallback
+  }
+
+  // MARK: - Lifecycle & Configuration
+
+  func configure(
+    route: ChatRoute,
+    router: AppRouter,
+    onSessionDeleted: @escaping () -> Void
+  ) async {
+    self.router = router
+    self.onSessionDeleted = onSessionDeleted
+
+    guard handledNonce != route.nonce else { return }
+    handledNonce = route.nonce
+
+    cleanupStreamOnly()
+
+    sessionId = route.sessionId
+    session = nil
+    messages = []
+    runs = []
+    queuedMessages = []
+    error = nil
+    pendingModelOverride = route.modelOverride
+    isLoading = route.sessionId != nil
+
+    await loadConfig()
+
+    if let sid = route.sessionId {
+      await loadSessionDetail(id: sid, scrollToBottom: true)
+    } else {
+      let prompt = route.initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if !prompt.isEmpty {
+        if route.autoSend {
+          draftText = ""
+          await sendContent(rawText: prompt, attachments: [], steerIfRunning: false)
+        } else {
+          draftText = prompt
+        }
+      } else {
+        draftText = ""
+      }
+    }
+  }
+
+  func handleForegroundResume() {
+    streamClient?.reconnectNow()
+    if sessionId != nil {
+      Task { await refreshMessages() }
+    }
+  }
+
+  func cleanup() {
+    cleanupStreamOnly()
+    for draft in draftAttachments {
+      if let record = draft.uploadedRecord {
+        Task { try? await ZhermexAPIClient.shared.deleteAttachment(id: record.id) }
+      }
+    }
+    draftAttachments.removeAll()
+  }
+
+  private func cleanupStreamOnly() {
+    refetchTask?.cancel()
+    refetchTask = nil
+    streamClient?.disconnect()
+    streamClient = nil
+    streamStore.dispose()
+    streamStore.reset()
+  }
+
+  // MARK: - Session Loading & Stream
+
+  private func loadConfig() async {
+    do {
+      let cfg = try await ZhermexAPIClient.shared.getConfig()
+      defaultModelLabel = cfg.profile.model.name
+      if let uploads = cfg.global?.uploads {
+        maxFileBytes = uploads.maxFileBytes
+        maxFilesPerMessage = uploads.maxFilesPerMessage
+        maxMessageTotalBytes = uploads.maxMessageTotalBytes
+      }
+      hasVisionFallback = cfg.profile.visionModel != nil
+      await refreshVisionCapability(cfg: cfg, modelOverride: activeModel)
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private func refreshVisionCapability(cfg: ConfigFullResponse? = nil, modelOverride: String?) async {
+    do {
+      let resolvedCfg: ConfigFullResponse
+      if let cfg {
+        resolvedCfg = cfg
+      } else {
+        resolvedCfg = try await ZhermexAPIClient.shared.getConfig()
+      }
+      let model = modelOverride ?? resolvedCfg.profile.model.name
+      guard !model.isEmpty else {
+        supportsVision = nil
+        return
+      }
+      let modelsRes = try await ZhermexAPIClient.shared.listProviderModels(provider: resolvedCfg.profile.model.provider)
+      if modelsRes.supported {
+        supportsVision = modelsRes.models.first(where: { $0.id == model })?.supportsVision
+      } else {
+        supportsVision = nil
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private func loadSessionDetail(id: String, scrollToBottom: Bool) async {
+    isLoading = true
+    defer { isLoading = false }
+
+    do {
+      async let detailTask = ZhermexAPIClient.shared.getSession(id: id)
+      async let queueTask = fetchQueue(for: id)
+      let detail = try await detailTask
+      _ = await queueTask
+
+      session = detail.session
+      pendingModelOverride = detail.session.modelOverride
+      messages = detail.messages
+      runs = detail.runs ?? []
+      SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)
+      streamStore.syncFromActiveRun(detail.activeRun)
+      streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
+      error = nil
+
+      ensureStreamConnected(sessionId: id, afterSeq: detail.latestSeq)
+      if scrollToBottom {
+        forceScrollTrigger += 1
+      }
+      await refreshVisionCapability(modelOverride: detail.session.modelOverride)
+    } catch {
+      self.error = formatNetworkError(error)
+    }
+  }
+
+  func refreshMessages() async {
+    guard let id = sessionId else { return }
+    await fetchQueue(for: id)
+    do {
+      let detail = try await ZhermexAPIClient.shared.getSession(id: id)
+      session = detail.session
+      pendingModelOverride = detail.session.modelOverride
+      messages = detail.messages
+      runs = detail.runs ?? []
+      SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)
+      streamClient?.updateCursor(afterSeq: detail.latestSeq)
+      streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
+    } catch {
+      // Preserve current timeline on transient refresh failure.
+    }
+  }
+
+  private func fetchQueue(for id: String) async {
+    do {
+      queuedMessages = try await ZhermexAPIClient.shared.getSessionQueue(sessionId: id)
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private func ensureStreamConnected(sessionId id: String, afterSeq: Int) {
+    if let existing = streamClient {
+      existing.updateCursor(afterSeq: afterSeq)
+      return
+    }
+
+    let initialCursor = max(SettingsStore.shared.getSessionLastSeq(id), afterSeq)
+    let config = SessionStreamConfig(
+      baseUrl: SettingsStore.shared.getServerUrl(),
+      token: SettingsStore.shared.getToken(),
+      profileSlug: SettingsStore.shared.getProfileSlug(),
+      initialAfterSeq: initialCursor,
+      onSeqAdvanced: { @Sendable seq in
+        SettingsStore.shared.setSessionLastSeq(id, seq: seq)
+      },
+      onUnauthorized: { @Sendable in
+        ZhermexAPIClient.shared.reportUnauthorized()
+      },
+      onApplyResult: { [weak self] result in
+        self?.handleStreamEffects(result, for: id)
+      }
+    )
+
+    let client = SessionStreamClient(sessionId: id, store: streamStore, config: config)
+    streamClient = client
+    client.connect()
+  }
+
+  private func handleStreamEffects(_ result: SessionEventApplyResult, for sid: String) {
+    if result.onMessageCommitted {
+      scheduleDebouncedRefresh()
+    }
+    if result.onQueueChanged {
+      Task { await fetchQueue(for: sid) }
+    }
+    if let updated = result.sessionUpdated, updated.targetSessionId == sid {
+      if let title = updated.title {
+        session?.title = title
+      }
+      if updated.hasModelOverride {
+        session?.modelOverride = updated.modelOverride
+        pendingModelOverride = updated.modelOverride
+      }
+      router?.notifySessionsChanged()
+    }
+    if let deletedId = result.sessionDeleted, deletedId == sid {
+      router?.notifySessionsChanged()
+      onSessionDeleted?()
+    }
+    if result.onRunSettled {
+      refetchTask?.cancel()
+      refetchTask = nil
+      Task {
+        await refreshMessages()
+        streamStore.clearSettledLive()
+        router?.notifySessionsChanged()
+      }
+    }
+  }
+
+  private func scheduleDebouncedRefresh() {
+    refetchTask?.cancel()
+    refetchTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(250))
+      guard !Task.isCancelled else { return }
+      await self?.refreshMessages()
+      self?.scrollTrigger += 1
+    }
+  }
+
+  // MARK: - Sending, Steering, Queueing, Cancelling
+
+  func sendDraft(steerIfRunning: Bool) async {
+    let ready = draftAttachments.filter { $0.uploadedRecord != nil }
+    await sendContent(rawText: draftText, attachments: ready, steerIfRunning: steerIfRunning)
+  }
+
+  private func sendContent(
+    rawText: String,
+    attachments: [DraftAttachment],
+    steerIfRunning: Bool
+  ) async {
+    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let uploaded = attachments.compactMap(\.uploadedRecord)
+    guard (!trimmed.isEmpty || !uploaded.isEmpty), !isSending else { return }
+
+    let parts = buildContentParts(text: trimmed, records: uploaded)
+    let previousDraft = draftText
+    let sentLocalIds = Set(attachments.map(\.localId))
+
+    isSending = true
+    error = nil
+    draftText = ""
+
+    var optimisticId: String?
+    do {
+      let targetSessionId: String
+      if let existing = sessionId {
+        targetSessionId = existing
+      } else {
+        let created = try await ZhermexAPIClient.shared.createSession(
+          title: nil,
+          modelOverride: pendingModelOverride
+        )
+        targetSessionId = created.id
+        session = created
+        sessionId = created.id
+        router?.notifySessionsChanged()
+        ensureStreamConnected(sessionId: created.id, afterSeq: 0)
+      }
+
+      let tempId = "optimistic-\(UUID().uuidString)"
+      optimisticId = tempId
+      messages.append(
+        MessageRecord(
+          id: tempId,
+          sessionId: targetSessionId,
+          runId: nil,
+          role: .user,
+          parts: parts,
+          usage: nil,
+          createdAt: ISO8601DateFormatter().string(from: Date())
+        )
+      )
+      forceScrollTrigger += 1
+
+      if steerIfRunning && isRunActive {
+        _ = try await ZhermexAPIClient.shared.steerSession(
+          sessionId: targetSessionId,
+          content: .parts(parts)
+        )
+      } else {
+        let sent = try await ZhermexAPIClient.shared.sendMessage(
+          sessionId: targetSessionId,
+          content: .parts(parts)
+        )
+        let nowIso = Date().ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        streamStore.seedActiveRun(sent.runId, startedAt: nowIso)
+        streamClient?.setTrackedRunId(sent.runId)
+        router?.notifySessionsChanged()
+      }
+
+      draftAttachments.removeAll { sentLocalIds.contains($0.localId) }
+    } catch {
+      if let optimisticId {
+        messages.removeAll { $0.id == optimisticId }
+      }
+      self.error = formatNetworkError(error)
+      draftText = previousDraft
+    }
+
+    isSending = false
+  }
+
+  func queueDraft() async {
+    guard let sid = sessionId else { return }
+    let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ready = draftAttachments.filter { $0.uploadedRecord != nil }
+    let uploaded = ready.compactMap(\.uploadedRecord)
+    guard !trimmed.isEmpty || !uploaded.isEmpty else { return }
+
+    let parts = buildContentParts(text: trimmed, records: uploaded)
+    let previousDraft = draftText
+    let sentLocalIds = Set(ready.map(\.localId))
+
+    draftText = ""
+    error = nil
+
+    do {
+      _ = try await ZhermexAPIClient.shared.sendMessage(
+        sessionId: sid,
+        content: .parts(parts),
+        queue: true
+      )
+      draftAttachments.removeAll { sentLocalIds.contains($0.localId) }
+      await fetchQueue(for: sid)
+    } catch {
+      self.error = formatNetworkError(error)
+      draftText = previousDraft
+    }
+  }
+
+  func removeQueuedMessage(_ messageId: String) async {
+    guard let sid = sessionId else { return }
+    do {
+      try await ZhermexAPIClient.shared.deleteQueuedMessage(sessionId: sid, messageId: messageId)
+      await fetchQueue(for: sid)
+    } catch {
+      self.error = formatNetworkError(error)
+    }
+  }
+
+  func drainQueue() async {
+    guard let sid = sessionId else { return }
+    do {
+      _ = try await ZhermexAPIClient.shared.drainSessionQueue(sessionId: sid)
+      await fetchQueue(for: sid)
+    } catch {
+      self.error = formatNetworkError(error)
+    }
+  }
+
+  func cancelActiveRun() async {
+    guard let runId = streamStore.activeRunId else { return }
+    do {
+      _ = try await ZhermexAPIClient.shared.cancelRun(runId: runId)
+    } catch {
+      self.error = formatNetworkError(error)
+    }
+  }
+
+  func applyLocalTitleUpdate(_ title: String) {
+    session?.title = title
+  }
+
+  func applyLocalModelUpdate(_ model: String?) {
+    pendingModelOverride = model
+    session?.modelOverride = model
+    Task { await refreshVisionCapability(modelOverride: model) }
+  }
+
+  // MARK: - Attachments
+
+  func hasClipboardAttachmentContent() -> Bool {
+    UIPasteboard.general.hasImages || UIPasteboard.general.hasStrings
+  }
+
+  func pasteFromClipboard() {
+    if let image = UIPasteboard.general.image {
+      handleCapturedImage(image, prefix: "clipboard")
+      return
+    }
+    if let str = UIPasteboard.general.string, !str.isEmpty {
+      draftText += str
+      return
+    }
+    attachmentNotice = "Nothing in clipboard to attach."
+  }
+
+  func handleCapturedImage(_ image: UIImage, prefix: String = "photo") {
+    let pixelCount = Int(image.size.width * image.scale * image.size.height * image.scale)
+    if pixelCount <= 2_500_000, let png = image.pngData() {
+      enqueueAttachment(data: png, filename: "\(prefix)-\(timestampLabel()).png", mimeType: "image/png", isImage: true)
+    } else if let jpeg = image.jpegData(compressionQuality: 0.9) {
+      enqueueAttachment(data: jpeg, filename: "\(prefix)-\(timestampLabel()).jpg", mimeType: "image/jpeg", isImage: true)
+    } else {
+      attachmentNotice = "Unable to encode image."
+    }
+  }
+
+  func handlePickedPhotos(_ items: [PhotosPickerItem]) async {
+    for item in items {
+      do {
+        guard let rawData = try await item.loadTransferable(type: Data.self) else { continue }
+        let contentType = item.supportedContentTypes.first
+        let rawMime = contentType?.preferredMIMEType ?? "image/jpeg"
+        let ext = contentType?.preferredFilenameExtension ?? "jpg"
+
+        if isSafeInlineImageMime(rawMime) {
+          enqueueAttachment(
+            data: rawData,
+            filename: "photo-\(timestampLabel()).\(ext)",
+            mimeType: rawMime,
+            isImage: true
+          )
+        } else if let uiImage = UIImage(data: rawData), let jpeg = uiImage.jpegData(compressionQuality: 0.9) {
+          enqueueAttachment(
+            data: jpeg,
+            filename: "photo-\(timestampLabel()).jpg",
+            mimeType: "image/jpeg",
+            isImage: true
+          )
+        }
+      } catch {
+        attachmentNotice = formatNetworkError(error)
+      }
+    }
+  }
+
+  func handleImportedFiles(_ urls: [URL]) async {
+    for url in urls {
+      let didAccess = url.startAccessingSecurityScopedResource()
+      defer {
+        if didAccess { url.stopAccessingSecurityScopedResource() }
+      }
+      do {
+        let data = try Data(contentsOf: url)
+        let filename = url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+
+        if mime.hasPrefix("image/") && !isSafeInlineImageMime(mime),
+          let image = UIImage(data: data),
+          let jpeg = image.jpegData(compressionQuality: 0.9)
+        {
+          let base = (filename as NSString).deletingPathExtension
+          enqueueAttachment(data: jpeg, filename: "\(base).jpg", mimeType: "image/jpeg", isImage: true)
+        } else {
+          enqueueAttachment(
+            data: data,
+            filename: filename,
+            mimeType: mime,
+            isImage: isSafeInlineImageMime(mime)
+          )
+        }
+      } catch {
+        attachmentNotice = formatNetworkError(error)
+      }
+    }
+  }
+
+  func removeDraftAttachment(localId: String) {
+    guard let idx = draftAttachments.firstIndex(where: { $0.localId == localId }) else { return }
+    let removed = draftAttachments.remove(at: idx)
+    attachmentNotice = nil
+    if let record = removed.uploadedRecord {
+      Task { try? await ZhermexAPIClient.shared.deleteAttachment(id: record.id) }
+    }
+  }
+
+  private func enqueueAttachment(data: Data, filename: String, mimeType: String, isImage: Bool) {
+    let visionBlocked = supportsVision == false && !hasVisionFallback
+    if draftAttachments.count >= maxFilesPerMessage {
+      attachmentNotice = "Maximum \(maxFilesPerMessage) attachments per message"
+      return
+    }
+    if data.count > maxFileBytes {
+      attachmentNotice = "\"\(filename)\" exceeds the \(formatBytes(maxFileBytes)) limit"
+      return
+    }
+    let currentBytes = draftAttachments.reduce(0) { $0 + $1.sizeBytes }
+    if currentBytes + data.count > maxMessageTotalBytes {
+      attachmentNotice = "Total attachments exceed \(formatBytes(maxMessageTotalBytes))"
+      return
+    }
+    if isImage && visionBlocked {
+      attachmentNotice = "Current model does not support images"
+      return
+    }
+
+    attachmentNotice = nil
+    let localId = UUID().uuidString
+    draftAttachments.append(
+      DraftAttachment(
+        localId: localId,
+        data: data,
+        filename: filename,
+        mimeType: mimeType,
+        sizeBytes: data.count,
+        isImage: isImage,
+        status: .uploading
+      )
+    )
+
+    Task {
+      do {
+        let record = try await ZhermexAPIClient.shared.uploadAttachment(
+          data: data,
+          filename: filename,
+          mimeType: mimeType,
+          sessionId: sessionId
+        )
+        if let idx = draftAttachments.firstIndex(where: { $0.localId == localId }) {
+          draftAttachments[idx].status = .ready(record)
+        } else {
+          // Removed while uploading: clean up orphan on server.
+          try? await ZhermexAPIClient.shared.deleteAttachment(id: record.id)
+        }
+      } catch {
+        draftAttachments.removeAll { $0.localId == localId }
+        attachmentNotice = formatNetworkError(error)
+      }
+    }
+  }
+
+  private func buildContentParts(text: String, records: [AttachmentUploadResponse]) -> [ContentPart] {
+    var parts: [ContentPart] = []
+    if !text.isEmpty {
+      parts.append(.text(text))
+    }
+    for record in records {
+      parts.append(
+        .attachment(
+          id: record.id,
+          filename: record.filename,
+          mimeType: record.mimeType,
+          sizeBytes: record.sizeBytes
+        )
+      )
+    }
+    return parts
+  }
+
+  private func timestampLabel() -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyyMMdd-HHmmss"
+    return f.string(from: Date())
+  }
+}

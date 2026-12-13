@@ -61,29 +61,21 @@ clean:
     cargo clean
     rm -rf web/dist
 
-# Install mobile (NitroUI) dependencies
-mobile-install:
-    cd mobile && (bun install --frozen-lockfile || bun install)
+# Run Swift unit tests for mobile (ZhermexCore)
+mobile-test:
+    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE swift test --package-path mobile/Packages/ZhermexCore
 
-# Prepare mobile native projects & Nitro bindings
-mobile-prepare:
-    cd mobile && bun run nitro-ui prepare
-
-# Start NitroUI mobile dev server (Fast Refresh)
-mobile-start:
-    cd mobile && bun run start
-
-# Typecheck mobile (NitroUI) TypeScript
-mobile-typecheck:
-    cd mobile && bun run typecheck
-
-# Build mobile iOS app for simulator (build-only)
+# Build native SwiftUI iOS app for simulator (Debug)
 mobile-ios-build:
-    cd mobile && bun run ios --build-only
+    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE xcodebuild -project mobile/ios/Zhermex.xcodeproj -scheme Zhermex -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath mobile/ios/.build build
 
-# Build mobile iOS app in Release mode (Static Hermes, build-only)
+# Build native SwiftUI iOS app for simulator (Release)
 mobile-ios-release:
-    cd mobile && bun run ios --build-only --release
+    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE xcodebuild -project mobile/ios/Zhermex.xcodeproj -scheme Zhermex -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath mobile/ios/.build build
+
+# Open iOS project in Xcode
+mobile-open:
+    open mobile/ios/Zhermex.xcodeproj
 
 # Install desktop (Electron) client dependencies
 desktop-install:
