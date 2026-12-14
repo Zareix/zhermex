@@ -281,7 +281,6 @@ struct SessionsView: View {
     let subtitle = sessionSubtitle(session, profileName: profileName)
     let title = session.title.isEmpty ? "Untitled session" : session.title
     let state = avatarState(for: session)
-    let isCron = session.source == "cron"
 
     Button {
       Task {
@@ -299,13 +298,6 @@ struct SessionsView: View {
           state: state,
           paused: state == .sleeping
         )
-        .padding(!session.isRunning && isCron ? 2 : 0)
-        .overlay {
-          if !session.isRunning && isCron {
-            Circle()
-              .strokeBorder(palette.textMuted.opacity(0.6), lineWidth: 1)
-          }
-        }
 
         VStack(alignment: .leading, spacing: 2) {
           Text(title)

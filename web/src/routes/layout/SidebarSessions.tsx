@@ -182,11 +182,6 @@ export function SidebarSessions({ onSelect }: { onSelect: () => void }) {
                       size={20}
                       state={avatarState}
                       paused={avatarState === "sleeping"}
-                      className={
-                        !session.is_running && isCron
-                          ? "rounded-full border-muted-foreground/60 ring-1"
-                          : undefined
-                      }
                       title={
                         session.is_running
                           ? "Thread en cours d'exécution"
