@@ -122,7 +122,7 @@ export const MessageRow = memo(function MessageRow({
             </Bubble>
           )}
           {attachmentParts.length > 0 && (
-            <div className="flex flex-col items-start gap-2">
+            <div className="flex w-full min-w-0 flex-col items-start gap-2">
               <MessageAttachments parts={attachmentParts} variant="assistant" />
             </div>
           )}

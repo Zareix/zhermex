@@ -145,7 +145,7 @@ export function MessageAttachments({
       )}
 
       {htmlFiles.length > 0 && (
-        <div className="flex flex-col gap-2.5">
+        <div className="flex w-full min-w-0 flex-col gap-2.5">
           {htmlFiles.map((file) => (
             <HtmlAttachmentBlock key={file.id} attachment={file} />
           ))}
