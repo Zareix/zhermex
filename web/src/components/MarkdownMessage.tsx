@@ -1,4 +1,7 @@
-import { type ComponentProps, type ReactNode, Suspense, lazy } from "react"
+import { math } from "@streamdown/math"
+
+import "katex/dist/katex.min.css"
+import { type ComponentProps, type ReactNode, Suspense, lazy, useMemo } from "react"
 import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown"
 
 import {
@@ -12,6 +15,7 @@ import {
 } from "@/components/ui/code-block"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
+import { normalizeMathMarkdown } from "@/lib/math-markdown"
 
 // Pele (and its parsers) only ship when a Mermaid fence actually renders.
 const MermaidBlock = lazy(() =>
@@ -119,6 +123,8 @@ const markdownComponents: Components = {
   code: MarkdownCode,
 }
 
+const streamdownPlugins = { math }
+
 export function MarkdownMessage({
   content,
   isStreaming = false,
@@ -126,15 +132,18 @@ export function MarkdownMessage({
   content: string
   isStreaming?: boolean
 }) {
+  const normalizedContent = useMemo(() => normalizeMathMarkdown(content), [content])
+
   return (
     <Streamdown
       mode={isStreaming ? "streaming" : "static"}
       isAnimating={isStreaming}
+      plugins={streamdownPlugins}
       components={markdownComponents}
       linkSafety={{ enabled: false }}
       className="min-w-0 space-y-2.5 text-sm leading-relaxed break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
     >
-      {content}
+      {normalizedContent}
     </Streamdown>
   )
 }

@@ -25,6 +25,7 @@ public struct InlineRun: Sendable, Equatable {
   public var italic: Bool
   public var strikethrough: Bool
   public var code: Bool
+  public var math: Bool
   public var link: String?
   public var image: InlineImage?
 
@@ -34,6 +35,7 @@ public struct InlineRun: Sendable, Equatable {
     italic: Bool = false,
     strikethrough: Bool = false,
     code: Bool = false,
+    math: Bool = false,
     link: String? = nil,
     image: InlineImage? = nil
   ) {
@@ -42,6 +44,7 @@ public struct InlineRun: Sendable, Equatable {
     self.italic = italic
     self.strikethrough = strikethrough
     self.code = code
+    self.math = math
     self.link = link
     self.image = image
   }
@@ -64,6 +67,7 @@ public enum MarkdownBlock: Sendable, Equatable {
   case heading(level: Int, inlines: [InlineRun])
   case paragraph(inlines: [InlineRun])
   case code(language: String?, code: String)
+  case math(latex: String)
   case blockquote(blocks: [MarkdownBlock])
   case list(ordered: Bool, start: Int, items: [ListItemNode])
   case table(alignments: [TableAlignment], headers: [[InlineRun]], rows: [[[InlineRun]]])

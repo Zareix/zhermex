@@ -19,7 +19,7 @@ Principes fondamentaux :
 ```mermaid
 flowchart TD
     Web["Webapp React + TanStack (Bun -> rust-embed)"] -->|"REST + SSE (Cookie / Bearer)"| Api["Axum HTTP / SSE Server"]
-    Ios["Futur Client iOS (Nitro UI) / CLI"] -->|"REST + SSE (Bearer)"| Api
+    Ios["Client iOS Natif (SwiftUI) / CLI"] -->|"REST + SSE (Bearer)"| Api
 
     Api --> Auth["Auth Middleware (Argon2id + Session Tokens)"]
     Auth --> GlobalDb["global.db (users, auth_sessions, profiles)"]
@@ -375,5 +375,6 @@ pub trait Notifier: Send + Sync {
 - **Runtime & Package Manager** : **Bun only** (`bun install`, `bun run dev`, `bun run build`).
 - **Stack** : Vite + React 19 + TypeScript + TanStack Router + TanStack Query + Tailwind CSS v4 + shadcn/ui.
 - **Authentification** : page Login (et Setup initial si 0 utilisateur) utilisant les cookies `HttpOnly`, transparente sur les reconnexions SSE.
-- **Vues** : Chat temps réel (streaming markdown, thinking, tool calls live, cancel, images), Recherche FTS5, Éditeur Mémoire/Soul, Skills, Crons (logs & Run now), Config & Statut MCP.
+- **Vues** : Chat temps réel (streaming markdown via `streamdown`, coloration Shiki, diagrammes Mermaid via `pele`, formules LaTeX inline/bloc via `@streamdown/math` + `katex`, thinking, tool calls live, cancel, images), Recherche FTS5, Éditeur Mémoire/Soul, Skills, Crons (logs & Run now), Config & Statut MCP.
+- **Client iOS (`mobile/`)** : App SwiftUI native iOS 26+ (`ZhermexCore` SPM + `MarkdownParser` streaming), avec rendu offline des diagrammes Mermaid (`pele`) et des formules LaTeX inline & bloc (`katex` + polices `.woff2` embarquées) via `WKWebView` dans `MermaidDiagramView` et `MathContentView` (ressources générées via `bun mobile/scripts/build-renderers.mjs`).
 - **Embed** : `bun run build` produit `web/dist`, embarqué dans `zhermex` via `rust-embed` avec SPA fallback sur `index.html`. En dev, `just dev` lance le serveur Rust + Vite HMR avec proxy `/api`.
