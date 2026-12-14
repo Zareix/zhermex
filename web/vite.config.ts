@@ -35,7 +35,7 @@ export default defineConfig({
           if (id.includes("node_modules/@tanstack/")) return "tanstack"
           if (id.includes("node_modules/@base-ui/")) return "base-ui"
           if (
-            /node_modules\/(streamdown|remark-|rehype-|micromark|mdast-|hast-|unified|unist-|vfile|devlop|bail|trough|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|character-entities|decode-named-character-reference|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|marked|remend|katex)/.test(
+            /node_modules\/(@streamdown\/math|streamdown|remark-|rehype-|micromark|mdast-|hast-|unified|unist-|vfile|devlop|bail|trough|zwitch|longest-streak|markdown-table|ccount|escape-string-regexp|character-entities|decode-named-character-reference|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|marked|remend|katex)/.test(
               id,
             )
           ) {

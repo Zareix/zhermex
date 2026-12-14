@@ -229,6 +229,71 @@ struct MarkdownParserTests {
     )
     #expect(decoded == "a < b && c > d \"ok\" 'x' ✓")
   }
+
+  @Test("Parses display LaTeX blocks ($$, \\[...\\], and math fences)")
+  func displayLatexBlocks() {
+    let md = """
+      $$E = mc^2$$
+
+      $$
+      \\int_0^1 x^2 \\, dx = \\frac{1}{3}
+      $$
+
+      \\[
+      \\sum_{i=1}^n i = \\frac{n(n+1)}{2}
+      \\]
+
+      ```math
+      a^2 + b^2 = c^2
+      ```
+      """
+    let blocks = MarkdownParser.parse(md)
+    #expect(blocks.count == 4)
+    #expect(blocks[0] == .math(latex: "E = mc^2"))
+    #expect(blocks[1] == .math(latex: "\\int_0^1 x^2 \\, dx = \\frac{1}{3}"))
+    #expect(blocks[2] == .math(latex: "\\sum_{i=1}^n i = \\frac{n(n+1)}{2}"))
+    #expect(blocks[3] == .math(latex: "a^2 + b^2 = c^2"))
+  }
+
+  @Test("Parses inline LaTeX delimiters while leaving currency and code untouched")
+  func inlineLatexAndCurrency() {
+    let md =
+      "Energy $E = mc^2$, angle \\(\\theta_1 + \\theta_2\\), cost $5 and $10, range $10-$20, code `$x$`."
+    let blocks = MarkdownParser.parse(md)
+    #expect(blocks.count == 1)
+
+    guard case .paragraph(let runs) = blocks[0] else {
+      Issue.record("Expected paragraph block, got \(blocks[0])")
+      return
+    }
+
+    let mathRuns = runs.filter(\.math)
+    #expect(mathRuns.map(\.text) == ["E = mc^2", "\\theta_1 + \\theta_2"])
+
+    let nonMathText = runs.filter { !$0.math && !$0.code }.map(\.text).joined()
+    #expect(nonMathText.contains("$5 and $10"))
+    #expect(nonMathText.contains("$10-$20"))
+
+    let codeRun = runs.first(where: { $0.code })
+    #expect(codeRun?.text == "$x$")
+  }
+
+  @Test("Detects unclosed code fences and math blocks during streaming")
+  func streamingFenceAndMathDetection() {
+    let openMermaid = "```mermaid\ngraph TD\n  A --> B"
+    #expect(MarkdownParser.hasUnclosedFence(openMermaid))
+    #expect(!MarkdownParser.hasUnclosedFence(openMermaid + "\n```"))
+
+    let openMath = "$$\n\\frac{a}{b}"
+    #expect(MarkdownParser.hasUnclosedMathBlock(openMath))
+    #expect(!MarkdownParser.hasUnclosedMathBlock(openMath + "\n$$"))
+
+    let parsedOpenMath = MarkdownParser.parse(openMath, streaming: true)
+    #expect(parsedOpenMath == [.math(latex: "\\frac{a}{b}")])
+
+    let inlineMathUnderscore = MarkdownParser.preprocessStreaming("Compute $x_1 + x_2$ now")
+    #expect(inlineMathUnderscore == "Compute $x_1 + x_2$ now")
+  }
 }
 
 @Suite("SyntaxHighlighter")

@@ -11,10 +11,19 @@ struct MarkdownContentView: View {
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
     let blocks = MarkdownParser.parse(markdown, streaming: streaming)
+    let hasUnclosedFence = streaming && MarkdownParser.hasUnclosedFence(markdown)
+    let hasUnclosedMath = streaming && MarkdownParser.hasUnclosedMathBlock(markdown)
 
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-        MarkdownBlockView(block: block, palette: palette, depth: 0)
+      ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
+        let isLast = idx == blocks.count - 1
+        MarkdownBlockView(
+          block: block,
+          palette: palette,
+          depth: 0,
+          isIncompleteFence: isLast && hasUnclosedFence,
+          isIncompleteMath: isLast && hasUnclosedMath
+        )
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -25,23 +34,56 @@ private struct MarkdownBlockView: View {
   let block: MarkdownBlock
   let palette: ZhermexPalette
   let depth: Int
+  var isIncompleteFence: Bool = false
+  var isIncompleteMath: Bool = false
 
   var body: some View {
     switch block {
     case .heading(let level, let inlines):
-      Text(Self.attributedInlines(inlines, palette: palette, baseFont: headingFont(level), boldDefault: true))
+      if inlines.contains(where: \.math) {
+        MarkdownInlineMathTextView(
+          runs: inlines,
+          fontSize: headingFontSize(level),
+          boldDefault: true
+        )
+        .padding(.top, level <= 2 ? 4 : 2)
+      } else {
+        Text(
+          Self.attributedInlines(
+            inlines,
+            palette: palette,
+            baseFont: headingFont(level),
+            boldDefault: true
+          )
+        )
         .foregroundStyle(palette.text)
         .textSelection(.enabled)
         .padding(.top, level <= 2 ? 4 : 2)
+      }
 
     case .paragraph(let inlines):
-      Text(Self.attributedInlines(inlines, palette: palette, baseFont: .body, boldDefault: false))
-        .foregroundStyle(palette.text)
-        .lineSpacing(3)
-        .textSelection(.enabled)
+      if inlines.contains(where: \.math) {
+        MarkdownInlineMathTextView(
+          runs: inlines,
+          fontSize: 17,
+          boldDefault: false
+        )
+      } else {
+        Text(Self.attributedInlines(inlines, palette: palette, baseFont: .body, boldDefault: false))
+          .foregroundStyle(palette.text)
+          .lineSpacing(3)
+          .textSelection(.enabled)
+      }
 
     case .code(let language, let code):
-      MarkdownCodeBlockView(language: language, code: code, palette: palette)
+      if language?.lowercased() == "mermaid" {
+        MermaidDiagramView(code: code, palette: palette, isIncomplete: isIncompleteFence)
+      } else {
+        MarkdownCodeBlockView(language: language, code: code, palette: palette)
+      }
+
+    case .math(let latex):
+      MarkdownMathBlockView(latex: latex, palette: palette, isIncomplete: isIncompleteMath)
 
     case .blockquote(let children):
       HStack(alignment: .top, spacing: 10) {
@@ -136,6 +178,16 @@ private struct MarkdownBlockView: View {
     case 3: return .headline
     case 4: return .subheadline.bold()
     default: return .footnote.bold()
+    }
+  }
+
+  private func headingFontSize(_ level: Int) -> CGFloat {
+    switch level {
+    case 1: return 22
+    case 2: return 20
+    case 3: return 17
+    case 4: return 15
+    default: return 13
     }
   }
 
@@ -266,19 +318,7 @@ private struct MarkdownTableView: View {
           GridRow {
             ForEach(0..<colCount, id: \.self) { col in
               let cell = col < headers.count ? headers[col] : []
-              Text(
-                MarkdownBlockView.attributedInlines(
-                  cell,
-                  palette: palette,
-                  baseFont: .footnote,
-                  boldDefault: true
-                )
-              )
-              .foregroundStyle(palette.text)
-              .multilineTextAlignment(textAlignment(for: col))
-              .frame(minWidth: 96, maxWidth: 260, alignment: frameAlignment(for: col))
-              .padding(.horizontal, 10)
-              .padding(.vertical, 8)
+              tableCell(cell, col: col, boldDefault: true)
             }
           }
           .background(palette.tableHeaderBg)
@@ -290,20 +330,7 @@ private struct MarkdownTableView: View {
           GridRow {
             ForEach(0..<colCount, id: \.self) { col in
               let cell = col < row.count ? row[col] : []
-              Text(
-                MarkdownBlockView.attributedInlines(
-                  cell,
-                  palette: palette,
-                  baseFont: .footnote,
-                  boldDefault: false
-                )
-              )
-              .foregroundStyle(palette.text)
-              .textSelection(.enabled)
-              .multilineTextAlignment(textAlignment(for: col))
-              .frame(minWidth: 96, maxWidth: 260, alignment: frameAlignment(for: col))
-              .padding(.horizontal, 10)
-              .padding(.vertical, 8)
+              tableCell(cell, col: col, boldDefault: false)
             }
           }
           .background(rowIdx % 2 == 1 ? palette.tableRowAltBg : palette.surface)
@@ -318,6 +345,36 @@ private struct MarkdownTableView: View {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
           .strokeBorder(palette.border, lineWidth: 1)
       )
+    }
+  }
+
+  @ViewBuilder
+  private func tableCell(_ cell: [InlineRun], col: Int, boldDefault: Bool) -> some View {
+    if cell.contains(where: \.math) {
+      MarkdownInlineMathTextView(
+        runs: cell,
+        fontSize: 13,
+        boldDefault: boldDefault,
+        alignment: textAlignment(for: col)
+      )
+      .frame(minWidth: 96, maxWidth: 260, alignment: frameAlignment(for: col))
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+    } else {
+      Text(
+        MarkdownBlockView.attributedInlines(
+          cell,
+          palette: palette,
+          baseFont: .footnote,
+          boldDefault: boldDefault
+        )
+      )
+      .foregroundStyle(palette.text)
+      .textSelection(.enabled)
+      .multilineTextAlignment(textAlignment(for: col))
+      .frame(minWidth: 96, maxWidth: 260, alignment: frameAlignment(for: col))
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
     }
   }
 

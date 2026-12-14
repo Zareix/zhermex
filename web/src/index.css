@@ -173,3 +173,10 @@
 .pele-managed .pele-error {
   display: none !important;
 }
+
+/* KaTeX display math: keep wide equations scrollable inside narrow chat bubbles. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25rem;
+}

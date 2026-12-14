@@ -18,9 +18,67 @@ public enum MarkdownParser {
     return parseBlocks(lines)
   }
 
-  /// Auto-closes dangling fenced code blocks, inline backtick spans, links, and emphasis
-  /// delimiters (`**`, `__`, `~~`, `*`, `_`) during active LLM streaming so partial output
-  /// renders cleanly without raw delimiter flicker.
+  /// Returns `true` when the raw Markdown ends inside an unclosed fenced code block
+  /// (used during streaming to avoid mounting Mermaid/diagram renderers on partial fences).
+  public static func hasUnclosedFence(_ markdown: String) -> Bool {
+    let normalized = normalizeNewlines(markdown)
+    let lines = splitLines(normalized)
+    var openFence: (char: Character, length: Int)?
+
+    for line in lines {
+      let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+      if let fence = openFence {
+        if isClosingFence(trimmed, char: fence.char, minLength: fence.length) {
+          openFence = nil
+        }
+      } else if let opened = parseOpeningFence(trimmed) {
+        openFence = (opened.char, opened.length)
+      }
+    }
+    return openFence != nil
+  }
+
+  /// Returns `true` when the raw Markdown ends inside an unclosed display math block
+  /// (`$$`, `\[`, or a fenced `math` code block).
+  public static func hasUnclosedMathBlock(_ markdown: String) -> Bool {
+    let normalized = normalizeNewlines(markdown)
+    let lines = splitLines(normalized)
+    var openFence: (char: Character, length: Int, isMath: Bool)?
+    var openMath: DisplayMathKind?
+
+    for line in lines {
+      let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+      if let fence = openFence {
+        if isClosingFence(trimmed, char: fence.char, minLength: fence.length) {
+          openFence = nil
+        }
+        continue
+      }
+      if let mathKind = openMath {
+        if isClosingDisplayMath(trimmed, kind: mathKind) {
+          openMath = nil
+        }
+        continue
+      }
+      if let opened = parseOpeningFence(trimmed) {
+        let isMath = opened.language?.lowercased() == "math"
+        openFence = (opened.char, opened.length, isMath)
+        continue
+      }
+      if let kind = parseMultiLineDisplayMathOpener(trimmed) {
+        openMath = kind
+      }
+    }
+
+    if let fence = openFence, fence.isMath {
+      return true
+    }
+    return openMath != nil
+  }
+
+  /// Auto-closes dangling fenced code blocks, display math blocks, inline backtick spans,
+  /// links, and emphasis delimiters (`**`, `__`, `~~`, `*`, `_`) during active LLM streaming
+  /// so partial output renders cleanly without raw delimiter flicker.
   public static func preprocessStreaming(_ markdown: String) -> String {
     let normalized = normalizeNewlines(markdown)
     if normalized.isEmpty {
@@ -29,17 +87,25 @@ public enum MarkdownParser {
 
     let lines = splitLines(normalized)
     var openFence: (char: Character, length: Int)?
-    var lastClosedFenceLineIndex = -1
+    var openMath: DisplayMathKind?
+    var lastClosedBlockLineIndex = -1
 
     for (index, line) in lines.enumerated() {
       let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
       if let fence = openFence {
         if isClosingFence(trimmed, char: fence.char, minLength: fence.length) {
           openFence = nil
-          lastClosedFenceLineIndex = index
+          lastClosedBlockLineIndex = index
+        }
+      } else if let mathKind = openMath {
+        if isClosingDisplayMath(trimmed, kind: mathKind) {
+          openMath = nil
+          lastClosedBlockLineIndex = index
         }
       } else if let opened = parseOpeningFence(trimmed) {
         openFence = (opened.char, opened.length)
+      } else if let kind = parseMultiLineDisplayMathOpener(trimmed) {
+        openMath = kind
       }
     }
 
@@ -54,10 +120,20 @@ public enum MarkdownParser {
       return result
     }
 
-    // Only inspect trailing text after the last closed code fence.
+    // Close an open display math block without altering its LaTeX contents.
+    if let mathKind = openMath {
+      var result = normalized
+      if !result.hasSuffix("\n") {
+        result.append("\n")
+      }
+      result.append(mathKind.closingDelimiter)
+      return result
+    }
+
+    // Only inspect trailing text after the last closed code/math block.
     let tailLines =
-      lastClosedFenceLineIndex >= 0
-      ? Array(lines.dropFirst(lastClosedFenceLineIndex + 1))
+      lastClosedBlockLineIndex >= 0
+      ? Array(lines.dropFirst(lastClosedBlockLineIndex + 1))
       : lines
     let tail = tailLines.joined(separator: "\n")
     if tail.isEmpty {
@@ -164,9 +240,37 @@ public enum MarkdownParser {
       }
 
       if ch == "\\" && i + 1 < count {
+        if chars[i + 1] == "(",
+          let closeParen = findClosingEscapedDelimiter(chars, from: i + 2, closingChar: ")")
+        {
+          markContent()
+          i = closeParen + 2
+          continue
+        }
+        if chars[i + 1] == "[",
+          let closeBracket = findClosingEscapedDelimiter(chars, from: i + 2, closingChar: "]")
+        {
+          markContent()
+          i = closeBracket + 2
+          continue
+        }
         markContent()
         i += 2
         continue
+      }
+
+      if ch == "$" && openBackticks == nil {
+        if i + 1 < count && chars[i + 1] == "$" {
+          if let closeDouble = findClosingDoubleDollar(chars, from: i + 2) {
+            markContent()
+            i = closeDouble + 2
+            continue
+          }
+        } else if let closeSingle = findClosingSingleDollar(chars, openIndex: i) {
+          markContent()
+          i = closeSingle + 1
+          continue
+        }
       }
 
       if ch == "`" {
@@ -377,7 +481,49 @@ public enum MarkdownParser {
           codeLines.append(String(dropIndent(bodyLine, maxSpaces: indent)))
           i += 1
         }
-        blocks.append(.code(language: fence.language, code: codeLines.joined(separator: "\n")))
+        let body = codeLines.joined(separator: "\n")
+        if fence.language?.lowercased() == "math" {
+          let trimmedMath = body.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmedMath.isEmpty {
+            blocks.append(.math(latex: trimmedMath))
+          }
+        } else {
+          blocks.append(.code(language: fence.language, code: body))
+        }
+        continue
+      }
+
+      // 1b. Display math block ($$ ... $$ or \[ ... \])
+      if indent <= 3, let singleMath = parseSingleLineDisplayMath(trimmedLeading) {
+        blocks.append(.math(latex: singleMath))
+        i += 1
+        continue
+      }
+
+      if indent <= 3, let mathKind = parseMultiLineDisplayMathOpener(trimmedLeading) {
+        var mathLines: [String] = []
+        let firstRemainder = remainderAfterDisplayMathOpener(trimmedLeading)
+        if !firstRemainder.isEmpty {
+          mathLines.append(firstRemainder)
+        }
+        i += 1
+        while i < count {
+          let bodyLine = lines[i]
+          let bodyTrimmed = dropIndent(bodyLine, maxSpaces: 3)
+          if let beforeClose = contentBeforeDisplayMathCloser(bodyTrimmed, kind: mathKind) {
+            if !beforeClose.isEmpty {
+              mathLines.append(beforeClose)
+            }
+            i += 1
+            break
+          }
+          mathLines.append(String(dropIndent(bodyLine, maxSpaces: indent)))
+          i += 1
+        }
+        let latex = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !latex.isEmpty {
+          blocks.append(.math(latex: latex))
+        }
         continue
       }
 
@@ -499,6 +645,76 @@ public enum MarkdownParser {
 
   // MARK: - Block Detectors
 
+  private enum DisplayMathKind {
+    case dollar
+    case bracket
+
+    var closingDelimiter: String {
+      switch self {
+      case .dollar: return "$$"
+      case .bracket: return "\\]"
+      }
+    }
+  }
+
+  private static func parseSingleLineDisplayMath(_ trimmedLine: Substring) -> String? {
+    let trimmed = trimmedLine.trimmingCharacters(in: .whitespaces)
+    if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
+      let inner = trimmed.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces)
+      if !inner.isEmpty && !inner.contains("$$") {
+        return inner
+      }
+    }
+    if trimmed.hasPrefix("\\[") && trimmed.hasSuffix("\\]") && trimmed.count > 4 {
+      let inner = trimmed.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces)
+      if !inner.isEmpty && !inner.contains("\\]") {
+        return inner
+      }
+    }
+    return nil
+  }
+
+  private static func parseMultiLineDisplayMathOpener(_ trimmedLine: Substring) -> DisplayMathKind? {
+    let trimmed = trimmedLine.trimmingCharacters(in: .whitespaces)
+    if trimmed == "$$" {
+      return .dollar
+    }
+    if trimmed.hasPrefix("$$") && !trimmed.dropFirst(2).contains("$$") {
+      return .dollar
+    }
+    if trimmed == "\\[" {
+      return .bracket
+    }
+    if trimmed.hasPrefix("\\[") && !trimmed.dropFirst(2).contains("\\]") {
+      return .bracket
+    }
+    return nil
+  }
+
+  private static func remainderAfterDisplayMathOpener(_ trimmedLine: Substring) -> String {
+    let trimmed = trimmedLine.trimmingCharacters(in: .whitespaces)
+    return String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+  }
+
+  private static func isClosingDisplayMath(_ trimmedLine: Substring, kind: DisplayMathKind) -> Bool {
+    contentBeforeDisplayMathCloser(trimmedLine, kind: kind) != nil
+  }
+
+  private static func contentBeforeDisplayMathCloser(
+    _ trimmedLine: Substring,
+    kind: DisplayMathKind
+  ) -> String? {
+    let trimmed = trimmedLine.trimmingCharacters(in: .whitespaces)
+    let closer = kind.closingDelimiter
+    guard trimmed.hasSuffix(closer) else { return nil }
+    let before = trimmed.dropLast(closer.count)
+    return String(before).trimmingCharacters(in: .whitespaces)
+  }
+
+  private static func startsDisplayMathBlock(_ trimmedLine: Substring) -> Bool {
+    parseSingleLineDisplayMath(trimmedLine) != nil || parseMultiLineDisplayMathOpener(trimmedLine) != nil
+  }
+
   private struct OpeningFence {
     let char: Character
     let length: Int
@@ -587,6 +803,7 @@ public enum MarkdownParser {
     guard indent <= 3 else { return false }
     let trimmed = dropIndent(line, maxSpaces: 3)
     if parseOpeningFence(trimmed) != nil { return true }
+    if startsDisplayMathBlock(trimmed) { return true }
     if isThematicBreak(trimmed) { return true }
     if parseAtxHeading(trimmed) != nil { return true }
     if trimmed.first == ">" { return true }
@@ -603,6 +820,7 @@ public enum MarkdownParser {
     guard indent <= 3 else { return false }
     let trimmed = dropIndent(line, maxSpaces: 3)
     if parseOpeningFence(trimmed) != nil { return true }
+    if startsDisplayMathBlock(trimmed) { return true }
     if isThematicBreak(trimmed) { return true }
     if parseAtxHeading(trimmed) != nil { return true }
     if trimmed.first == ">" { return true }
@@ -951,6 +1169,7 @@ public enum MarkdownParser {
   private indirect enum InlineToken {
     case text(String)
     case code(String)
+    case math(String)
     case lineBreak
     case image(InlineImage)
     case link(url: String, children: [InlineToken])
@@ -1001,9 +1220,31 @@ public enum MarkdownParser {
         continue
       }
 
-      // 2. Backslash escape
+      // 2. Backslash escape & LaTeX `\( ... \)` / `\[ ... \]`
       if ch == "\\" && i + 1 < count {
         let next = chars[i + 1]
+        if next == "(" {
+          if let closeIdx = findClosingEscapedDelimiter(chars, from: i + 2, closingChar: ")") {
+            let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty {
+              flushText()
+              tokens.append(.math(inner))
+              i = closeIdx + 2
+              continue
+            }
+          }
+        }
+        if next == "[" {
+          if let closeIdx = findClosingEscapedDelimiter(chars, from: i + 2, closingChar: "]") {
+            let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty {
+              flushText()
+              tokens.append(.math(inner))
+              i = closeIdx + 2
+              continue
+            }
+          }
+        }
         if next == "\n" {
           flushText()
           tokens.append(.lineBreak)
@@ -1044,6 +1285,29 @@ public enum MarkdownParser {
           }
           i += openLen
           continue
+        }
+      }
+
+      // 3b. Inline LaTeX (`$$...$$` or Pandoc-valid `$...$`)
+      if ch == "$" {
+        if i + 1 < count && chars[i + 1] == "$" {
+          if let closeIdx = findClosingDoubleDollar(chars, from: i + 2) {
+            let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inner.isEmpty {
+              flushText()
+              tokens.append(.math(inner))
+              i = closeIdx + 2
+              continue
+            }
+          }
+        } else if let closeIdx = findClosingSingleDollar(chars, openIndex: i) {
+          let inner = String(chars[(i + 1)..<closeIdx])
+          if !inner.isEmpty {
+            flushText()
+            tokens.append(.math(inner))
+            i = closeIdx + 1
+            continue
+          }
         }
       }
 
@@ -1274,6 +1538,19 @@ public enum MarkdownParser {
           ),
           into: &out
         )
+      case .math(let latex):
+        out.append(
+          InlineRun(
+            text: latex,
+            bold: bold,
+            italic: italic,
+            strikethrough: strikethrough,
+            code: false,
+            math: true,
+            link: link,
+            image: nil
+          )
+        )
       case .lineBreak:
         appendInlineRun(
           InlineRun(
@@ -1340,6 +1617,8 @@ public enum MarkdownParser {
     if var last = out.last,
       last.image == nil,
       run.image == nil,
+      !last.math,
+      !run.math,
       last.bold == run.bold,
       last.italic == run.italic,
       last.strikethrough == run.strikethrough,
@@ -1354,6 +1633,97 @@ public enum MarkdownParser {
   }
 
   // MARK: - Inline Scanning Primitives
+
+  private static func isEscapedChar(_ chars: [Character], at index: Int) -> Bool {
+    var backslashes = 0
+    var scan = index - 1
+    while scan >= 0 && chars[scan] == "\\" {
+      backslashes += 1
+      scan -= 1
+    }
+    return backslashes % 2 == 1
+  }
+
+  private static func findClosingEscapedDelimiter(
+    _ chars: [Character],
+    from start: Int,
+    closingChar: Character
+  ) -> Int? {
+    var i = start
+    while i + 1 < chars.count {
+      if chars[i] == "\\" && chars[i + 1] == closingChar && !isEscapedChar(chars, at: i) {
+        return i
+      }
+      if chars[i] == "`" {
+        var runLen = 0
+        while i + runLen < chars.count && chars[i + runLen] == "`" {
+          runLen += 1
+        }
+        if let close = findClosingBackticks(chars, from: i + runLen, targetLength: runLen) {
+          i = close + runLen
+          continue
+        }
+        i += runLen
+        continue
+      }
+      i += 1
+    }
+    return nil
+  }
+
+  private static func findClosingDoubleDollar(_ chars: [Character], from start: Int) -> Int? {
+    var i = start
+    while i + 1 < chars.count {
+      if chars[i] == "$" && chars[i + 1] == "$" && !isEscapedChar(chars, at: i) {
+        return i
+      }
+      i += 1
+    }
+    return nil
+  }
+
+  private static func findClosingSingleDollar(_ chars: [Character], openIndex: Int) -> Int? {
+    guard openIndex + 1 < chars.count else { return nil }
+    let afterOpen = chars[openIndex + 1]
+    if afterOpen == "$" || afterOpen.isWhitespace {
+      return nil
+    }
+    var i = openIndex + 1
+    while i < chars.count {
+      let ch = chars[i]
+      if ch == "\\" && i + 1 < chars.count {
+        i += 2
+        continue
+      }
+      if ch == "\n" {
+        return nil
+      }
+      if ch == "`" {
+        var runLen = 0
+        while i + runLen < chars.count && chars[i + runLen] == "`" {
+          runLen += 1
+        }
+        guard let close = findClosingBackticks(chars, from: i + runLen, targetLength: runLen) else {
+          return nil
+        }
+        i = close + runLen
+        continue
+      }
+      if ch == "$" {
+        if i + 1 < chars.count && chars[i + 1] == "$" {
+          return nil
+        }
+        let prev = chars[i - 1]
+        let next: Character? = i + 1 < chars.count ? chars[i + 1] : nil
+        let nextIsDigit = next.map { $0.isASCII && $0.isNumber } ?? false
+        if !prev.isWhitespace && !nextIsDigit && !isEscapedChar(chars, at: i) {
+          return i
+        }
+      }
+      i += 1
+    }
+    return nil
+  }
 
   private static func findClosingBackticks(_ chars: [Character], from start: Int, targetLength: Int) -> Int? {
     var i = start
