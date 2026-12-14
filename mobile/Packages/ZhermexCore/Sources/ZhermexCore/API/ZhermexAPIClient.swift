@@ -275,7 +275,7 @@ public final class ZhermexAPIClient: Sendable {
 
   public func listSessions(
     limit: Int = 50,
-    includeCrons: Bool = true,
+    includeCrons: Bool = false,
     allProfiles: Bool = false
   ) async throws -> [SessionListItem] {
     try await request(

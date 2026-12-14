@@ -67,8 +67,8 @@ struct SessionsView: View {
         Button {
           includeCrons.toggle()
         } label: {
-          Image(systemName: "clock")
-            .foregroundStyle(includeCrons ? palette.text : palette.accent)
+          Image(systemName: includeCrons ? "clock.fill" : "clock")
+            .foregroundStyle(includeCrons ? palette.text : palette.textMuted)
             .opacity(includeCrons ? 1.0 : 0.65)
         }
         .accessibilityLabel(includeCrons ? "Hide cron sessions" : "Show cron sessions")
@@ -200,14 +200,6 @@ struct SessionsView: View {
     } else {
       let groups = groupedSessions()
       List {
-        if !includeCrons {
-          Section {
-            Label("Scheduled cron sessions hidden", systemImage: "clock")
-              .font(.caption)
-              .foregroundStyle(palette.textMuted)
-          }
-        }
-
         if let error, !error.isEmpty {
           Section {
             Text(error)
