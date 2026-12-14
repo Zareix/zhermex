@@ -203,6 +203,7 @@ struct ChatMessageRow: View {
   @ViewBuilder
   private func attachmentThumbnail(_ att: MessageAttachmentInfo, palette: ZhermexPalette) -> some View {
     if let id = att.id {
+      let source = RemoteAttachmentImage.Source.attachmentId(id)
       Button {
         onPreviewAttachment(
           AttachmentPreviewItem(
@@ -214,7 +215,7 @@ struct ChatMessageRow: View {
           )
         )
       } label: {
-        RemoteAttachmentImage(source: .attachmentId(id), contentMode: .fill)
+        RemoteAttachmentImage(source: source, contentMode: .fill)
           .frame(width: 110, height: 110)
           .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
           .overlay(
@@ -223,6 +224,8 @@ struct ChatMessageRow: View {
           )
       }
       .buttonStyle(.plain)
+      .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .imageAttachmentContextMenu(source: source, filename: att.filename)
     }
   }
 

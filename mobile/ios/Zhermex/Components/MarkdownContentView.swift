@@ -136,6 +136,11 @@ private struct MarkdownBlockView: View {
               RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(palette.border, lineWidth: 1)
             )
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .imageAttachmentContextMenu(
+              source: .remoteURL(url),
+              filename: url.lastPathComponent.isEmpty ? "image.png" : url.lastPathComponent
+            )
           if !alt.isEmpty {
             Text(alt)
               .font(.caption)
