@@ -155,7 +155,7 @@ impl<'a> ContextBuilder<'a> {
         ));
 
         sections.push(format!(
-            "<media_attachments>\nTo attach a file or image you generated or produced to a reply, emit a `MEDIA:<path>` line on its own line (outside any code block), e.g. `MEDIA:chart.png` or `MEDIA:/tmp/chart.png`.\nPaths must be inside this profile workspace ({}) or `/tmp`; files saved anywhere else are NOT attached. Always save or copy the file into the workspace (preferred) or `/tmp` before emitting the line.\nRelative paths are resolved against the workspace. Multiple `MEDIA:` lines may be emitted in one response, one per file.\n</media_attachments>",
+            "<media_attachments>\nTo attach a file or image you generated or produced to a reply, emit a `MEDIA:<path>` line on its own line (outside any code block), e.g. `MEDIA:chart.png` or `MEDIA:/tmp/chart.png`.\nPaths must be inside this profile workspace ({}) or `/tmp`; files saved anywhere else are NOT attached. Always save or copy the file into the workspace (preferred) or `/tmp` before emitting the line.\nRelative paths are resolved against the workspace. Multiple `MEDIA:` lines may be emitted in one response, one per file.\nSelf-contained `.html` files attached via `MEDIA:` are rendered inline as interactive sandboxed previews under a strict offline CSP (inline CSS, JS, SVG, and Canvas work; external CDN/network requests are blocked).\n</media_attachments>",
             self.layout.workspace_dir().display()
         ));
 
