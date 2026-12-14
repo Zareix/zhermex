@@ -412,7 +412,9 @@ pub fn validate_and_normalize_parts(
 ) -> zhermex_core::Result<(Vec<ContentPart>, Vec<String>)> {
     let has_content = parts.iter().any(|p| match p {
         ContentPart::Text { text } => !text.trim().is_empty(),
-        ContentPart::Attachment { .. } | ContentPart::ImageUrl { .. } => true,
+        ContentPart::Attachment { .. }
+        | ContentPart::ImageUrl { .. }
+        | ContentPart::EmbedUrl { .. } => true,
         _ => false,
     });
     if parts.is_empty() || !has_content {
@@ -472,6 +474,12 @@ pub fn validate_and_normalize_parts(
                     mime_type: rec.mime_type.clone(),
                     size_bytes: rec.size_bytes,
                 })
+            }
+            ContentPart::EmbedUrl { url } => {
+                let valid = parse_embed_media_url(url.trim()).ok_or_else(|| {
+                    ZhermexError::Validation("invalid embed_url (must be http/https)".to_string())
+                })?;
+                Ok(ContentPart::EmbedUrl { url: valid })
             }
             other => Ok(other),
         })
@@ -565,13 +573,42 @@ fn strip_surrounding_delimiters(s: &str) -> Option<&str> {
     None
 }
 
-/// URL-style directives are never imported as local files; the line is kept.
-fn is_unhandled_media_url(s: &str) -> bool {
+const MAX_EMBED_URL_BYTES: usize = 2048;
+
+/// Non-embeddable URI schemes are never imported as local files; the line is kept.
+fn is_unhandled_media_scheme(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
-    lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("data:")
+    lower.starts_with("data:")
         || lower.starts_with("file://")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("vbscript:")
+}
+
+/// Validates an external `http://` or `https://` URL for `MEDIA:<url>` iframe embedding.
+/// Rejects embedded credentials, control/whitespace characters, empty hosts, and non-HTTP schemes.
+fn parse_embed_media_url(s: &str) -> Option<String> {
+    if s.is_empty() || s.len() > MAX_EMBED_URL_BYTES {
+        return None;
+    }
+    if s.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        return None;
+    }
+    let base = s.split_once('#').map(|(before, _)| before).unwrap_or(s);
+    let uri: axum::http::Uri = base.parse().ok()?;
+    let scheme = uri.scheme_str()?.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = uri.authority()?;
+    if authority.host().is_empty() || authority.as_str().contains('@') {
+        return None;
+    }
+    Some(s.to_string())
 }
 
 /// Rejects a `MEDIA:` directive while keeping the original line. Only opaque
@@ -720,6 +757,7 @@ pub async fn extract_assistant_media_directives_with_roots(
     let mut extracted = ExtractedAssistantMedia::default();
     let mut surviving: Vec<&str> = Vec::new();
     let mut imported_paths: HashSet<PathBuf> = HashSet::new();
+    let mut embedded_urls: HashSet<String> = HashSet::new();
     let mut total_bytes: u64 = 0;
     let mut stripped_any = false;
     let mut fence: Option<(char, usize)> = None;
@@ -755,8 +793,32 @@ pub async fn extract_assistant_media_directives_with_roots(
             rest = inner.trim();
         }
 
-        if rest.is_empty() || is_unhandled_media_url(rest) {
+        if rest.is_empty() || is_unhandled_media_scheme(rest) {
             surviving.push(line);
+            continue;
+        }
+
+        let rest_lower = rest.to_ascii_lowercase();
+        if rest_lower.starts_with("http://") || rest_lower.starts_with("https://") {
+            let Some(valid_url) = parse_embed_media_url(rest) else {
+                reject_media(layout, session_id, "invalid_embed_url");
+                surviving.push(line);
+                continue;
+            };
+            if embedded_urls.contains(&valid_url) {
+                stripped_any = true;
+                continue;
+            }
+            if extracted.attachments.len() >= max_files {
+                reject_media(layout, session_id, "too_many_files");
+                surviving.push(line);
+                continue;
+            }
+            embedded_urls.insert(valid_url.clone());
+            extracted
+                .attachments
+                .push(ContentPart::EmbedUrl { url: valid_url });
+            stripped_any = true;
             continue;
         }
 
@@ -964,6 +1026,11 @@ pub async fn hydrate_messages_for_llm(
                             ),
                         });
                     }
+                }
+                ContentPart::EmbedUrl { url } => {
+                    hydrated.push(ContentPart::Text {
+                        text: format!("[Embedded URL: {url}]"),
+                    });
                 }
                 other => hydrated.push(other),
             }
@@ -2334,14 +2401,44 @@ mod api_tests {
     }
 
     #[tokio::test]
-    async fn extract_media_ignores_url_schemes_and_bare_directive() {
+    async fn extract_media_embeds_http_urls_and_ignores_unsafe_schemes() {
         let (_dir, store, layout, sid) = media_setup().await;
         let limits = UploadsConfig::default();
-        let raw = "MEDIA:https://example.com/x.png\nMEDIA:data:image/png;base64,AAAA\nMEDIA:";
+        let raw = concat!(
+            "Briefing ready!\n",
+            "MEDIA:https://news.raphael-catarino.fr/briefing/2026-12-15/#top\n",
+            "MEDIA:https://news.raphael-catarino.fr/briefing/2026-12-15/#top\n",
+            "MEDIA:http://user:secret@example.com/bad\n",
+            "MEDIA:data:image/png;base64,AAAA\n",
+            "MEDIA:javascript:alert(1)\n",
+            "MEDIA:",
+        );
         let extracted =
             extract_assistant_media_directives(&store, &layout, &sid, raw, &limits).await;
-        assert!(extracted.attachments.is_empty());
-        assert_eq!(extracted.cleaned_text, raw);
+        assert_eq!(extracted.attachments.len(), 1);
+        assert!(extracted.attachment_ids.is_empty());
+        assert!(matches!(
+            &extracted.attachments[0],
+            ContentPart::EmbedUrl { url }
+                if url == "https://news.raphael-catarino.fr/briefing/2026-12-15/#top"
+        ));
+        assert!(extracted.cleaned_text.contains("Briefing ready!"));
+        assert!(
+            !extracted
+                .cleaned_text
+                .contains("MEDIA:https://news.raphael-catarino.fr")
+        );
+        assert!(
+            extracted
+                .cleaned_text
+                .contains("MEDIA:http://user:secret@example.com/bad")
+        );
+        assert!(
+            extracted
+                .cleaned_text
+                .contains("MEDIA:data:image/png;base64,AAAA")
+        );
+        assert!(extracted.cleaned_text.contains("MEDIA:javascript:alert(1)"));
     }
 
     #[tokio::test]

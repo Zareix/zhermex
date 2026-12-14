@@ -2176,6 +2176,7 @@ fn extract_plain_text(parts: &[ContentPart]) -> String {
             ContentPart::Text { text } => out.push(text.as_str()),
             ContentPart::ToolResult { content, .. } => out.push(content.as_str()),
             ContentPart::Attachment { filename, .. } => out.push(filename.as_str()),
+            ContentPart::EmbedUrl { url } => out.push(url.as_str()),
             ContentPart::Thinking { .. }
             | ContentPart::ImageUrl { .. }
             | ContentPart::ToolCall { .. } => {}

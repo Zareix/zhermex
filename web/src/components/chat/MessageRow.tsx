@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon } from "@phosphor-icons/react"
 import { memo, useEffect, useState } from "react"
 
+import { EmbedUrlBlock } from "@/components/chat/EmbedUrlBlock"
 import { MessageAttachments } from "@/components/chat/MessageAttachments"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -53,6 +54,9 @@ export const MessageRow = memo(function MessageRow({
   const attachmentParts = message.parts.filter(
     (p): p is Extract<typeof p, { type: "attachment" | "image_url" }> =>
       p.type === "attachment" || p.type === "image_url",
+  )
+  const embedUrlParts = message.parts.filter(
+    (p): p is Extract<typeof p, { type: "embed_url" }> => p.type === "embed_url",
   )
 
   if (isUser) {
@@ -126,7 +130,14 @@ export const MessageRow = memo(function MessageRow({
               <MessageAttachments parts={attachmentParts} variant="assistant" />
             </div>
           )}
-          {(text || attachmentParts.length > 0 || turnDuration) && (
+          {embedUrlParts.length > 0 && (
+            <div className="flex w-full min-w-0 flex-col items-start gap-2">
+              {embedUrlParts.map((part, idx) => (
+                <EmbedUrlBlock key={`${part.url}-${idx}`} url={part.url} />
+              ))}
+            </div>
+          )}
+          {(text || attachmentParts.length > 0 || embedUrlParts.length > 0 || turnDuration) && (
             <MessageFooter className="gap-1 tabular-nums">
               {turnDuration && (
                 <TurnDurationFooter

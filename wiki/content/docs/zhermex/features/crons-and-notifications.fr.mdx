@@ -12,6 +12,8 @@ Zhermex embarque un moteur `CronEngine` (`croner` + `chrono-tz`) capable d'exéc
 
 Exécute directement une commande shell dans le `workspace/` du profil avec ses variables d'environnement — idéal pour les sauvegardes, vérifications de santé ou synchronisations périodiques sans coût LLM.
 
+Dès qu'un script produit une sortie non vide ou échoue, Zhermex persiste automatiquement une session cron (`source: "cron"`) contenant la commande exécutée et la sortie complète (y compris d'éventuelles directives `MEDIA:` / pièces jointes et embeds HTML) : le résultat remonte ainsi dans la liste des sessions (avec le filtre crons), la recherche FTS5, l'historique `cron_runs` et les liens profonds des notifications. Les exécutions silencieuses sans sortie (code `0`) ne créent pas de session vide.
+
 ### 2. Crons `prompt` (avec `preflight` anti-gaspillage)
 
 Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-chargés en option. Pour éviter de consommer des tokens lorsqu'il n'y a rien de nouveau, ajoutez une commande shell **`preflight`** :
@@ -35,6 +37,14 @@ Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-ch
 }
 ```
 
+## Vue simplifiée des résultats de cron
+
+La webapp et l'app iOS native ouvrent par défaut les sessions cron (`prompt` et `script`) dans une **vue simplifiée centrée plein écran** :
+
+- Affiche uniquement le dernier message de sortie avec tout le rendu riche (Markdown, liens, images, embeds HTML sandboxés, iframes URL `MEDIA:https://...`, diagrammes Mermaid, formules LaTeX et fichiers joints), en masquant le prompt cron, les skills pré-chargés, les blocs `thinking` et les appels d'outils.
+- Propose un bouton discret dans la barre supérieure (**Full thread** ↔ **Simplified**) pour basculer à tout moment vers le thread complet ou envoyer un message de suivi.
+- Les sessions dans lesquelles vous avez déjà envoyé un message de suivi s'ouvrent automatiquement en vue thread complète (le bouton de bascule reste disponible).
+
 ## Notifications (iOS APNs, Bark & webhooks personnalisés)
 
 Déclarez vos notifiers dans `config.yaml` — soit en **APNs iOS natif** (`kind: apns`, HTTP/2 direct avec clé Apple `.p8`), soit en **webhook** (`kind: webhook`, templates JSON avec `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, `{{url | json}}`, blocs conditionnels `{% if url %}, "url": {{url | json}}{% endif %}` et URLs `${ENV_VAR}`) — puis configurez vos préférences dans `profile.yaml` :
@@ -42,7 +52,7 @@ Déclarez vos notifiers dans `config.yaml` — soit en **APNs iOS natif** (`kind
 - **APNs iOS natif (`kind: apns`)** : renseignez `team_id`, `key_id`, `bundle_id` et `private_key` (PEM `.p8` ou chemin fichier via `${APNS_PRIVATE_KEY}`). L'app iOS enregistre automatiquement son token via `POST /api/v1/devices/apns` (environnement `sandbox`/`production` par appareil) et le désinscrit à la déconnexion ; les tokens `410 Unregistered` sont purgés automatiquement, et le tap ouvre directement la session via `zhermex://`.
 - **Politiques & groupes cron** : `never`, `on_error`, `on_output` ou `always`, avec un champ optionnel `notify_group` par cron (défaut `"Zhermex Crons"`, transmis en `thread-id` APNs).
 - **Tours longs** : `notifications.on_long_run_secs` envoie une notification lorsqu'une réponse de chat dépasse le seuil configuré (ex : `60` secondes).
-- **Liens directs vers la session (`link_mode`)** : chaque notifier dans `config.yaml` choisit le type de lien attaché aux notifications de tours longs et de crons `prompt` :
+- **Liens directs vers la session (`link_mode`)** : chaque notifier dans `config.yaml` choisit le type de lien attaché aux notifications de tours longs et de crons (`prompt` et `script`) :
   - `web` (défaut) : ouvre `<server.public_url>/sessions/<id>?profile=<slug>` dans la webapp (omis si `server.public_url` / `ZHERMEX_PUBLIC_URL` n'est pas renseigné).
   - `app` : ouvre directement `zhermex://session/<id>?profile=<slug>` dans l'app native iOS ou Desktop Electron.
   - `none` : n'attache aucun lien automatique.

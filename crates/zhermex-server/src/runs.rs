@@ -3650,6 +3650,7 @@ fn estimate_message_tokens(msg: &ChatMessage, uploads: &UploadsConfig) -> usize 
                 name, arguments, ..
             } => (name.len() + arguments.to_string().len()) / 4 + 8,
             ContentPart::ImageUrl { .. } => 1000,
+            ContentPart::EmbedUrl { url } => url.len() / 4 + 8,
             ContentPart::Attachment {
                 mime_type,
                 size_bytes,
@@ -3730,6 +3731,12 @@ async fn summarize_messages_with_llm(
                         snippet.push('\n');
                     }
                     snippet.push_str("[image attachment]");
+                }
+                ContentPart::EmbedUrl { url } => {
+                    if !snippet.is_empty() {
+                        snippet.push('\n');
+                    }
+                    snippet.push_str(&format!("[embedded URL: {url}]"));
                 }
                 ContentPart::Attachment {
                     filename,

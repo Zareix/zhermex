@@ -94,6 +94,7 @@ export type ContentPart =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "image_url"; url: string }
+  | { type: "embed_url"; url: string }
   | { type: "attachment"; id: string; filename: string; mime_type: string; size_bytes: number }
   | { type: "tool_call"; id: string; name: string; arguments: unknown }
   | { type: "tool_result"; tool_call_id: string; content: string; is_error: boolean }

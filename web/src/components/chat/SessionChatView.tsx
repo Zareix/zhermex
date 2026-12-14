@@ -1,10 +1,17 @@
-import { WarningCircleIcon, ArrowClockwiseIcon } from "@phosphor-icons/react"
+import {
+  ArticleIcon,
+  ArrowClockwiseIcon,
+  ChatTextIcon,
+  ClockIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from "react"
 import { ThinkingOrb } from "thinking-orbs"
 
 import { CompactionCheckpoint } from "@/components/chat/CompactionCheckpoint"
+import { CronResultView } from "@/components/chat/CronResultView"
 import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
 import { QueuedMessages } from "@/components/chat/QueuedMessages"
@@ -33,6 +40,13 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
 import { ApiClientError, type ContentPart, type SessionCompactionRecord, api } from "@/lib/api"
+import {
+  type CronViewMode,
+  cleanCronTitle,
+  defaultCronViewMode,
+  isCronSession,
+  selectCronOutputMessage,
+} from "@/lib/cron-view"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
 import { useProfiles } from "@/lib/useProfiles"
 
@@ -43,6 +57,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const [draft, setDraft] = useState("")
   const [sendError, setSendError] = useState<string | null>(null)
   const [steering, setSteering] = useState(false)
+  const [cronViewOverride, setCronViewOverride] = useState<CronViewMode | null>(null)
 
   const detailQuery = useQuery({
     queryKey: ["session", sessionId],
@@ -375,6 +390,8 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     return null
   }, [messages])
 
+  const cronOutputMessage = useMemo(() => selectCronOutputMessage(messages), [messages])
+
   // Stable composer props: token deltas re-render this view, not the composer.
   const isRunning = stream.isRunning || Boolean(detailQuery.data?.active_run)
   const effectiveRunId = stream.activeRunId ?? detailQuery.data?.active_run?.id ?? null
@@ -456,173 +473,237 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   // `runs.error` + `run_failed` event), so the banner survives reloads; offer
   // retry (re-send the last user prompt as-is) or resume actions.
   const failedRun = !isRunning && runs?.at(-1)?.status === "failed" ? runs.at(-1) : null
+  const session = detailQuery.data.session
+  const cronSession = isCronSession(session)
+  const cronViewMode: CronViewMode = !cronSession
+    ? "thread"
+    : (cronViewOverride ?? defaultCronViewMode(session, messages))
+  const isSimplifiedCron = cronSession && cronViewMode === "simplified"
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Messages via official shadcn AI Elements MessageScroller */}
-      <MessageScroller className="min-h-0 flex-1">
-        <MessageScrollerViewport aria-label="Chat messages" className="px-4 md:px-6">
-          <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4 pb-8">
-            {messages.length === 0 && !isRunning ? (
-              <Empty className="border-0 py-12">
-                <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
-              </Empty>
+      {cronSession && (
+        <div
+          className={
+            isSimplifiedCron
+              ? "flex shrink-0 items-center justify-end px-4 pt-2.5 md:px-6"
+              : "flex shrink-0 items-center justify-between gap-3 border-b border-border/60 bg-background/80 px-4 py-2 backdrop-blur-sm md:px-6"
+          }
+        >
+          {!isSimplifiedCron && (
+            <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              <ClockIcon className="size-3.5 shrink-0" weight="duotone" />
+              <span className="truncate font-medium text-foreground/85">
+                {cleanCronTitle(session.title)}
+              </span>
+            </div>
+          )}
+          <Button
+            variant="ghost"
+            size="xs"
+            className="gap-1.5 text-muted-foreground hover:text-foreground"
+            onClick={() => setCronViewOverride(isSimplifiedCron ? "thread" : "simplified")}
+            aria-label={isSimplifiedCron ? "Switch to full thread" : "Switch to simplified view"}
+          >
+            {isSimplifiedCron ? (
+              <>
+                <ChatTextIcon className="size-3.5" />
+                <span>Full thread</span>
+              </>
             ) : (
-              messages.map((msg) => {
-                const checkpoints = compactionsAfterMessage.get(msg.id)
-                const hasPendingToolCall =
-                  liveToolsById.size > 0 &&
-                  msg.role === "assistant" &&
-                  msg.parts.some((p) => p.type === "tool_call" && !toolResultMap.has(p.id))
-                return (
-                  <Fragment key={msg.id}>
-                    <MessageRow
-                      message={msg}
-                      toolResultMap={toolResultMap}
-                      liveToolsById={hasPendingToolCall ? liveToolsById : undefined}
-                      isStickyUser={msg.id === lastUserMessageId}
-                      turnDuration={turnDurationByMessageId.get(msg.id)}
-                      turnProfile={turnProfile}
-                      turnPaused={msg.id !== lastAssistantMessageId}
-                    />
-                    {checkpoints?.map((compaction) => (
-                      <CompactionCheckpoint
-                        key={compaction.id}
-                        compaction={compaction}
-                        summary={
-                          compaction.id === latestCompactionId
-                            ? detailQuery.data.session.summary
-                            : null
-                        }
-                      />
-                    ))}
-                  </Fragment>
-                )
-              })
+              <>
+                <ArticleIcon className="size-3.5" />
+                <span>Simplified</span>
+              </>
             )}
+          </Button>
+        </div>
+      )}
 
-            {failedRun && (
-              <MessageScrollerItem messageId={`failed-${failedRun.id}`}>
-                <Alert variant="destructive" className="mx-auto max-w-2xl">
-                  <WarningCircleIcon className="size-4" />
-                  <AlertTitle>Le tour a échoué</AlertTitle>
-                  <AlertDescription className="break-all">
-                    {failedRun.error ?? "Erreur inconnue"}
-                  </AlertDescription>
-                  <div className="col-span-full mt-1 flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-7"
-                      disabled={retryMutation.isPending || sendMutation.isPending}
-                      onClick={() => retryMutation.mutate()}
-                    >
-                      <ArrowClockwiseIcon weight="duotone" className="size-4" />
-                      Réessayer
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-7"
-                      disabled={sendMutation.isPending || retryMutation.isPending}
-                      onClick={() =>
-                        sendMutation.mutate([
-                          { type: "text", text: "Continue the task from where you left off." },
-                        ])
-                      }
-                    >
-                      Reprendre
-                    </Button>
-                  </div>
-                </Alert>
-              </MessageScrollerItem>
-            )}
-
-            {isRunning && !liveTurnRendered && (
-              <MessageScrollerItem
-                messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
-              >
-                <Message align="start">
-                  <MessageContent>
-                    {stream.thinking && <ReasoningTrace text={stream.thinking} streaming />}
-                    {liveUncommittedTools.map((tc) => (
-                      <ToolCallTrace
-                        key={tc.id}
-                        name={tc.name}
-                        args={tc.arguments}
-                        output={tc.output}
-                        status={tc.status}
-                      />
-                    ))}
-                    {!stream.thinking && !stream.text && liveUncommittedTools.length === 0 && (
-                      <Trace>
-                        <TraceLine status="running">
-                          <TraceIcon>
-                            <ThinkingOrb state="composing" size={20} />
-                          </TraceIcon>
-                          <TraceTitle>Thinking</TraceTitle>
-                        </TraceLine>
-                      </Trace>
-                    )}
-                    {stream.text && (
-                      <Bubble variant="ghost">
-                        <BubbleContent className="w-full">
-                          <MarkdownMessage content={stream.text} isStreaming={isRunning} />
-                        </BubbleContent>
-                      </Bubble>
-                    )}
-                    <LiveTurnTimer
-                      startedAt={
-                        stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null
-                      }
-                      profile={turnProfile}
-                    />
-                  </MessageContent>
-                </Message>
-              </MessageScrollerItem>
-            )}
-          </MessageScrollerContent>
-        </MessageScrollerViewport>
-        <UserMessageRail messages={messages} />
-        <MessageScrollerButton
-          direction="end"
-          behavior="smooth"
-          className="rounded-full shadow-md"
+      {isSimplifiedCron ? (
+        <CronResultView
+          session={session}
+          outputMessage={cronOutputMessage}
+          isRunning={isRunning}
+          streamText={stream.text}
+          runStartedAt={stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null}
+          failedRun={failedRun}
+          turnDuration={
+            cronOutputMessage ? turnDurationByMessageId.get(cronOutputMessage.id) : undefined
+          }
+          turnProfile={turnProfile}
+          onSwitchToThread={() => setCronViewOverride("thread")}
+          onRetry={() => retryMutation.mutate()}
+          isRetrying={retryMutation.isPending || sendMutation.isPending}
         />
-      </MessageScroller>
+      ) : (
+        <>
+          {/* Messages via official shadcn AI Elements MessageScroller */}
+          <MessageScroller className="min-h-0 flex-1">
+            <MessageScrollerViewport aria-label="Chat messages" className="px-4 md:px-6">
+              <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4 pb-8">
+                {messages.length === 0 && !isRunning ? (
+                  <Empty className="border-0 py-12">
+                    <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
+                  </Empty>
+                ) : (
+                  messages.map((msg) => {
+                    const checkpoints = compactionsAfterMessage.get(msg.id)
+                    const hasPendingToolCall =
+                      liveToolsById.size > 0 &&
+                      msg.role === "assistant" &&
+                      msg.parts.some((p) => p.type === "tool_call" && !toolResultMap.has(p.id))
+                    return (
+                      <Fragment key={msg.id}>
+                        <MessageRow
+                          message={msg}
+                          toolResultMap={toolResultMap}
+                          liveToolsById={hasPendingToolCall ? liveToolsById : undefined}
+                          isStickyUser={msg.id === lastUserMessageId}
+                          turnDuration={turnDurationByMessageId.get(msg.id)}
+                          turnProfile={turnProfile}
+                          turnPaused={msg.id !== lastAssistantMessageId}
+                        />
+                        {checkpoints?.map((compaction) => (
+                          <CompactionCheckpoint
+                            key={compaction.id}
+                            compaction={compaction}
+                            summary={
+                              compaction.id === latestCompactionId
+                                ? detailQuery.data.session.summary
+                                : null
+                            }
+                          />
+                        ))}
+                      </Fragment>
+                    )
+                  })
+                )}
 
-      <QueuedMessages
-        sessionId={sessionId}
-        queuedMessages={queuedMessages}
-        isRunning={isRunning}
-        onError={(msg) => setSendError(msg)}
-        onDrained={() => setSendError(null)}
-      />
+                {failedRun && (
+                  <MessageScrollerItem messageId={`failed-${failedRun.id}`}>
+                    <Alert variant="destructive" className="mx-auto max-w-2xl">
+                      <WarningCircleIcon className="size-4" />
+                      <AlertTitle>Le tour a échoué</AlertTitle>
+                      <AlertDescription className="break-all">
+                        {failedRun.error ?? "Erreur inconnue"}
+                      </AlertDescription>
+                      <div className="col-span-full mt-1 flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7"
+                          disabled={retryMutation.isPending || sendMutation.isPending}
+                          onClick={() => retryMutation.mutate()}
+                        >
+                          <ArrowClockwiseIcon weight="duotone" className="size-4" />
+                          Réessayer
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7"
+                          disabled={sendMutation.isPending || retryMutation.isPending}
+                          onClick={() =>
+                            sendMutation.mutate([
+                              { type: "text", text: "Continue the task from where you left off." },
+                            ])
+                          }
+                        >
+                          Reprendre
+                        </Button>
+                      </div>
+                    </Alert>
+                  </MessageScrollerItem>
+                )}
 
-      {/* Error + Composer */}
-      <PromptComposer
-        value={draft}
-        onChange={setDraft}
-        onSubmit={submit}
-        onQueue={queueIt}
-        onStop={effectiveRunId ? stopRun : undefined}
-        isRunning={isRunning}
-        isSubmitting={sendPending}
-        isSteering={steering}
-        error={displayError}
-        provider={defaultProvider}
-        selectedModel={sessionModel}
-        defaultModel={defaultModel}
-        onSelectModel={selectModel}
-        attachments={attachments.items}
-        onAddFiles={attachments.addFiles}
-        onRemoveAttachment={attachments.remove}
-        isUploadingAttachments={attachments.isUploading}
-        attachmentError={attachments.error}
-        visionSupported={supportsVision}
-        hasVisionFallback={Boolean(configQuery.data?.profile.vision_model)}
-        info={composerInfo}
-      />
+                {isRunning && !liveTurnRendered && (
+                  <MessageScrollerItem
+                    messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
+                  >
+                    <Message align="start">
+                      <MessageContent>
+                        {stream.thinking && <ReasoningTrace text={stream.thinking} streaming />}
+                        {liveUncommittedTools.map((tc) => (
+                          <ToolCallTrace
+                            key={tc.id}
+                            name={tc.name}
+                            args={tc.arguments}
+                            output={tc.output}
+                            status={tc.status}
+                          />
+                        ))}
+                        {!stream.thinking && !stream.text && liveUncommittedTools.length === 0 && (
+                          <Trace>
+                            <TraceLine status="running">
+                              <TraceIcon>
+                                <ThinkingOrb state="composing" size={20} />
+                              </TraceIcon>
+                              <TraceTitle>Thinking</TraceTitle>
+                            </TraceLine>
+                          </Trace>
+                        )}
+                        {stream.text && (
+                          <Bubble variant="ghost">
+                            <BubbleContent className="w-full">
+                              <MarkdownMessage content={stream.text} isStreaming={isRunning} />
+                            </BubbleContent>
+                          </Bubble>
+                        )}
+                        <LiveTurnTimer
+                          startedAt={
+                            stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null
+                          }
+                          profile={turnProfile}
+                        />
+                      </MessageContent>
+                    </Message>
+                  </MessageScrollerItem>
+                )}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <UserMessageRail messages={messages} />
+            <MessageScrollerButton
+              direction="end"
+              behavior="smooth"
+              className="rounded-full shadow-md"
+            />
+          </MessageScroller>
+
+          <QueuedMessages
+            sessionId={sessionId}
+            queuedMessages={queuedMessages}
+            isRunning={isRunning}
+            onError={(msg) => setSendError(msg)}
+            onDrained={() => setSendError(null)}
+          />
+
+          {/* Error + Composer */}
+          <PromptComposer
+            value={draft}
+            onChange={setDraft}
+            onSubmit={submit}
+            onQueue={queueIt}
+            onStop={effectiveRunId ? stopRun : undefined}
+            isRunning={isRunning}
+            isSubmitting={sendPending}
+            isSteering={steering}
+            error={displayError}
+            provider={defaultProvider}
+            selectedModel={sessionModel}
+            defaultModel={defaultModel}
+            onSelectModel={selectModel}
+            attachments={attachments.items}
+            onAddFiles={attachments.addFiles}
+            onRemoveAttachment={attachments.remove}
+            isUploadingAttachments={attachments.isUploading}
+            attachmentError={attachments.error}
+            visionSupported={supportsVision}
+            hasVisionFallback={Boolean(configQuery.data?.profile.vision_model)}
+            info={composerInfo}
+          />
+        </>
+      )}
     </div>
   )
 }

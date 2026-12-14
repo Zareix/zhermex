@@ -564,6 +564,7 @@ public enum ContentPart: Codable, Sendable, Equatable {
   case text(String)
   case thinking(String)
   case imageUrl(String)
+  case embedUrl(String)
   case toolCall(id: String, name: String, arguments: JSONValue)
   case toolResult(toolCallId: String, content: String, isError: Bool)
   case attachment(id: String, filename: String, mimeType: String, sizeBytes: Int)
@@ -586,6 +587,8 @@ public enum ContentPart: Codable, Sendable, Equatable {
       self = .thinking(try container.decode(String.self, forKey: .text))
     case "image_url":
       self = .imageUrl(try container.decode(String.self, forKey: .url))
+    case "embed_url":
+      self = .embedUrl(try container.decode(String.self, forKey: .url))
     case "tool_call":
       let id = try container.decode(String.self, forKey: .id)
       let name = try container.decode(String.self, forKey: .name)
@@ -618,6 +621,9 @@ public enum ContentPart: Codable, Sendable, Equatable {
       try container.encode(text, forKey: .text)
     case .imageUrl(let url):
       try container.encode("image_url", forKey: .type)
+      try container.encode(url, forKey: .url)
+    case .embedUrl(let url):
+      try container.encode("embed_url", forKey: .type)
       try container.encode(url, forKey: .url)
     case .toolCall(let id, let name, let arguments):
       try container.encode("tool_call", forKey: .type)

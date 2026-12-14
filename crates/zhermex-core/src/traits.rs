@@ -31,6 +31,9 @@ pub enum ContentPart {
     ImageUrl {
         url: String,
     },
+    EmbedUrl {
+        url: String,
+    },
     ToolCall {
         id: String,
         name: String,

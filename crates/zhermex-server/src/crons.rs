@@ -8,10 +8,11 @@ use chrono::Utc;
 use tokio::process::Command;
 use tokio::sync::RwLock;
 use tracing::Instrument;
-use zhermex_core::config::{ProfileConfig, interpolate_env};
+use zhermex_core::config::{ProfileConfig, UploadsConfig, interpolate_env};
+use zhermex_core::profile::ProfileLayout;
 use zhermex_core::traits::{ContentPart, MessageRole, Notification};
 use zhermex_core::{Result, ZhermexError};
-use zhermex_storage::{CronNotifyPolicy, CronPayload, CronRecord, compute_next_run};
+use zhermex_storage::{CronNotifyPolicy, CronPayload, CronRecord, ProfileStore, compute_next_run};
 use zhermex_tools::fs::resolve_path;
 use zhermex_tools::notify::{NotifyTarget, send_notification_checked};
 use zhermex_tools::skills::read_skill_detail;
@@ -321,6 +322,20 @@ async fn execute_cron(
             let status = if is_error { "failed" } else { "completed" };
             let trimmed_out = output.trim().to_string();
 
+            let uploads_limits = state.config.read().await.uploads;
+            let session_id = record_script_cron_session(
+                &store,
+                &layout,
+                cron,
+                command,
+                exit_code,
+                timed_out,
+                is_error,
+                &trimmed_out,
+                &uploads_limits,
+            )
+            .await?;
+
             store.finish_cron_run(
                 &cron_run.id,
                 &cron.id,
@@ -331,7 +346,7 @@ async fn execute_cron(
                 } else {
                     Some(trimmed_out.as_str())
                 },
-                None,
+                session_id.as_deref(),
                 None,
                 next_run_iso.as_deref(),
             )?;
@@ -345,7 +360,7 @@ async fn execute_cron(
                 status,
                 is_error,
                 &trimmed_out,
-                None,
+                session_id.as_deref(),
             )
             .await;
             Ok(CronOutcome { status, exit_code })
@@ -562,6 +577,83 @@ async fn execute_cron(
             })
         }
     }
+}
+
+/// Persists a cron session for a script run whenever it produces output or fails,
+/// so script results appear in the session list, Cron simplified view, FTS5 search,
+/// and notification deep links without spamming empty silent polls.
+#[allow(clippy::too_many_arguments)]
+async fn record_script_cron_session(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    cron: &CronRecord,
+    command: &str,
+    exit_code: Option<i32>,
+    timed_out: bool,
+    is_error: bool,
+    trimmed_out: &str,
+    uploads_limits: &UploadsConfig,
+) -> Result<Option<String>> {
+    if trimmed_out.is_empty() && !is_error {
+        return Ok(None);
+    }
+
+    let session =
+        store.create_session_for_cron(&format!("[Cron] {}", cron.name), &cron.id, None)?;
+
+    let status_summary = if timed_out {
+        format!("timed out after {SCRIPT_TIMEOUT_SECS}s")
+    } else if let Some(code) = exit_code {
+        format!("exit {code}")
+    } else {
+        "failed to spawn".to_string()
+    };
+    let user_prompt = format!("Cron script ({status_summary}):\n```sh\n{command}\n```");
+    store.insert_message(
+        &session.id,
+        None,
+        MessageRole::User,
+        &[ContentPart::Text { text: user_prompt }],
+        None,
+    )?;
+
+    let raw_reply = if !trimmed_out.is_empty() {
+        trimmed_out.to_string()
+    } else {
+        format!("Script failed ({status_summary}).")
+    };
+    let extracted = crate::attachments::extract_assistant_media_directives(
+        store,
+        layout,
+        &session.id,
+        &raw_reply,
+        uploads_limits,
+    )
+    .await;
+
+    let mut assistant_parts = Vec::new();
+    if !extracted.cleaned_text.is_empty() {
+        assistant_parts.push(ContentPart::Text {
+            text: extracted.cleaned_text,
+        });
+    }
+    assistant_parts.extend(extracted.attachments);
+    if assistant_parts.is_empty() {
+        assistant_parts.push(ContentPart::Text { text: raw_reply });
+    }
+
+    let committed = store.insert_message(
+        &session.id,
+        None,
+        MessageRole::Assistant,
+        &assistant_parts,
+        None,
+    )?;
+    if !extracted.attachment_ids.is_empty() {
+        store.link_attachments_to_message(&extracted.attachment_ids, &session.id, &committed.id)?;
+    }
+
+    Ok(Some(session.id))
 }
 
 async fn run_shell_command(
@@ -865,5 +957,104 @@ mod tests {
         let (_, body) = format_cron_notification("t".to_string(), &output);
         assert!(body.ends_with('…'));
         assert!(body.len() <= MAX_NOTIFY_BODY_BYTES + '…'.len_utf8());
+    }
+
+    #[tokio::test]
+    async fn script_cron_creates_session_on_output_or_error_and_skips_silent_ok() {
+        use zhermex_core::config::UploadsConfig;
+        use zhermex_core::profile::HomeLayout;
+        use zhermex_core::traits::{ContentPart, MessageRole};
+        use zhermex_storage::{CreateCronInput, CronNotifyPolicy, CronPayload, ProfileStore};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = HomeLayout::resolve(Some(tmp.path().to_path_buf())).unwrap();
+        let layout = home.profile("default").unwrap();
+        layout.ensure_initialized().unwrap();
+        let store = ProfileStore::open(&layout.state_db_path()).unwrap();
+
+        let cron = store
+            .create_cron(CreateCronInput {
+                name: "Dealabs Top 10".to_string(),
+                enabled: true,
+                schedule: "0 18 * * *".to_string(),
+                timezone: "Europe/Paris".to_string(),
+                payload: CronPayload::Script {
+                    command: "echo hi".to_string(),
+                    cwd: None,
+                },
+                notify_policy: CronNotifyPolicy::OnOutput,
+                notifier_name: None,
+                notify_group: None,
+            })
+            .unwrap();
+
+        let limits = UploadsConfig::default();
+
+        // Silent zero-output success creates no session.
+        let silent = super::record_script_cron_session(
+            &store,
+            &layout,
+            &cron,
+            "echo",
+            Some(0),
+            false,
+            false,
+            "",
+            &limits,
+        )
+        .await
+        .unwrap();
+        assert!(silent.is_none());
+
+        // Non-empty output creates a cron session with user command + assistant output.
+        let with_out = super::record_script_cron_session(
+            &store,
+            &layout,
+            &cron,
+            "dealabs-top10.py",
+            Some(0),
+            false,
+            false,
+            "## Dealabs Top 10\n\n**153.43€**",
+            &limits,
+        )
+        .await
+        .unwrap()
+        .expect("session created");
+        let session = store.get_session(&with_out).unwrap().unwrap();
+        assert_eq!(session.source, "cron");
+        assert_eq!(session.cron_id.as_deref(), Some(cron.id.as_str()));
+        assert_eq!(session.title, "[Cron] Dealabs Top 10");
+
+        let msgs = store.list_messages(&with_out).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, MessageRole::User);
+        assert_eq!(msgs[1].role, MessageRole::Assistant);
+        assert!(matches!(
+            msgs[1].parts.first(),
+            Some(ContentPart::Text { text }) if text.contains("Dealabs Top 10")
+        ));
+
+        // Failed run with empty stdout still creates a session describing the failure.
+        let failed = super::record_script_cron_session(
+            &store,
+            &layout,
+            &cron,
+            "false",
+            Some(1),
+            false,
+            true,
+            "",
+            &limits,
+        )
+        .await
+        .unwrap()
+        .expect("failed session created");
+        let failed_msgs = store.list_messages(&failed).unwrap();
+        assert_eq!(failed_msgs.len(), 2);
+        assert!(matches!(
+            failed_msgs[1].parts.first(),
+            Some(ContentPart::Text { text }) if text.contains("exit 1")
+        ));
     }
 }

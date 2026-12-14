@@ -601,6 +601,7 @@ fn serialize_message(msg: &ChatMessage) -> Vec<Value> {
                     }
                     ContentPart::Thinking { .. }
                     | ContentPart::ImageUrl { .. }
+                    | ContentPart::EmbedUrl { .. }
                     | ContentPart::Attachment { .. }
                     | ContentPart::ToolResult { .. } => {}
                 }

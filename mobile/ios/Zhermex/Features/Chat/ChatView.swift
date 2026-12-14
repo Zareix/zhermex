@@ -24,6 +24,7 @@ struct ChatView: View {
   @State private var showFileImporter = false
   @State private var showCamera = false
   @State private var previewAttachment: AttachmentPreviewItem?
+  @State private var cronViewOverride: CronViewMode?
   @State private var isFollowingBottom = true
   @State private var isNearBottom = true
   @State private var isUserScrolling = false
@@ -31,6 +32,14 @@ struct ChatView: View {
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
     let navTitle = controller.resolvedTitle(fallback: route.title)
+    let isCron = isCronSession(controller.session)
+    let effectiveCronMode: CronViewMode =
+      isCron
+      ? (cronViewOverride
+        ?? defaultCronViewMode(session: controller.session, messages: controller.messages))
+      : .thread
+    let isSimplifiedCron = isCron && effectiveCronMode == .simplified
+    let cronOutputMessage = isSimplifiedCron ? selectCronOutputMessage(from: controller.messages) : nil
 
     Group {
       if route.sessionId != nil && controller.session == nil && controller.error == nil {
@@ -43,15 +52,48 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if controller.showGreeting {
         greetingView(palette: palette)
+      } else if isSimplifiedCron, let cronSession = controller.session {
+        CronResultView(
+          session: cronSession,
+          outputMessage: cronOutputMessage,
+          isRunning: controller.isRunActive,
+          streamText: controller.streamStore.text,
+          activeError: controller.error ?? controller.streamStore.error,
+          durationLabel: cronOutputMessage.flatMap { controller.durationLabels[$0.id] },
+          profile: auth.activeProfile,
+          onPreviewAttachment: { item in
+            previewAttachment = item
+          },
+          onSwitchToThread: {
+            cronViewOverride = .thread
+          }
+        )
       } else {
         timelineView(palette: palette)
       }
     }
     .background(palette.background.ignoresSafeArea())
-    .navigationTitle(navTitle)
+    .navigationTitle(isSimplifiedCron ? "" : navTitle)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .toolbar {
+      if isCron {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            cronViewOverride = isSimplifiedCron ? .thread : .simplified
+          } label: {
+            Image(
+              systemName: isSimplifiedCron
+                ? "bubble.left.and.text.bubble.right"
+                : "doc.plaintext"
+            )
+          }
+          .accessibilityLabel(
+            isSimplifiedCron ? "Switch to full thread" : "Switch to simplified view"
+          )
+        }
+      }
+
       if controller.sessionId != nil {
         ToolbarItem(placement: .topBarTrailing) {
           Button {
@@ -64,9 +106,12 @@ struct ChatView: View {
       }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      composerDock(palette: palette)
+      if !isSimplifiedCron {
+        composerDock(palette: palette)
+      }
     }
     .task(id: route.nonce) {
+      cronViewOverride = nil
       await controller.configure(route: route, router: router, onSessionDeleted: { dismiss() })
     }
     .onChange(of: scenePhase) { _, phase in

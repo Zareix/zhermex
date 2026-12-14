@@ -84,11 +84,14 @@ struct ChatMessageRow: View {
     let toolCalls = extractToolCalls()
     let text = joinedTextParts()
     let attachments = attachmentsFromParts(message.parts)
+    let embedUrls = extractEmbedUrls()
     let images = attachments.filter(\.isImage)
     let htmlFiles = attachments.filter { $0.isHtml && $0.id != nil }
     let files = attachments.filter { !$0.isImage && !($0.isHtml && $0.id != nil) }
 
-    if !thinkingParts.isEmpty || !toolCalls.isEmpty || !text.isEmpty || !attachments.isEmpty {
+    if !thinkingParts.isEmpty || !toolCalls.isEmpty || !text.isEmpty || !attachments.isEmpty
+      || !embedUrls.isEmpty
+    {
       VStack(alignment: .leading, spacing: 8) {
         ForEach(Array(thinkingParts.enumerated()), id: \.offset) { _, thought in
           LocalCollapsibleBlock(
@@ -157,6 +160,10 @@ struct ChatMessageRow: View {
 
         ForEach(Array(files.enumerated()), id: \.offset) { _, att in
           attachmentFileCard(att, palette: palette)
+        }
+
+        ForEach(Array(embedUrls.enumerated()), id: \.offset) { _, rawUrl in
+          EmbedUrlView(rawUrl: rawUrl, palette: palette)
         }
 
         if durationLabel != nil || !text.isEmpty {
@@ -296,6 +303,13 @@ struct ChatMessageRow: View {
       if case .toolCall(let id, let name, let arguments) = part {
         return ExtractedToolCall(id: id, name: name, arguments: arguments)
       }
+      return nil
+    }
+  }
+
+  private func extractEmbedUrls() -> [String] {
+    message.parts.compactMap { part in
+      if case .embedUrl(let value) = part, !value.isEmpty { return value }
       return nil
     }
   }
