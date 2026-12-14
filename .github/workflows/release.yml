@@ -150,6 +150,47 @@ jobs:
           name: ${{ matrix.artifact }}
           path: desktop/dist/*
 
+  ios-testflight:
+    name: iOS (TestFlight)
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare App Store Connect API key
+        run: |
+          mkdir -p "$HOME/private_keys"
+          printf '%s' "${{ secrets.APPLE_API_KEY_P8_BASE64 }}" | base64 --decode > "$HOME/private_keys/AuthKey_${{ secrets.APPLE_API_KEY_ID }}.p8"
+          chmod 600 "$HOME/private_keys/AuthKey_${{ secrets.APPLE_API_KEY_ID }}.p8"
+          echo "ASC_KEY_PATH=$HOME/private_keys/AuthKey_${{ secrets.APPLE_API_KEY_ID }}.p8" >> "$GITHUB_ENV"
+
+      - name: Archive iOS app
+        run: |
+          # Signing is deferred to -exportArchive so Apple's cloud-managed
+          # distribution certificate is used without a local .p12 in CI.
+          xcodebuild \
+            -project mobile/ios/Zhermex.xcodeproj \
+            -scheme Zhermex \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "${{ runner.temp }}/DerivedData" \
+            -archivePath "${{ runner.temp }}/Zhermex.xcarchive" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+      - name: Sign & upload to TestFlight
+        run: |
+          xcodebuild -exportArchive \
+            -archivePath "${{ runner.temp }}/Zhermex.xcarchive" \
+            -exportPath "${{ runner.temp }}/export" \
+            -exportOptionsPlist mobile/ios/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "${{ secrets.APPLE_API_KEY_ID }}" \
+            -authenticationKeyIssuerID "${{ secrets.APPLE_API_ISSUER }}"
+
   package-assets:
     name: Bundle release assets
     needs:

@@ -2,7 +2,8 @@
 
 Sur chaque tag `v*`, `.github/workflows/release.yml` (appuyé sur les workflows réutilisables `zareix/gh-actions`) publie automatiquement :
 1. **L'image conteneur multi-arch** (`linux/amd64`, `linux/arm64`) sur **GHCR** (`ghcr.io/zareix/zhermex`).
-2. **Les binaires Rust autonomes** (`zhermex-linux-x86_64.tar.gz`, `zhermex-linux-aarch64.tar.gz`, `zhermex-macos-arm64.tar.gz` + `.sha256`) attachés à la **GitHub Release**.
+2. **Les binaires Rust autonomes** (`zhermex-linux-x86_64.tar.gz`, `zhermex-linux-aarch64.tar.gz`, `zhermex-macos-arm64.tar.gz` + `.sha256`) et les installateurs **Desktop** (macOS signé/notarisé, Windows, Linux) attachés à la **GitHub Release**.
+3. **L'application iOS sur TestFlight** (`ios-testflight` sur `macos-26` : archive Release + Cloud Signing via `mobile/ios/ExportOptions.plist` et les secrets App Store Connect `APPLE_API_KEY_*`, sans bloquer la GitHub Release).
 
 ---
 
