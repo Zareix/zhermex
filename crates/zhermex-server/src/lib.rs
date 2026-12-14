@@ -2105,4 +2105,187 @@ mod tests {
             "all tools in a parallel wave must emit ToolStarted before any ToolFinished"
         );
     }
+
+    #[tokio::test]
+    async fn apns_devices_routes_and_config_redaction_roundtrip() {
+        let dir = tempdir().unwrap();
+        let state = AppState::init(HomeLayout::from_root(dir.path())).unwrap();
+        let app = build_router(state.clone());
+
+        // Setup initial admin user
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        // Register an iOS APNs device
+        let dev_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/devices/apns")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"device_token":"{dev_token}","environment":"sandbox","label":"iPhone 16"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let reg_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reg_json["device_token"], dev_token);
+        assert_eq!(reg_json["environment"], "sandbox");
+        assert_eq!(reg_json["label"], "iPhone 16");
+
+        // Invalid token returns 400
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/devices/apns")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"device_token":"bad"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // List devices returns 1 device
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/devices/apns")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let list_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list_json["devices"].as_array().unwrap().len(), 1);
+
+        // Save global config with literal APNs private_key, verify redaction & preservation
+        let mut cfg = state.config.read().await.clone();
+        cfg.notifiers.insert(
+            "ios".to_string(),
+            zhermex_core::config::NotifierConfig {
+                kind: zhermex_core::config::NotifierKind::Apns,
+                method: "POST".to_string(),
+                url: String::new(),
+                headers: std::collections::BTreeMap::new(),
+                body_template: None,
+                link_mode: zhermex_core::config::NotifierLinkMode::App,
+                apns: Some(zhermex_core::config::ApnsConfig {
+                    team_id: "KC74NH6SS8".to_string(),
+                    key_id: "KEY1234567".to_string(),
+                    bundle_id: "com.raphaelgc.zhermex".to_string(),
+                    private_key: "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"
+                        .to_string(),
+                    sandbox: None,
+                }),
+            },
+        );
+        let res = app
+            .clone()
+            .oneshot(
+                Request::put("/api/v1/config")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "scope": "global", "global": cfg }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let cfg_res: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg_res["global"]["notifiers"]["ios"]["apns"]["private_key"],
+            "***REDACTED***"
+        );
+
+        // Resaving redacted payload must preserve the original private_key on disk
+        let res = app
+            .clone()
+            .oneshot(
+                Request::put("/api/v1/config")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "scope": "global", "global": cfg_res["global"] })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let saved_key = state.config.read().await.notifiers["ios"]
+            .apns
+            .as_ref()
+            .unwrap()
+            .private_key
+            .clone();
+        assert!(saved_key.contains("SECRET"));
+
+        // Delete device returns 204, second delete returns 404
+        let res = app
+            .clone()
+            .oneshot(
+                Request::delete(format!("/api/v1/devices/apns/{dev_token}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+        let res = app
+            .oneshot(
+                Request::delete(format!("/api/v1/devices/apns/{dev_token}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
 }

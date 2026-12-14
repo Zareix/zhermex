@@ -1,7 +1,7 @@
 # Configuration Zhermex (`config.yaml` & `profile.yaml`)
 
 Zhermex sépare la configuration en deux niveaux :
-- **`$ZHERMEX_HOME/config.yaml`** : serveur HTTP, providers LLM partagés, notifiers webhook (Bark, ntfy, etc.).
+- **`$ZHERMEX_HOME/config.yaml`** : serveur HTTP, providers LLM partagés, notifiers (iOS APNs natif & webhooks Bark/ntfy).
 - **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** : overrides propres au profil (modèle, modèle vision, budgets de contexte, variables d'env, outils, serveurs MCP, notifications).
 
 ## Variables d'environnement & Secrets
@@ -13,7 +13,7 @@ Zhermex sépare la configuration en deux niveaux :
 - `ZHERMEX_LOG_FORMAT` : format de sortie des logs (`compact` par défaut, ou `json` pour des logs structurés NDJSON ; également configurable via `--log-format` ou `server.log_format` dans `config.yaml`).
 - `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_AUTH` / `OTEL_SERVICE_NAME` : utilisables via interpolation `${...}` (ou en fallback direct pour l'endpoint/service) lorsque `observability.otlp.enabled: true`.
 - `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : création automatique du premier compte admin si `global.db` est vide.
-- **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` des notifiers, `observability.otlp.endpoint`, `observability.otlp.headers`, et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
+- **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` et `apns.*` des notifiers, `observability.otlp.endpoint`, `observability.otlp.headers`, et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
 - **Variable spéciale `${SESSION_ID}`** : disponible dans `providers.<name>.default_headers` (injectée aussi automatiquement en `x-opencode-session` pour les endpoints `opencode.ai`).
 
 ## Exemple `config.yaml` (avec OpenCode Go + Bark)
@@ -51,6 +51,15 @@ providers:
       x-opencode-session: "${SESSION_ID}"
 
 notifiers:
+  ios:
+    kind: apns
+    link_mode: app # app (zhermex://, par défaut pour APNs) | none
+    apns:
+      team_id: "KC74NH6SS8"
+      key_id: "${APNS_KEY_ID}"
+      bundle_id: "com.raphaelgc.zhermex"
+      private_key: "${APNS_PRIVATE_KEY}" # contenu PEM du .p8 (supporte \n) ou chemin fichier .p8
+      # sandbox: true # optionnel ; par défaut utilise l'environnement déclaré par chaque iPhone
   bark:
     kind: webhook
     method: POST

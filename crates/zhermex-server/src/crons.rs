@@ -13,7 +13,7 @@ use zhermex_core::traits::{ContentPart, MessageRole, Notification};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{CronNotifyPolicy, CronPayload, CronRecord, compute_next_run};
 use zhermex_tools::fs::resolve_path;
-use zhermex_tools::notify::send_notification_checked;
+use zhermex_tools::notify::{NotifyTarget, send_notification_checked};
 use zhermex_tools::skills::read_skill_detail;
 
 use crate::runs::RunTraceContext;
@@ -669,6 +669,11 @@ async fn maybe_notify_cron(
     let req_id = trace.request_id.as_deref().unwrap_or("");
     let user_id = trace.user_id.as_deref().unwrap_or("");
     let started = Instant::now();
+    let target = NotifyTarget {
+        global_store: &state.global_store,
+        user_id: trace.user_id.as_deref(),
+        profile_slug,
+    };
     match send_notification_checked(
         &cfg,
         Notification {
@@ -677,6 +682,7 @@ async fn maybe_notify_cron(
             url,
             group: Some(group),
         },
+        Some(&target),
     )
     .await
     {

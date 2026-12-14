@@ -1,6 +1,6 @@
 ---
 title: Crons & Notifications
-description: Timezone-aware prompt and 0-token script crons, preflight checks, and Bark / webhook push notifications.
+description: Timezone-aware prompt and 0-token script crons, preflight checks, and native iOS APNs / Bark / webhook push notifications.
 icon: ClockCountdown
 ---
 
@@ -35,11 +35,12 @@ Spawns a dedicated detached agent session (`source: "cron"`) with optional pre-l
 }
 ```
 
-## Notifications (Bark & custom webhooks)
+## Notifications (iOS APNs, Bark & custom webhooks)
 
-Configure one or more webhook notifiers in `config.yaml` (using JSON body templates with `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, `{{url | json}}`, conditional blocks like `{% if url %}, "url": {{url | json}}{% endif %}`, and `${ENV_VAR}` URLs) and set defaults in `profile.yaml`:
+Configure one or more notifiers in `config.yaml` — either **native iOS APNs** (`kind: apns`, direct HTTP/2 with an Apple `.p8` key) or **webhooks** (`kind: webhook`, using JSON body templates with `{{title | json}}`, `{{body | json}}`, `{{group | json}}`, `{{url | json}}`, conditional blocks like `{% if url %}, "url": {{url | json}}{% endif %}`, and `${ENV_VAR}` URLs) — and set defaults in `profile.yaml`:
 
-- **Cron policies & groups**: `never`, `on_error`, `on_output`, or `always`, with an optional per-cron `notify_group` (defaults to `"Zhermex Crons"`).
+- **Native iOS APNs (`kind: apns`)**: add your Apple Developer `team_id`, `key_id`, `bundle_id`, and `private_key` (`.p8` PEM or file path via `${APNS_PRIVATE_KEY}`). The iOS app automatically registers its device token via `POST /api/v1/devices/apns` (per-device `sandbox`/`production` environment) and removes it on sign-out; stale `410 Unregistered` tokens are pruned automatically, and tapping a notification opens the target session directly via `zhermex://`.
+- **Cron policies & groups**: `never`, `on_error`, `on_output`, or `always`, with an optional per-cron `notify_group` (defaults to `"Zhermex Crons"`, mapped to APNs `thread-id`).
 - **Long-running turns**: `notifications.on_long_run_secs` notifies you automatically when an interactive chat turn runs longer than the configured threshold (e.g. `60` seconds).
 - **Direct session links (`link_mode`)**: each notifier in `config.yaml` can attach a clickable session link to long-run and prompt-cron notifications:
   - `web` (default): opens `<server.public_url>/sessions/<id>?profile=<slug>` in the webapp (omitted if `server.public_url` / `ZHERMEX_PUBLIC_URL` is unset).

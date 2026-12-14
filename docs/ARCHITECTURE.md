@@ -153,6 +153,7 @@ $ZHERMEX_HOME/
   - `users(id, username UNIQUE, password_hash, role ['admin'|'user'], default_profile_id, created_at)`
   - `auth_sessions(id, user_id, token_hash UNIQUE, label, expires_at, last_used_at, created_at)`
   - `profiles(id, owner_user_id, slug, display_name, enabled, created_at)`
+  - `apns_devices(id, user_id, device_token UNIQUE, environment ['sandbox'|'production'], push_to_start_token, label, created_at, updated_at)`
 - **Bootstrap premier démarrage** :
   - Si `users` est vide : possibilité de créer le premier compte admin via `zhermex init`, `zhermex user create`, variables d'env `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD`, ou endpoint unique `POST /api/v1/auth/setup` (verrouillé dès qu'un utilisateur existe).
   - La création d'un utilisateur provisionne automatiquement son profil personnel dédié (`profiles/<slug>/`).
@@ -366,7 +367,7 @@ pub trait Notifier: Send + Sync {
 - **Mémoire & Soul** : `GET /api/v1/memory/{target}` · `PUT /api/v1/memory/{target}`
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`
-- **Config & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
+- **Config, Notifs & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `POST /api/v1/notify/test` · `GET/POST /api/v1/devices/apns` · `DELETE /api/v1/devices/apns/{token}` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
 
 ---
 

@@ -992,6 +992,35 @@ public struct TestNotifyResponse: Codable, Sendable, Equatable {
   public let notifier: String
 }
 
+public enum ApnsEnvironment: String, Codable, Sendable, Equatable {
+  case sandbox
+  case production
+}
+
+public struct ApnsDeviceRecord: Codable, Sendable, Identifiable, Equatable {
+  public let id: String
+  public let userId: String
+  public let deviceToken: String
+  public let environment: ApnsEnvironment
+  public let pushToStartToken: String?
+  public let label: String
+  public let createdAt: String
+  public let updatedAt: String
+
+  enum CodingKeys: String, CodingKey {
+    case id, environment, label
+    case userId = "user_id"
+    case deviceToken = "device_token"
+    case pushToStartToken = "push_to_start_token"
+    case createdAt = "created_at"
+    case updatedAt = "updated_at"
+  }
+}
+
+public struct ApnsDevicesResponse: Codable, Sendable, Equatable {
+  public let devices: [ApnsDeviceRecord]
+}
+
 public enum CronKind: String, Codable, Sendable, Equatable, CaseIterable {
   case prompt
   case script

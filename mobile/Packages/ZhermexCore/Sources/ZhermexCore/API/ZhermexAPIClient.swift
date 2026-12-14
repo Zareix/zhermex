@@ -405,6 +405,36 @@ public final class ZhermexAPIClient: Sendable {
     )
   }
 
+  public func listApnsDevices() async throws -> [ApnsDeviceRecord] {
+    let response: ApnsDevicesResponse = try await request(path: "/devices/apns")
+    return response.devices
+  }
+
+  public func registerApnsDevice(
+    deviceToken: String,
+    environment: ApnsEnvironment,
+    pushToStartToken: String? = nil,
+    label: String? = nil
+  ) async throws -> ApnsDeviceRecord {
+    try await request(
+      path: "/devices/apns",
+      method: "POST",
+      body: RegisterApnsDeviceRequest(
+        deviceToken: deviceToken,
+        environment: environment,
+        pushToStartToken: pushToStartToken,
+        label: label
+      )
+    )
+  }
+
+  public func unregisterApnsDevice(token: String) async throws {
+    try await requestVoid(
+      path: "/devices/apns/\(encodePathSegment(token))",
+      method: "DELETE"
+    )
+  }
+
   public func getMemory(target: MemoryTarget) async throws -> MemoryResponse {
     try await request(path: "/memory/\(target.rawValue)")
   }
@@ -873,6 +903,19 @@ private struct TestNotifyRequest: Encodable {
   let notifier: String?
   let title: String?
   let body: String?
+}
+
+private struct RegisterApnsDeviceRequest: Encodable {
+  let deviceToken: String
+  let environment: ApnsEnvironment
+  let pushToStartToken: String?
+  let label: String?
+
+  enum CodingKeys: String, CodingKey {
+    case environment, label
+    case deviceToken = "device_token"
+    case pushToStartToken = "push_to_start_token"
+  }
 }
 
 private struct PutContentRequest: Encodable {

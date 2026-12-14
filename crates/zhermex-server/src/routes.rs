@@ -21,9 +21,9 @@ use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::config::{
-    GlobalConfig, LogFormat, ModelPricing, NotifierLinkMode, ObservabilityConfig, OtlpConfig,
-    OtlpProtocol, ProfileConfig, RetentionConfig, StorageConfig, UploadsConfig, diff_json_keys,
-    normalize_public_url,
+    ApnsConfig, GlobalConfig, LogFormat, ModelPricing, NotifierKind, NotifierLinkMode,
+    ObservabilityConfig, OtlpConfig, OtlpProtocol, ProfileConfig, RetentionConfig, StorageConfig,
+    UploadsConfig, diff_json_keys, normalize_public_url,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::traits::{
@@ -31,16 +31,16 @@ use zhermex_core::traits::{
     TokenUsage,
 };
 use zhermex_storage::{
-    AuthTokenRecord, CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord,
-    CronRunRecord, DailyUsagePoint, McpServerUsageStat, MessageRecord, ModelUsageStat,
-    ProfileAvatar, ProfileRecord, QueuedMessageRecord, RunRecord, SessionCompactionRecord,
-    SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat, UpdateCronInput, UsageTotals,
-    UserRecord, UserRole,
+    ApnsDeviceRecord, ApnsEnvironment, AuthTokenRecord, CreateCronInput, CronKind,
+    CronNotifyPolicy, CronPayload, CronRecord, CronRunRecord, DailyUsagePoint, McpServerUsageStat,
+    MessageRecord, ModelUsageStat, ProfileAvatar, ProfileRecord, QueuedMessageRecord, RunRecord,
+    SessionCompactionRecord, SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat,
+    UpdateCronInput, UsageTotals, UserRecord, UserRole,
 };
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
 use zhermex_tools::memory::MarkdownMemoryStore;
-use zhermex_tools::notify::send_notification_checked;
+use zhermex_tools::notify::{NotifyTarget, notifier_kind_str, send_notification_checked};
 use zhermex_tools::skills::{
     SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
     read_skill_detail, skill_exists, write_skill_content,
@@ -109,6 +109,9 @@ use crate::telemetry::RequestId;
         put_config,
         list_provider_models,
         test_notify,
+        list_apns_devices,
+        register_apns_device,
+        delete_apns_device,
         list_mcp_servers,
         reload_mcp_servers,
         list_crons,
@@ -141,7 +144,13 @@ use crate::telemetry::RequestId;
         ToolUsageStat,
         McpServerUsageStat,
         LogFormat,
+        NotifierKind,
         NotifierLinkMode,
+        ApnsConfig,
+        ApnsEnvironment,
+        ApnsDeviceRecord,
+        ApnsDevicesResponse,
+        RegisterApnsDeviceRequest,
         ObservabilityConfig,
         OtlpConfig,
         OtlpProtocol,
@@ -264,6 +273,11 @@ pub fn api_router() -> Router<AppState> {
         .route("/config", get(get_config).put(put_config))
         .route("/providers/{name}/models", get(list_provider_models))
         .route("/notify/test", post(test_notify))
+        .route(
+            "/devices/apns",
+            get(list_apns_devices).post(register_apns_device),
+        )
+        .route("/devices/apns/{token}", delete(delete_apns_device))
         .route("/mcp", get(list_mcp_servers))
         .route("/mcp/reload", post(reload_mcp_servers))
         .route("/crons", get(list_crons).post(create_cron))
@@ -2132,6 +2146,11 @@ fn preserve_redacted_secrets(existing: &GlobalConfig, incoming: &mut GlobalConfi
                     *hv = prev_v.clone();
                 }
             }
+            if let (Some(apns), Some(prev_apns)) = (notifier.apns.as_mut(), prev.apns.as_ref())
+                && apns.private_key == "***REDACTED***"
+            {
+                apns.private_key = prev_apns.private_key.clone();
+            }
         }
     }
     for (hk, hv) in incoming.observability.otlp.headers.iter_mut() {
@@ -2315,15 +2334,23 @@ async fn test_notify(
 
     let req_id = request_id_of(&auth).to_string();
     let started = Instant::now();
+    let default_body = match cfg.kind {
+        NotifierKind::Apns => "iOS APNs push notification is working.",
+        NotifierKind::Webhook => "Webhook notification is working.",
+    };
     let msg = Notification {
         title: req.title.unwrap_or_else(|| "Zhermex Test".to_string()),
-        body: req
-            .body
-            .unwrap_or_else(|| "Webhook notification is working.".to_string()),
+        body: req.body.unwrap_or_else(|| default_body.to_string()),
         url: cfg.build_home_url(&server_cfg, &auth.active_profile.slug),
         group: Some("Zhermex".to_string()),
     };
-    match send_notification_checked(&cfg, msg).await {
+    let target = NotifyTarget {
+        global_store: &state.global_store,
+        user_id: Some(auth.user.id.as_str()),
+        profile_slug: &auth.active_profile.slug,
+    };
+    let expected_kind = notifier_kind_str(cfg.kind);
+    match send_notification_checked(&cfg, msg, Some(&target)).await {
         Ok((notifier_kind, status_code)) => {
             tracing::info!(
                 event = "notification.sent",
@@ -2351,7 +2378,7 @@ async fn test_notify(
                 event = "notification.failed",
                 trigger = "test",
                 notifier = %name,
-                notifier_kind = "webhook",
+                notifier_kind = expected_kind,
                 error_class = err.error_class(),
                 error = %err,
                 status = 0u16,
@@ -2367,6 +2394,96 @@ async fn test_notify(
             Err(ApiError::from(err))
         }
     }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ApnsDevicesResponse {
+    pub devices: Vec<ApnsDeviceRecord>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RegisterApnsDeviceRequest {
+    pub device_token: String,
+    #[serde(default)]
+    pub environment: ApnsEnvironment,
+    #[serde(default)]
+    pub push_to_start_token: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/devices/apns",
+    responses((status = 200, body = ApnsDevicesResponse))
+)]
+async fn list_apns_devices(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> Result<Json<ApnsDevicesResponse>, ApiError> {
+    let devices = state
+        .global_store
+        .list_apns_devices_for_user(&auth.user.id)?;
+    Ok(Json(ApnsDevicesResponse { devices }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/devices/apns",
+    request_body = RegisterApnsDeviceRequest,
+    responses((status = 200, body = ApnsDeviceRecord), (status = 400, body = ErrorBody))
+)]
+async fn register_apns_device(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<RegisterApnsDeviceRequest>,
+) -> Result<Json<ApnsDeviceRecord>, ApiError> {
+    let record = state.global_store.upsert_apns_device(
+        &auth.user.id,
+        &req.device_token,
+        req.environment,
+        req.push_to_start_token.as_deref(),
+        req.label.as_deref(),
+    )?;
+    tracing::info!(
+        event = "apns.device_registered",
+        request_id = %request_id_of(&auth),
+        user_id = %auth.user.id,
+        profile = %auth.active_profile.slug,
+        device_id = %record.id,
+        environment = %record.environment.as_str(),
+        "apns.device_registered"
+    );
+    Ok(Json(record))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/devices/apns/{token}",
+    params(("token" = String, Path, description = "APNs device token or device record ID")),
+    responses((status = 204), (status = 404, body = ErrorBody))
+)]
+async fn delete_apns_device(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(token): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = state
+        .global_store
+        .delete_apns_device_for_user(&auth.user.id, &token)?;
+    if !deleted {
+        return Err(ApiError(ZhermexError::NotFound(
+            "APNs device not found".to_string(),
+        )));
+    }
+    tracing::info!(
+        event = "apns.device_deleted",
+        request_id = %request_id_of(&auth),
+        user_id = %auth.user.id,
+        profile = %auth.active_profile.slug,
+        "apns.device_deleted"
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Serialize, ToSchema)]

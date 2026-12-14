@@ -29,7 +29,7 @@ libmimalloc-sys = { version = "0.1", features = ["no_thp", "extended"] }
 async-trait = "0.1"
 async-stream = "0.3"
 futures = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream", "json"] }
 eventsource-stream = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -57,6 +57,7 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
 argon2 = "0.5"
 rand = "0.8"
+ring = "0.17"
 sha2 = "0.10"
 hex = "0.4"
 axum = { version = "0.8", features = ["macros", "multipart"] }

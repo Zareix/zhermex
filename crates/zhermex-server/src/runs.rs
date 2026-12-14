@@ -1223,6 +1223,7 @@ async fn execute_run(
             state.config.clone(),
             profile_cfg.clone(),
             store.clone(),
+            Some(state.global_store.clone()),
             Some(state.mcp_manager.clone()),
             Some(cron_trigger),
             Some(session_hook),
@@ -2531,7 +2532,12 @@ async fn maybe_notify_long_run(
     };
 
     let started = Instant::now();
-    match zhermex_tools::notify::send_notification_checked(&cfg, msg).await {
+    let target = zhermex_tools::notify::NotifyTarget {
+        global_store: &state.global_store,
+        user_id: trace.user_id.as_deref(),
+        profile_slug,
+    };
+    match zhermex_tools::notify::send_notification_checked(&cfg, msg, Some(&target)).await {
         Ok((notifier_kind, status)) => {
             tracing::info!(
                 event = "notification.sent",
@@ -3489,6 +3495,7 @@ pub(crate) fn estimate_session_context_tokens_from_messages(
         state.config.clone(),
         profile_cfg,
         store.clone(),
+        Some(state.global_store.clone()),
         None,
         None,
         None,

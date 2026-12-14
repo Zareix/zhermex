@@ -6,7 +6,7 @@ icon: FileCode
 
 Zhermex sépare sa configuration en deux niveaux :
 
-- **`$ZHERMEX_HOME/config.yaml`** — réglages du serveur HTTP, providers LLM partagés et notifiers webhook.
+- **`$ZHERMEX_HOME/config.yaml`** — réglages du serveur HTTP, providers LLM partagés et notifiers (iOS APNs & webhooks).
 - **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** — overrides propres au profil (modèle par défaut, modèle vision, seuil de compaction, variables d'environnement, outils web, serveurs MCP et règles de notification).
 
 ## Fichier global `config.yaml`
@@ -45,6 +45,15 @@ providers:
       X-Title: 'Zhermex'
 
 notifiers:
+  ios:
+    kind: apns
+    link_mode: app # app (zhermex://, par défaut pour APNs) | none
+    apns:
+      team_id: 'KC74NH6SS8'
+      key_id: '${APNS_KEY_ID}'
+      bundle_id: 'com.raphaelgc.zhermex'
+      private_key: '${APNS_PRIVATE_KEY}' # contenu PEM .p8 (supporte \n) ou chemin fichier .p8
+      # sandbox: true # override optionnel ; utilise sinon l'environnement déclaré par l'appareil
   bark:
     kind: webhook
     method: POST

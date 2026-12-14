@@ -141,6 +141,43 @@ pub struct AuthTokenRecord {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApnsEnvironment {
+    Sandbox,
+    #[default]
+    Production,
+}
+
+impl ApnsEnvironment {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Production => "production",
+        }
+    }
+
+    fn from_str(s: &str) -> Self {
+        match s {
+            "sandbox" => Self::Sandbox,
+            _ => Self::Production,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApnsDeviceRecord {
+    pub id: String,
+    pub user_id: String,
+    pub device_token: String,
+    pub environment: ApnsEnvironment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_to_start_token: Option<String>,
+    pub label: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Clone)]
 pub struct GlobalStore {
     conn: Arc<Mutex<Connection>>,
@@ -213,6 +250,19 @@ impl GlobalStore {
 
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
             CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
+
+            CREATE TABLE IF NOT EXISTS apns_devices (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_token TEXT NOT NULL UNIQUE,
+                environment TEXT NOT NULL DEFAULT 'production',
+                push_to_start_token TEXT,
+                label TEXT NOT NULL DEFAULT 'iPhone',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_apns_devices_user ON apns_devices(user_id);
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("global.db migration failed: {e}")))?;
@@ -714,6 +764,160 @@ impl GlobalStore {
         }
         self.get_profile_for_user(owner_user_id, slug)
     }
+
+    pub fn get_profile_by_slug(&self, slug: &str) -> Result<Option<ProfileRecord>> {
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        conn.query_row(
+            "SELECT id, owner_user_id, slug, display_name, enabled, created_at, avatar_json
+             FROM profiles
+             WHERE slug = ?1",
+            params![slug],
+            profile_from_row,
+        )
+        .optional()
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    /// Registers or updates an iOS APNs device token for `user_id`.
+    /// Because a physical device token is unique per app install, re-registering
+    /// under another user transfers ownership cleanly.
+    pub fn upsert_apns_device(
+        &self,
+        user_id: &str,
+        device_token: &str,
+        environment: ApnsEnvironment,
+        push_to_start_token: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<ApnsDeviceRecord> {
+        let token = normalize_apns_hex_token(device_token, "device_token", 32, 256)?;
+        let push_to_start = match push_to_start_token {
+            Some(raw) if !raw.trim().is_empty() => Some(normalize_apns_hex_token(
+                raw,
+                "push_to_start_token",
+                32,
+                512,
+            )?),
+            _ => None,
+        };
+        let label = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>())
+            .unwrap_or_else(|| "iPhone".to_string());
+
+        let id = Uuid::now_v7().to_string();
+        let now = Utc::now().to_rfc3339();
+        let env_str = environment.as_str();
+
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        conn.execute(
+            "INSERT INTO apns_devices (id, user_id, device_token, environment, push_to_start_token, label, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(device_token) DO UPDATE SET
+                user_id = excluded.user_id,
+                environment = excluded.environment,
+                push_to_start_token = COALESCE(excluded.push_to_start_token, apns_devices.push_to_start_token),
+                label = excluded.label,
+                updated_at = excluded.updated_at",
+            params![id, user_id, token, env_str, push_to_start, label, now, now],
+        )
+        .map_err(|e| ZhermexError::Storage(format!("failed to register apns device: {e}")))?;
+
+        conn.query_row(
+            "SELECT id, user_id, device_token, environment, push_to_start_token, label, created_at, updated_at
+             FROM apns_devices WHERE device_token = ?1",
+            params![token],
+            apns_device_from_row,
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    pub fn list_apns_devices_for_user(&self, user_id: &str) -> Result<Vec<ApnsDeviceRecord>> {
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, device_token, environment, push_to_start_token, label, created_at, updated_at
+                 FROM apns_devices
+                 WHERE user_id = ?1
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![user_id], apns_device_from_row)
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))
+    }
+
+    /// Removes an APNs device owned by `user_id`, matched by `device_token` (case-insensitive) or `id`.
+    pub fn delete_apns_device_for_user(&self, user_id: &str, token_or_id: &str) -> Result<bool> {
+        let key = token_or_id.trim();
+        if key.is_empty() {
+            return Ok(false);
+        }
+        let lower = key.to_ascii_lowercase();
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        let deleted = conn
+            .execute(
+                "DELETE FROM apns_devices WHERE user_id = ?1 AND (device_token = ?2 OR id = ?3)",
+                params![user_id, lower, key],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(deleted > 0)
+    }
+
+    /// Removes a stale/unregistered APNs device token (e.g. after APNs returns 410 Unregistered).
+    pub fn delete_apns_device_by_token(&self, device_token: &str) -> Result<bool> {
+        let lower = device_token.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().expect("global db mutex poisoned");
+        let deleted = conn
+            .execute(
+                "DELETE FROM apns_devices WHERE device_token = ?1",
+                params![lower],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(deleted > 0)
+    }
+}
+
+fn normalize_apns_hex_token(
+    raw: &str,
+    field: &str,
+    min_len: usize,
+    max_len: usize,
+) -> Result<String> {
+    let normalized: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.len() < min_len
+        || normalized.len() > max_len
+        || !normalized.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(ZhermexError::Validation(format!(
+            "{field} must be a {min_len}-{max_len} character hex string"
+        )));
+    }
+    Ok(normalized)
+}
+
+fn apns_device_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApnsDeviceRecord> {
+    let env_raw: String = row.get(3)?;
+    Ok(ApnsDeviceRecord {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        device_token: row.get(2)?,
+        environment: ApnsEnvironment::from_str(&env_raw),
+        push_to_start_token: row.get(4)?,
+        label: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
 }
 
 fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRecord> {
@@ -1047,5 +1251,115 @@ mod tests {
         let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
         assert_eq!(store.prune_expired_sessions().unwrap(), 0);
         store.checkpoint_wal_passive().unwrap();
+    }
+
+    #[test]
+    fn apns_devices_upsert_list_transfer_and_delete() {
+        let dir = tempdir().unwrap();
+        let store = GlobalStore::open(&dir.path().join("global.db")).unwrap();
+        let (alice, alice_prof) = store
+            .create_user_with_default_profile("alice", "secret123", UserRole::Admin, "alice", "A")
+            .unwrap();
+        let (bob, _) = store
+            .create_user_with_default_profile("bob", "secret123", UserRole::User, "bob", "B")
+            .unwrap();
+
+        assert_eq!(
+            store
+                .get_profile_by_slug(&alice_prof.slug)
+                .unwrap()
+                .unwrap()
+                .owner_user_id,
+            alice.id
+        );
+
+        let token = "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90";
+        let pts = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF";
+
+        // Reject malformed tokens.
+        assert!(
+            store
+                .upsert_apns_device(&alice.id, "not-hex!", ApnsEnvironment::Sandbox, None, None)
+                .is_err()
+        );
+
+        let rec = store
+            .upsert_apns_device(
+                &alice.id,
+                token,
+                ApnsEnvironment::Sandbox,
+                Some(pts),
+                Some("Alice iPhone"),
+            )
+            .unwrap();
+        assert_eq!(rec.device_token, token.to_ascii_lowercase());
+        assert_eq!(rec.environment, ApnsEnvironment::Sandbox);
+        assert_eq!(
+            rec.push_to_start_token.as_deref(),
+            Some(pts.to_ascii_lowercase().as_str())
+        );
+        assert_eq!(rec.label, "Alice iPhone");
+
+        // Re-registering without push_to_start preserves the existing push_to_start_token.
+        let updated = store
+            .upsert_apns_device(
+                &alice.id,
+                token,
+                ApnsEnvironment::Production,
+                None,
+                Some("Alice iPhone 16"),
+            )
+            .unwrap();
+        assert_eq!(updated.id, rec.id);
+        assert_eq!(updated.environment, ApnsEnvironment::Production);
+        assert_eq!(updated.push_to_start_token, rec.push_to_start_token);
+        assert_eq!(updated.label, "Alice iPhone 16");
+
+        // Bob cannot delete Alice's device.
+        assert!(!store.delete_apns_device_for_user(&bob.id, token).unwrap());
+        assert_eq!(
+            store.list_apns_devices_for_user(&alice.id).unwrap().len(),
+            1
+        );
+
+        // Logging in as Bob on the same physical device transfers ownership cleanly.
+        let transferred = store
+            .upsert_apns_device(
+                &bob.id,
+                token,
+                ApnsEnvironment::Sandbox,
+                None,
+                Some("Bob iPhone"),
+            )
+            .unwrap();
+        assert_eq!(transferred.user_id, bob.id);
+        assert!(
+            store
+                .list_apns_devices_for_user(&alice.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.list_apns_devices_for_user(&bob.id).unwrap().len(), 1);
+
+        // Delete by user & token works.
+        assert!(store.delete_apns_device_for_user(&bob.id, token).unwrap());
+        assert!(
+            store
+                .list_apns_devices_for_user(&bob.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Delete by token (410 cleanup) works across users.
+        store
+            .upsert_apns_device(&alice.id, token, ApnsEnvironment::Production, None, None)
+            .unwrap();
+        assert!(store.delete_apns_device_by_token(token).unwrap());
+        assert!(
+            store
+                .list_apns_devices_for_user(&alice.id)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

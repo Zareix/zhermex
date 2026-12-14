@@ -16,6 +16,8 @@ public final class SettingsStore: @unchecked Sendable {
     static let profileSlug = "zhermex.settings.profileSlug"
     static let appearanceMode = "zhermex.settings.appearanceMode"
     static let sessionSeqs = "zhermex.sessionSeqs"
+    static let apnsDeviceToken = "zhermex.apns.deviceToken"
+    static let apnsPushEnabled = "zhermex.apns.pushEnabled"
   }
 
   private let lock = NSLock()
@@ -159,6 +161,47 @@ public final class SettingsStore: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     defaults.removeObject(forKey: Keys.sessionSeqs)
+  }
+
+  // MARK: - APNs Push Preferences
+
+  public func getApnsDeviceToken() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard
+      let token = defaults.string(forKey: Keys.apnsDeviceToken)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      !token.isEmpty
+    else {
+      return nil
+    }
+    return token
+  }
+
+  public func setApnsDeviceToken(_ token: String?) {
+    let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    lock.lock()
+    if trimmed.isEmpty {
+      defaults.removeObject(forKey: Keys.apnsDeviceToken)
+    } else {
+      defaults.set(trimmed, forKey: Keys.apnsDeviceToken)
+    }
+    lock.unlock()
+  }
+
+  public func isApnsPushEnabled() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if defaults.object(forKey: Keys.apnsPushEnabled) == nil {
+      return true
+    }
+    return defaults.bool(forKey: Keys.apnsPushEnabled)
+  }
+
+  public func setApnsPushEnabled(_ enabled: Bool) {
+    lock.lock()
+    defaults.set(enabled, forKey: Keys.apnsPushEnabled)
+    lock.unlock()
   }
 
   // MARK: - Auth Token (Keychain)

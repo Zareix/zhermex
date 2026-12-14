@@ -84,7 +84,8 @@ export const zhermex = createClient<paths>({
 | | `GET /skills` · `GET/PUT/DELETE /skills/{name}` | CRUD complet des skills `agentskills.io`. `{name}` accepte un chemin de catégorie (`devops/dockstack-api`, encodé `%2F` si besoin) ou un nom court unique. |
 | **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto et préservation des secrets masqués. |
 | | `GET /providers/{name}/models` | Découverte dynamique des modèles via `{base_url}/models`. |
-| | `POST /notify/test` | Envoie une notification de test via un notifier configuré (ex: Bark). |
+| | `POST /notify/test` | Envoie une notification de test via un notifier configuré (APNs iOS natif ou webhook ex: Bark). |
+| **Devices iOS (APNs)** | `GET /devices/apns` · `POST /devices/apns` · `DELETE /devices/apns/{token}` | Liste, enregistre/met à jour (`device_token`, `environment` `sandbox`/`production`, `push_to_start_token?`, `label?`) et révoque les appareils iOS APNs de l'utilisateur authentifié. |
 | **MCP** | `GET /mcp` · `POST /mcp/reload` | Statut des serveurs MCP (`stdio` / `streamable_http`), outils découverts et hot-reload. |
 | **Crons** | `GET /crons` · `POST /crons` · `GET/PATCH/DELETE /crons/{id}` · `POST /crons/{id}/run` | Gestion complète des tâches planifiées (`prompt` / `script`), historique `cron_runs` et déclenchement manuel. |
 

@@ -225,15 +225,26 @@ export interface ProviderConfig {
   default_headers: Record<string, string>
 }
 
+export type NotifierKind = "webhook" | "apns"
+
 export type NotifierLinkMode = "web" | "app" | "none"
 
+export interface ApnsConfig {
+  team_id: string
+  key_id: string
+  bundle_id: string
+  private_key: string
+  sandbox?: boolean | null
+}
+
 export interface NotifierConfig {
-  kind: "webhook"
+  kind: NotifierKind
   method: string
   url: string
   headers: Record<string, string>
   body_template: string | null
   link_mode?: NotifierLinkMode
+  apns?: ApnsConfig | null
 }
 
 export type OtlpProtocol = "http_protobuf" | "grpc"

@@ -373,10 +373,30 @@ impl ProviderConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NotifierKind {
     Webhook,
+    Apns,
+}
+
+/// Apple Push Notification service (APNs) direct configuration (`.p8` token-based auth).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct ApnsConfig {
+    /// Apple Developer Team ID (10 characters, e.g. `KC74NH6SS8`). Supports `${ENV_VAR}`.
+    pub team_id: String,
+    /// APNs Auth Key ID (10 characters). Supports `${ENV_VAR}`.
+    pub key_id: String,
+    /// Target iOS app Bundle ID (`apns-topic`, e.g. `com.raphaelgc.zhermex`). Supports `${ENV_VAR}`.
+    pub bundle_id: String,
+    /// PKCS#8 PEM contents of the `.p8` key OR a filesystem path to the `.p8` file.
+    /// Supports `${ENV_VAR}` interpolation (including literal `\n` escapes in env vars).
+    pub private_key: String,
+    /// Optional forced APNs environment override (`true` = sandbox, `false` = production).
+    /// When `None` (default), each registered iOS device's reported environment is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 /// How automatic session links attached to notifications (long runs, prompt crons) are formatted.
@@ -397,6 +417,7 @@ pub struct NotifierConfig {
     pub kind: NotifierKind,
     #[serde(default = "default_http_method")]
     pub method: String,
+    #[serde(default)]
     pub url: String,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -404,10 +425,13 @@ pub struct NotifierConfig {
     pub body_template: Option<String>,
     #[serde(default)]
     pub link_mode: NotifierLinkMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apns: Option<ApnsConfig>,
 }
 
 impl NotifierConfig {
     /// Builds the notification deep link for a session according to `self.link_mode`.
+    /// Native APNs notifications always open the iOS app, so non-`None` modes emit `zhermex://`.
     pub fn build_session_url(
         &self,
         server: &ServerConfig,
@@ -426,13 +450,15 @@ impl NotifierConfig {
             format!("?profile={}", percent_encode_component(profile))
         };
 
-        match self.link_mode {
-            NotifierLinkMode::Web => {
+        match (self.kind, self.link_mode) {
+            (_, NotifierLinkMode::None) => None,
+            (NotifierKind::Apns, _) | (_, NotifierLinkMode::App) => {
+                Some(format!("zhermex://session/{encoded_sid}{query}"))
+            }
+            (NotifierKind::Webhook, NotifierLinkMode::Web) => {
                 let base = server.resolved_public_url()?;
                 Some(format!("{base}/sessions/{encoded_sid}{query}"))
             }
-            NotifierLinkMode::App => Some(format!("zhermex://session/{encoded_sid}{query}")),
-            NotifierLinkMode::None => None,
         }
     }
 
@@ -445,13 +471,15 @@ impl NotifierConfig {
             format!("?profile={}", percent_encode_component(profile))
         };
 
-        match self.link_mode {
-            NotifierLinkMode::Web => {
+        match (self.kind, self.link_mode) {
+            (_, NotifierLinkMode::None) => None,
+            (NotifierKind::Apns, _) | (_, NotifierLinkMode::App) => {
+                Some(format!("zhermex://new{query}"))
+            }
+            (NotifierKind::Webhook, NotifierLinkMode::Web) => {
                 let base = server.resolved_public_url()?;
                 Some(format!("{base}/{query}"))
             }
-            NotifierLinkMode::App => Some(format!("zhermex://new{query}")),
-            NotifierLinkMode::None => None,
         }
     }
 }
@@ -1105,6 +1133,53 @@ notifiers:
         assert_eq!(
             parsed.notifiers["bark_app"].build_session_url(&no_public, "sess_1", "default"),
             Some("zhermex://session/sess_1?profile=default".to_string())
+        );
+    }
+
+    #[test]
+    fn apns_notifier_parses_without_webhook_url_and_builds_app_links() {
+        let yaml = r#"
+notifiers:
+  ios:
+    kind: apns
+    apns:
+      team_id: "KC74NH6SS8"
+      key_id: "${APNS_KEY_ID}"
+      bundle_id: "com.raphaelgc.zhermex"
+      private_key: "${APNS_PRIVATE_KEY}"
+  ios_silent:
+    kind: apns
+    link_mode: none
+    apns:
+      team_id: "KC74NH6SS8"
+      key_id: "KEY1234567"
+      bundle_id: "com.raphaelgc.zhermex"
+      private_key: "/etc/zhermex/AuthKey.p8"
+      sandbox: true
+"#;
+        let parsed: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let ios = &parsed.notifiers["ios"];
+        assert_eq!(ios.kind, NotifierKind::Apns);
+        assert!(ios.url.is_empty());
+        let apns = ios.apns.as_ref().unwrap();
+        assert_eq!(apns.team_id, "KC74NH6SS8");
+        assert_eq!(apns.key_id, "${APNS_KEY_ID}");
+        assert_eq!(apns.bundle_id, "com.raphaelgc.zhermex");
+        assert_eq!(apns.sandbox, None);
+        assert_eq!(
+            ios.build_session_url(&parsed.server, "sess_1", "perso"),
+            Some("zhermex://session/sess_1?profile=perso".to_string())
+        );
+        assert_eq!(
+            ios.build_home_url(&parsed.server, "perso"),
+            Some("zhermex://new?profile=perso".to_string())
+        );
+
+        let silent = &parsed.notifiers["ios_silent"];
+        assert_eq!(silent.apns.as_ref().unwrap().sandbox, Some(true));
+        assert_eq!(
+            silent.build_session_url(&parsed.server, "sess_1", "perso"),
+            None
         );
     }
 }

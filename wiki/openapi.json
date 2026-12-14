@@ -620,6 +620,92 @@
         }
       }
     },
+    "/api/v1/devices/apns": {
+      "get": {
+        "tags": [],
+        "operationId": "list_apns_devices",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApnsDevicesResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "register_apns_device",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterApnsDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApnsDeviceRecord"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/apns/{token}": {
+      "delete": {
+        "tags": [],
+        "operationId": "delete_apns_device",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "APNs device token or device record ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/health": {
       "get": {
         "tags": [],
@@ -1860,6 +1946,102 @@
             "minimum": 0
           }
         }
+      },
+      "ApnsConfig": {
+        "type": "object",
+        "description": "Apple Push Notification service (APNs) direct configuration (`.p8` token-based auth).",
+        "properties": {
+          "bundle_id": {
+            "type": "string",
+            "description": "Target iOS app Bundle ID (`apns-topic`, e.g. `com.raphaelgc.zhermex`). Supports `${ENV_VAR}`.",
+            "default": ""
+          },
+          "key_id": {
+            "type": "string",
+            "description": "APNs Auth Key ID (10 characters). Supports `${ENV_VAR}`.",
+            "default": ""
+          },
+          "private_key": {
+            "type": "string",
+            "description": "PKCS#8 PEM contents of the `.p8` key OR a filesystem path to the `.p8` file.\nSupports `${ENV_VAR}` interpolation (including literal `\\n` escapes in env vars).",
+            "default": ""
+          },
+          "sandbox": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Optional forced APNs environment override (`true` = sandbox, `false` = production).\nWhen `None` (default), each registered iOS device's reported environment is used.",
+            "default": null
+          },
+          "team_id": {
+            "type": "string",
+            "description": "Apple Developer Team ID (10 characters, e.g. `KC74NH6SS8`). Supports `${ENV_VAR}`.",
+            "default": ""
+          }
+        }
+      },
+      "ApnsDeviceRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "device_token",
+          "environment",
+          "label",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "device_token": {
+            "type": "string"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/ApnsEnvironment"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "push_to_start_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ApnsDevicesResponse": {
+        "type": "object",
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApnsDeviceRecord"
+            }
+          }
+        }
+      },
+      "ApnsEnvironment": {
+        "type": "string",
+        "enum": [
+          "sandbox",
+          "production"
+        ]
       },
       "AttachmentUploadResponse": {
         "type": "object",
@@ -3282,10 +3464,19 @@
       "NotifierConfig": {
         "type": "object",
         "required": [
-          "kind",
-          "url"
+          "kind"
         ],
         "properties": {
+          "apns": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApnsConfig"
+              }
+            ]
+          },
           "body_template": {
             "type": [
               "string",
@@ -3318,7 +3509,8 @@
       "NotifierKind": {
         "type": "string",
         "enum": [
-          "webhook"
+          "webhook",
+          "apns"
         ]
       },
       "NotifierLinkMode": {
@@ -3880,6 +4072,32 @@
           },
           "session_id": {
             "type": "string"
+          }
+        }
+      },
+      "RegisterApnsDeviceRequest": {
+        "type": "object",
+        "required": [
+          "device_token"
+        ],
+        "properties": {
+          "device_token": {
+            "type": "string"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/ApnsEnvironment"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "push_to_start_token": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

@@ -27,6 +27,9 @@ pub fn redact_global_config(cfg: &GlobalConfig) -> GlobalConfig {
                 *v = redact_secret_value(v);
             }
         }
+        if let Some(apns) = notifier.apns.as_mut() {
+            apns.private_key = redact_secret_value(&apns.private_key);
+        }
     }
     for (k, v) in cloned.observability.otlp.headers.iter_mut() {
         if is_sensitive_header(k) {
@@ -348,6 +351,20 @@ notifiers:
   accent:
     kind: webhook
     url: "https://exemple.fr/ééééééééééééééééééééééééééééé"
+  ios_literal:
+    kind: apns
+    apns:
+      team_id: "KC74NH6SS8"
+      key_id: "KEY1234567"
+      bundle_id: "com.raphaelgc.zhermex"
+      private_key: "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"
+  ios_env:
+    kind: apns
+    apns:
+      team_id: "KC74NH6SS8"
+      key_id: "${APNS_KEY_ID}"
+      bundle_id: "com.raphaelgc.zhermex"
+      private_key: "${APNS_PRIVATE_KEY}"
 "#,
         )
         .unwrap();
@@ -355,6 +372,22 @@ notifiers:
         let redacted = redact_global_config(&cfg);
         assert_eq!(redacted.notifiers["hook"].url, "***REDACTED***");
         assert_eq!(redacted.notifiers["accent"].url, "***REDACTED***");
+        assert_eq!(
+            redacted.notifiers["ios_literal"]
+                .apns
+                .as_ref()
+                .unwrap()
+                .private_key,
+            "***REDACTED***"
+        );
+        assert_eq!(
+            redacted.notifiers["ios_env"]
+                .apns
+                .as_ref()
+                .unwrap()
+                .private_key,
+            "${APNS_PRIVATE_KEY}"
+        );
         assert_eq!(
             redacted.notifiers["hook"].headers["Authorization"],
             "***REDACTED***"

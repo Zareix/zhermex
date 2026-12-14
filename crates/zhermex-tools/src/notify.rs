@@ -8,9 +8,12 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
-use zhermex_core::config::{GlobalConfig, NotifierConfig, NotifierKind, interpolate_env};
+use zhermex_core::config::{
+    ApnsConfig, GlobalConfig, NotifierConfig, NotifierKind, interpolate_env,
+};
 use zhermex_core::traits::{Notification, Notifier, Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
+use zhermex_storage::GlobalStore;
 
 const WEBHOOK_TIMEOUT_SECS: u64 = 15;
 
@@ -110,9 +113,59 @@ impl WebhookNotifier {
     }
 }
 
-pub fn build_notifier(cfg: &NotifierConfig) -> Result<Arc<dyn Notifier>> {
+/// Target context needed by user-scoped notifiers such as APNs.
+pub struct NotifyTarget<'a> {
+    pub global_store: &'a GlobalStore,
+    pub user_id: Option<&'a str>,
+    pub profile_slug: &'a str,
+}
+
+/// Native iOS APNs notifier targeting all registered devices of a user.
+#[derive(Clone)]
+pub struct ApnsNotifier {
+    config: ApnsConfig,
+    global_store: GlobalStore,
+    user_id: String,
+}
+
+impl ApnsNotifier {
+    pub fn new(config: ApnsConfig, global_store: GlobalStore, user_id: String) -> Self {
+        Self {
+            config,
+            global_store,
+            user_id,
+        }
+    }
+}
+
+#[async_trait]
+impl Notifier for ApnsNotifier {
+    async fn send(&self, msg: Notification) -> Result<()> {
+        crate::apns::send_alert_to_user(&self.config, &self.global_store, &self.user_id, &msg)
+            .await
+            .map(|_| ())
+    }
+}
+
+pub fn build_notifier(
+    cfg: &NotifierConfig,
+    global_store: Option<GlobalStore>,
+    user_id: Option<String>,
+) -> Result<Arc<dyn Notifier>> {
     match cfg.kind {
         NotifierKind::Webhook => Ok(Arc::new(WebhookNotifier::from_config(cfg.clone()))),
+        NotifierKind::Apns => {
+            let apns_cfg = cfg.apns.clone().ok_or_else(|| {
+                ZhermexError::Config("APNs notifier is missing its 'apns' section".to_string())
+            })?;
+            let store = global_store.ok_or_else(|| {
+                ZhermexError::Tool("APNs notifier requires GlobalStore".to_string())
+            })?;
+            let uid = user_id.filter(|u| !u.trim().is_empty()).ok_or_else(|| {
+                ZhermexError::Tool("APNs notifier requires a target user_id".to_string())
+            })?;
+            Ok(Arc::new(ApnsNotifier::new(apns_cfg, store, uid)))
+        }
     }
 }
 
@@ -403,16 +456,55 @@ pub fn render_template(template: &str, msg: &Notification) -> String {
     substitute_placeholders(&evaluated, msg)
 }
 
+pub fn notifier_kind_str(kind: NotifierKind) -> &'static str {
+    match kind {
+        NotifierKind::Webhook => "webhook",
+        NotifierKind::Apns => "apns",
+    }
+}
+
 /// Sends via the configured notifier and returns `(kind, http_status)`.
 pub async fn send_notification_checked(
     cfg: &NotifierConfig,
     msg: Notification,
+    target: Option<&NotifyTarget<'_>>,
 ) -> Result<(&'static str, u16)> {
     match cfg.kind {
         NotifierKind::Webhook => {
             let notifier = WebhookNotifier::from_config(cfg.clone());
             let status = notifier.send_checked(msg).await?;
             Ok(("webhook", status))
+        }
+        NotifierKind::Apns => {
+            let apns_cfg = cfg.apns.as_ref().ok_or_else(|| {
+                ZhermexError::Config(
+                    "APNs notifier is missing its 'apns' configuration".to_string(),
+                )
+            })?;
+            let target = target.ok_or_else(|| {
+                ZhermexError::Tool("APNs notifier requires a user/store target".to_string())
+            })?;
+            let resolved_user_id = match target.user_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(uid) => uid.to_string(),
+                None => target
+                    .global_store
+                    .get_profile_by_slug(target.profile_slug)?
+                    .map(|p| p.owner_user_id)
+                    .ok_or_else(|| {
+                        ZhermexError::NotFound(format!(
+                            "cannot resolve owner user for profile '{}'",
+                            target.profile_slug
+                        ))
+                    })?,
+            };
+            let status = crate::apns::send_alert_to_user(
+                apns_cfg,
+                target.global_store,
+                &resolved_user_id,
+                &msg,
+            )
+            .await?;
+            Ok(("apns", status))
         }
     }
 }
@@ -427,13 +519,19 @@ impl Notifier for WebhookNotifier {
 pub struct NotifyTool {
     global_cfg: Arc<RwLock<GlobalConfig>>,
     default_notifier: Option<String>,
+    global_store: Option<GlobalStore>,
 }
 
 impl NotifyTool {
-    pub fn new(global_cfg: Arc<RwLock<GlobalConfig>>, default_notifier: Option<String>) -> Self {
+    pub fn new(
+        global_cfg: Arc<RwLock<GlobalConfig>>,
+        default_notifier: Option<String>,
+        global_store: Option<GlobalStore>,
+    ) -> Self {
         Self {
             global_cfg,
             default_notifier,
+            global_store,
         }
     }
 }
@@ -452,7 +550,7 @@ impl Tool for NotifyTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "notify".to_string(),
-            description: "Send a push notification to the user via a configured webhook notifier (e.g. Bark).".to_string(),
+            description: "Send a push notification to the user via a configured notifier (iOS APNs or webhook such as Bark).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -489,7 +587,7 @@ impl Tool for NotifyTool {
         let Some(cfg) = notifier_cfg else {
             return Ok(ToolOutput {
                 content:
-                    "No notifier configured in config.yaml (add a Bark webhook under `notifiers:`)."
+                    "No notifier configured in config.yaml (add an APNs or webhook notifier under `notifiers:`)."
                         .to_string(),
                 is_error: true,
             });
@@ -513,8 +611,14 @@ impl Tool for NotifyTool {
         let run_id = ctx.run_id.as_deref().unwrap_or("-");
         let session_id = ctx.session_id.as_deref().unwrap_or("-");
         let user_id = ctx.user_id.as_deref().unwrap_or("-");
+        let target = self.global_store.as_ref().map(|store| NotifyTarget {
+            global_store: store,
+            user_id: ctx.user_id.as_deref(),
+            profile_slug: &ctx.profile_slug,
+        });
+        let expected_kind = notifier_kind_str(cfg.kind);
         let started = Instant::now();
-        match send_notification_checked(&cfg, msg).await {
+        match send_notification_checked(&cfg, msg, target.as_ref()).await {
             Ok((notifier_kind, status)) => {
                 tracing::info!(
                     event = "notification.sent",
@@ -546,7 +650,7 @@ impl Tool for NotifyTool {
                     user_id = %user_id,
                     source = "chat",
                     notifier = %notifier_label,
-                    notifier_kind = "webhook",
+                    notifier_kind = expected_kind,
                     trigger = "tool",
                     status = 0u16,
                     error_class = e.error_class(),

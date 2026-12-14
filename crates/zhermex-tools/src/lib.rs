@@ -1,3 +1,4 @@
+pub mod apns;
 pub mod config;
 pub mod cron;
 pub mod exec;
@@ -17,7 +18,7 @@ use tokio::sync::RwLock;
 use zhermex_core::config::{GlobalConfig, ProfileConfig};
 use zhermex_core::profile::{HomeLayout, ProfileLayout};
 use zhermex_core::traits::{Tool, ToolDefinition};
-use zhermex_storage::ProfileStore;
+use zhermex_storage::{GlobalStore, ProfileStore};
 
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
@@ -51,6 +52,7 @@ pub fn build_builtin_registry(
     global_cfg: Arc<RwLock<GlobalConfig>>,
     profile_cfg: ProfileConfig,
     store: ProfileStore,
+    global_store: Option<GlobalStore>,
     mcp_manager: Option<mcp::McpClientManager>,
     cron_trigger: Option<cron::CronTriggerFn>,
     session_hook: Option<Arc<dyn sessions::SessionLifecycleHook>>,
@@ -129,6 +131,7 @@ pub fn build_builtin_registry(
     reg.register(Arc::new(notify::NotifyTool::new(
         global_cfg,
         profile_cfg.notifications.default_notifier.clone(),
+        global_store,
     )));
 
     reg

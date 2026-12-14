@@ -3,17 +3,22 @@ import ZhermexCore
 
 @main
 struct ZhermexApp: App {
+  @UIApplicationDelegateAdaptor(ZhermexAppDelegate.self) private var appDelegate
+  @Environment(\.scenePhase) private var scenePhase
   @State private var auth = AuthStore()
   @State private var router = AppRouter()
+  private let pushManager = PushNotificationManager.shared
 
   var body: some Scene {
     WindowGroup {
       RootView()
         .environment(auth)
         .environment(router)
+        .environment(pushManager)
         .preferredColorScheme(auth.appearanceMode.preferredColorScheme)
         .task {
           await auth.retryBoot()
+          await pushManager.syncAuthenticationState(isAuthenticated: auth.status == .authenticated)
           await router.consumePendingDeepLinkIfNeeded(auth: auth)
         }
         .onOpenURL { url in
@@ -31,9 +36,19 @@ struct ZhermexApp: App {
           }
         }
         .onChange(of: auth.status) { _, newStatus in
-          if newStatus == .authenticated {
-            Task {
+          Task {
+            await pushManager.syncAuthenticationState(isAuthenticated: newStatus == .authenticated)
+            if newStatus == .authenticated {
               await router.consumePendingDeepLinkIfNeeded(auth: auth)
+            }
+          }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+          if newPhase == .active {
+            Task {
+              await pushManager.syncAuthenticationState(
+                isAuthenticated: auth.status == .authenticated
+              )
             }
           }
         }

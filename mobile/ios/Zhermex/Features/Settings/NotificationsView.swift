@@ -1,9 +1,13 @@
 import SwiftUI
+import UIKit
+import UserNotifications
 import ZhermexCore
 
 struct NotificationsView: View {
   @Environment(AuthStore.self) private var auth
+  @Environment(PushNotificationManager.self) private var pushManager
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.openURL) private var openURL
 
   @State private var config: ConfigFullResponse?
   @State private var isLoading = true
@@ -18,6 +22,8 @@ struct NotificationsView: View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     List {
+      apnsSection(palette: palette)
+
       if isLoading && config == nil {
         Section {
           HStack(spacing: 10) {
@@ -27,7 +33,7 @@ struct NotificationsView: View {
           }
         }
       } else if let config {
-        Section("Notifications (Bark / Webhook)") {
+        Section("Server Notifiers (APNs / Webhook)") {
           LabeledContent("Default Notifier") {
             Text(config.profile.notifications.defaultNotifier ?? "None")
               .foregroundStyle(palette.text)
@@ -139,10 +145,116 @@ struct NotificationsView: View {
     }
     .navigationTitle("Notifications & Web")
     .refreshable {
+      await pushManager.syncAuthenticationState(isAuthenticated: auth.status == .authenticated)
       await loadConfig()
     }
     .task(id: auth.profileVersion) {
+      await pushManager.syncAuthenticationState(isAuthenticated: auth.status == .authenticated)
       await loadConfig()
+    }
+  }
+
+  @ViewBuilder
+  private func apnsSection(palette: ZhermexPalette) -> some View {
+    Section {
+      LabeledContent("Permission") {
+        Text(permissionLabel)
+          .foregroundStyle(permissionColor(palette: palette))
+      }
+
+      if pushManager.authorizationStatus == .notDetermined {
+        Button {
+          Task {
+            await pushManager.requestAuthorizationAndRegister()
+          }
+        } label: {
+          Label("Enable Push Notifications", systemImage: "bell.badge.fill")
+        }
+      } else if pushManager.authorizationStatus == .denied {
+        Button {
+          if let settingsUrl = URL(string: UIApplication.openSettingsURLString) {
+            openURL(settingsUrl)
+          }
+        } label: {
+          Label("Open iOS Settings", systemImage: "gear")
+        }
+      } else {
+        Toggle(
+          "Receive Push Notifications",
+          isOn: Binding(
+            get: { pushManager.isEnabled },
+            set: { newValue in
+              Task {
+                await pushManager.setEnabled(newValue)
+              }
+            }
+          )
+        )
+        .disabled(pushManager.isSyncing)
+      }
+
+      LabeledContent("Device Status") {
+        if pushManager.isSyncing {
+          ProgressView()
+            .controlSize(.small)
+        } else if let reg = pushManager.registeredDevice {
+          let envLabel = reg.environment == .sandbox ? "Sandbox" : "Production"
+          Text("Registered · \(envLabel)")
+            .foregroundStyle(palette.success)
+        } else if PushNotificationManager.isSimulator {
+          Text("Simulator (APNs unavailable)")
+            .foregroundStyle(palette.textMuted)
+        } else if !pushManager.isEnabled {
+          Text("Disabled")
+            .foregroundStyle(palette.textMuted)
+        } else {
+          Text("Not registered")
+            .foregroundStyle(palette.textMuted)
+        }
+      }
+
+      if !pushManager.registeredDevices.isEmpty {
+        LabeledContent("Registered Devices") {
+          Text("\(pushManager.registeredDevices.count)")
+            .foregroundStyle(palette.textMuted)
+        }
+      }
+
+      if let pushError = pushManager.lastError {
+        Text(pushError)
+          .font(.caption)
+          .foregroundStyle(palette.error)
+      }
+    } header: {
+      Text("iOS Push Notifications (APNs)")
+    } footer: {
+      Text("Configure an `apns` notifier in config.yaml with your Apple .p8 key to send native pushes.")
+    }
+  }
+
+  private var permissionLabel: String {
+    switch pushManager.authorizationStatus {
+    case .authorized, .provisional, .ephemeral:
+      return "Allowed"
+    case .denied:
+      return "Denied"
+    case .notDetermined:
+      return "Not requested"
+    @unknown default:
+      return "Unknown"
+    }
+  }
+
+  private func permissionColor(palette: ZhermexPalette) -> Color {
+    switch pushManager.authorizationStatus {
+    case .authorized, .provisional, .ephemeral:
+      return palette.success
+    case .denied:
+      return palette.error
+    case .notDetermined:
+      return palette.textMuted
+    @unknown default:
+      return palette.textMuted
     }
   }
 

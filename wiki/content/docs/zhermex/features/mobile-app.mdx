@@ -12,6 +12,7 @@ Alongside the embedded webapp, Zhermex includes a native iOS 26+ application in 
 - **Sessions & real-time chat** — date-grouped session list with pull-to-refresh, FTS5 search, cron filter, native rename/compact/delete sheets, bottom-anchored streaming chat, multi-line floating Liquid Glass composer, photo/camera/file/clipboard attachments, dynamic model picker, collapsed-by-default thinking and tool traces, queue/steer controls, and cooperative run cancellation.
 - **Rich Markdown, Mermaid, LaTeX & HTML previews** — streaming GFM parser (`ZhermexCore`) with syntax-highlighted code blocks, offline **Mermaid** diagram rendering (`pele`, with diagram/source toggle, error fallback, and fullscreen pinch-to-zoom sheet), offline **LaTeX** math rendering (`katex`, supporting `$...$`, `$$...$$`, `\(...\)`, `\[...\]`, and `math` fences, both inline and display, in Light & Dark themes), and sandboxed inline **HTML** previews for assistant `MEDIA:*.html` attachments under a strict offline CSP (with source toggle, copy, and fullscreen sheet).
 - **Background-resilient streaming** — persists the last received `seq` per session and resumes immediately with `?after_seq=<seq>` when returning from background (`scenePhase`).
+- **Native APNs push notifications** — direct Apple Push Notification registration (`POST /api/v1/devices/apns`, automatic unregister on logout, per-device `sandbox`/`production` routing), permission and device status controls in Settings, and tap-to-open session routing via `zhermex://`.
 - **Siri Shortcuts & Deep Links** — native App Intents (`AskZhermexIntent`, `OpenNewChatIntent`, `OpenSessionIntent`) and `zhermex://` deep links.
 - **Dedicated Crons & Settings tabs** — manage `prompt` / `script` crons, trigger manual runs, inspect `cron_runs`, and edit Memory & Soul, Skills, MCP servers, Usage & Health (Swift Charts), Notifications & Web tools, raw YAML config, Profiles, API tokens, and 3-mode appearance (`System` / `Light` / `Dark`).
 
@@ -32,6 +33,10 @@ just mobile-ios-release
 # Open in Xcode
 just mobile-open
 ```
+
+## Releases (TestFlight)
+
+Every `v*` release tag triggers the `ios-testflight` job in `.github/workflows/release.yml` on `macos-26`, which archives the Release iOS build and uploads it directly to **App Store Connect / TestFlight** using Xcode automatic cloud signing (`mobile/ios/ExportOptions.plist` + `APPLE_API_KEY_*` secrets).
 
 ## Generating a typed TypeScript client
 
