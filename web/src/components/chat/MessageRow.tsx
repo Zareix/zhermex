@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import { MessageScrollerItem } from "@/components/ui/message-scroller"
 import { type MessageRecord, type ProfileRecord } from "@/lib/api"
+import { type LiveToolCall } from "@/lib/stream"
 
 import { ReasoningTrace } from "./ReasoningTrace"
 import { ToolCallTrace } from "./ToolCallTrace"
@@ -16,6 +17,7 @@ import { type TurnDuration, TurnDurationFooter } from "./TurnTimers"
 export const MessageRow = memo(function MessageRow({
   message,
   toolResultMap,
+  liveToolsById,
   isStickyUser = false,
   turnDuration,
   turnProfile,
@@ -23,6 +25,7 @@ export const MessageRow = memo(function MessageRow({
 }: {
   message: MessageRecord
   toolResultMap: Map<string, { content: string; is_error: boolean }>
+  liveToolsById?: Map<string, LiveToolCall>
   isStickyUser?: boolean
   turnDuration?: TurnDuration
   turnProfile?: Pick<ProfileRecord, "slug" | "avatar">
@@ -98,13 +101,16 @@ export const MessageRow = memo(function MessageRow({
           {thinking && <ReasoningTrace text={thinking} />}
           {toolCalls.map((tc) => {
             const res = toolResultMap.get(tc.id)
+            const live = res ? undefined : liveToolsById?.get(tc.id)
+            const status = res ? (res.is_error ? "error" : "done") : (live?.status ?? "running")
+            const output = res ? res.content : live?.output
             return (
               <ToolCallTrace
                 key={tc.id}
                 name={tc.name}
                 args={tc.arguments}
-                output={res?.content}
-                status={res ? (res.is_error ? "error" : "done") : "running"}
+                output={output}
+                status={status}
               />
             )
           })}

@@ -126,8 +126,9 @@ public final class SessionStreamStore {
   }
 
   /// Current `LiveToolCall` snapshot for a specific tool ID.
+  /// Reads the observable `toolCalls` array so SwiftUI views track live updates.
   public func tool(for toolId: String) -> LiveToolCall? {
-    toolMap[toolId]
+    toolCalls.first { $0.id == toolId }
   }
 
   public func isToolExpanded(_ toolId: String) -> Bool {

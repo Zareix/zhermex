@@ -294,6 +294,14 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     return ids
   }, [messages])
 
+  const liveToolsById = useMemo(() => {
+    const map = new Map<string, LiveToolCall>()
+    for (const tc of stream.toolCalls) {
+      map.set(tc.id, tc)
+    }
+    return map
+  }, [stream.toolCalls])
+
   // Avoid duplicating tool calls already persisted in messages during live multi-turn streaming
   const liveUncommittedTools = useMemo<LiveToolCall[]>(
     () => stream.toolCalls.filter((tc) => !committedToolCallIds.has(tc.id)),
@@ -462,11 +470,16 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
             ) : (
               messages.map((msg) => {
                 const checkpoints = compactionsAfterMessage.get(msg.id)
+                const hasPendingToolCall =
+                  liveToolsById.size > 0 &&
+                  msg.role === "assistant" &&
+                  msg.parts.some((p) => p.type === "tool_call" && !toolResultMap.has(p.id))
                 return (
                   <Fragment key={msg.id}>
                     <MessageRow
                       message={msg}
                       toolResultMap={toolResultMap}
+                      liveToolsById={hasPendingToolCall ? liveToolsById : undefined}
                       isStickyUser={msg.id === lastUserMessageId}
                       turnDuration={turnDurationByMessageId.get(msg.id)}
                       turnProfile={turnProfile}

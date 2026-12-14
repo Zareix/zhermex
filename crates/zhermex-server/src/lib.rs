@@ -1894,4 +1894,215 @@ mod tests {
         assert!(spec_val["paths"]["/api/v1/stats"].is_object());
         assert!(spec_val["paths"]["/api/v1/health/details"].is_object());
     }
+
+    #[tokio::test]
+    async fn parallel_tool_calls_execute_concurrently_and_preserve_result_order() {
+        struct ParallelToolsProvider {
+            turns: std::sync::atomic::AtomicUsize,
+            observed_tool_results: std::sync::Mutex<Vec<String>>,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmProvider for ParallelToolsProvider {
+            async fn stream_chat(&self, req: ChatRequest) -> zhermex_core::Result<LlmEventStream> {
+                if req.tools.is_empty() {
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "Parallel Tools".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ])));
+                }
+
+                let turn = self.turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if turn == 0 {
+                    // Both commands rendezvous via files in workspace; sequential execution
+                    // would time out instead of printing *_SYNCED. The first call sleeps
+                    // slightly longer after rendezvous so call_second finishes first.
+                    let cmd_first = "touch first.ready; i=0; while [ ! -f second.ready ] && [ $i -lt 150 ]; do sleep 0.02; i=$((i+1)); done; if [ -f second.ready ]; then sleep 0.12; echo FIRST_SYNCED; else echo FIRST_TIMEOUT; fi";
+                    let cmd_second = "touch second.ready; i=0; while [ ! -f first.ready ] && [ $i -lt 150 ]; do sleep 0.02; i=$((i+1)); done; if [ -f first.ready ]; then echo SECOND_SYNCED; else echo SECOND_TIMEOUT; fi";
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::ToolCallDelta {
+                            index: 0,
+                            id: Some("call_first".to_string()),
+                            name: Some("terminal".to_string()),
+                            arguments_delta: serde_json::json!({ "command": cmd_first })
+                                .to_string(),
+                        }),
+                        Ok(LlmEvent::ToolCallDelta {
+                            index: 1,
+                            id: Some("call_second".to_string()),
+                            name: Some("terminal".to_string()),
+                            arguments_delta: serde_json::json!({ "command": cmd_second })
+                                .to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("tool_calls".to_string()),
+                        }),
+                    ])));
+                }
+
+                let mut seen = self.observed_tool_results.lock().unwrap();
+                for msg in &req.messages {
+                    for part in &msg.parts {
+                        if let zhermex_core::traits::ContentPart::ToolResult {
+                            tool_call_id, ..
+                        } = part
+                        {
+                            seen.push(tool_call_id.clone());
+                        }
+                    }
+                }
+
+                Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Both parallel tools succeeded.".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ])))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let provider = Arc::new(ParallelToolsProvider {
+            turns: std::sync::atomic::AtomicUsize::new(0),
+            observed_tool_results: std::sync::Mutex::new(Vec::new()),
+        });
+        let state = AppState::init(home)
+            .unwrap()
+            .with_provider_override(provider.clone());
+        let store = state.profile_store("default").await.unwrap();
+        let session = store.create_session("Parallel Test", "chat").unwrap();
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"admin","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{}/messages", session.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Run both tools in parallel"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..200 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session.id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            !state
+                .run_manager
+                .is_session_running("default", &session.id)
+                .await
+        );
+
+        // Both tool calls must have synchronized concurrently and preserved original order.
+        let messages = store.list_messages(&session.id).unwrap();
+        let tool_msg = messages
+            .iter()
+            .find(|m| m.role == zhermex_core::traits::MessageRole::Tool)
+            .expect("tool result message must be persisted");
+        let results: Vec<(&str, &str)> = tool_msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                zhermex_core::traits::ContentPart::ToolResult {
+                    tool_call_id,
+                    content,
+                    ..
+                } => Some((tool_call_id.as_str(), content.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, "call_first");
+        assert!(
+            results[0].1.contains("FIRST_SYNCED"),
+            "call_first did not run concurrently with call_second: {}",
+            results[0].1
+        );
+        assert_eq!(results[1].0, "call_second");
+        assert!(
+            results[1].1.contains("SECOND_SYNCED"),
+            "call_second did not run concurrently with call_first: {}",
+            results[1].1
+        );
+
+        // Next LLM turn must have seen tool results in the exact original order.
+        assert_eq!(
+            *provider.observed_tool_results.lock().unwrap(),
+            vec!["call_first".to_string(), "call_second".to_string()]
+        );
+
+        // Both ToolStarted events must precede the first ToolFinished event, and
+        // call_second should finish before call_first.
+        let events = store.list_events_after(&session.id, 0).unwrap();
+        let started_ids: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                zhermex_core::events::RunEventKind::ToolStarted { tool_call_id, .. } => {
+                    Some(tool_call_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started_ids, vec!["call_first", "call_second"]);
+
+        let last_started_pos = events
+            .iter()
+            .rposition(|e| {
+                matches!(
+                    e.kind,
+                    zhermex_core::events::RunEventKind::ToolStarted { .. }
+                )
+            })
+            .unwrap();
+        let first_finished_pos = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e.kind,
+                    zhermex_core::events::RunEventKind::ToolFinished { .. }
+                )
+            })
+            .unwrap();
+        assert!(
+            last_started_pos < first_finished_pos,
+            "all tools in a parallel wave must emit ToolStarted before any ToolFinished"
+        );
+    }
 }

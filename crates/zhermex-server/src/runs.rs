@@ -1879,112 +1879,173 @@ async fn execute_run(
             break;
         }
 
-        // Execute requested tool calls and persist MessageRole::Tool results
-        let mut tool_result_parts = Vec::new();
-        let mut pending_calls = resolved_tool_calls.into_iter();
-        while let Some((call_id, name, args_val)) = pending_calls.next() {
+        // Execute requested tool calls in parallel waves and persist MessageRole::Tool
+        // results in the original tool_call order.
+        // shortcut: no concurrency cap on parallel tool waves, add a semaphore if models emit excessive batches.
+        let mut tool_result_parts = Vec::with_capacity(resolved_tool_calls.len());
+        let mut waves =
+            partition_tool_waves(resolved_tool_calls, |(_, name, _)| is_serial_tool(name))
+                .into_iter();
+        let workspace_dir = layout.workspace_dir();
+        while let Some(wave) = waves.next() {
             if cancel.is_cancelled() {
                 cancelled = true;
                 // Every resolved ToolCall needs a ToolResult, otherwise the
                 // next provider call rejects the history as malformed.
-                tool_result_parts.push(cancelled_tool_result(call_id));
-                push_cancelled_tool_results(&mut tool_result_parts, pending_calls);
+                push_cancelled_tool_results(&mut tool_result_parts, wave.into_iter());
+                for remaining_wave in waves {
+                    push_cancelled_tool_results(&mut tool_result_parts, remaining_wave.into_iter());
+                }
                 break;
             }
 
-            let mcp_server = extract_mcp_server(&name).map(str::to_string);
-            let tool_span = tracing::info_span!(
-                "execute_tool",
-                otel.name = "execute_tool",
-                "gen_ai.operation.name" = "execute_tool",
-                "gen_ai.tool.name" = %name,
-                "tool.name" = %name,
-                "gen_ai.tool.call.id" = %call_id,
-                "mcp.server" = %mcp_server.as_deref().unwrap_or(""),
-                run_id = %run_id,
-                session_id = %session_id,
-                profile = %profile_slug,
-                duration_ms = tracing::field::Empty,
-                is_error = tracing::field::Empty,
-            );
-
-            if capture_content {
-                let args_clipped =
-                    clip_trace_content(&args_val.to_string(), MAX_CAPTURED_CONTENT_CHARS);
-                tool_span.in_scope(|| {
-                    tracing::info!(
-                        event = "gen_ai.tool.input",
-                        tool_arguments = %args_clipped,
-                        "gen_ai.tool.input"
-                    );
-                });
+            // Emit ToolStarted in original order before launching the wave so
+            // clients see deterministic ordering and all tools flip to running at once.
+            for (call_id, name, args_val) in &wave {
+                emit_event(
+                    manager,
+                    store,
+                    profile_slug,
+                    session_id,
+                    run_id,
+                    RunEventKind::ToolStarted {
+                        tool_call_id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: args_val.clone(),
+                    },
+                )
+                .await?;
             }
 
-            emit_event(
-                manager,
-                store,
-                profile_slug,
-                session_id,
-                run_id,
-                RunEventKind::ToolStarted {
-                    tool_call_id: call_id.clone(),
-                    name: name.clone(),
-                    arguments: args_val.clone(),
-                },
-            )
-            .await?;
-
-            let tool_started = Instant::now();
-            let output = execute_single_tool(
-                manager,
-                store,
-                &registry,
-                profile_slug,
-                &layout.workspace_dir(),
-                session_id,
-                run_id,
-                &call_id,
-                &name,
-                args_val,
-                trace,
-                cancel.clone(),
-            )
-            .instrument(tool_span.clone())
-            .await;
-            let tool_duration_ms = tool_started.elapsed().as_millis() as u64;
-
-            tool_span.record("duration_ms", tool_duration_ms);
-            tool_span.record("is_error", output.is_error);
-            tool_span.in_scope(|| {
-                if capture_content {
-                    let out_clipped =
-                        clip_trace_content(&output.content, MAX_CAPTURED_CONTENT_CHARS);
-                    tracing::info!(
-                        event = "gen_ai.tool.output",
-                        tool_output = %out_clipped,
-                        "gen_ai.tool.output"
-                    );
-                }
-                tracing::info!(
-                    event = "tool.executed",
-                    request_id = %req_id_str,
+            let wave_futs = wave.into_iter().map(|(call_id, name, args_val)| {
+                let mcp_server = extract_mcp_server(&name).map(str::to_string);
+                let tool_span = tracing::info_span!(
+                    "execute_tool",
+                    otel.name = "execute_tool",
+                    "gen_ai.operation.name" = "execute_tool",
+                    "gen_ai.tool.name" = %name,
+                    "tool.name" = %name,
+                    "gen_ai.tool.call.id" = %call_id,
+                    "mcp.server" = %mcp_server.as_deref().unwrap_or(""),
                     run_id = %run_id,
                     session_id = %session_id,
                     profile = %profile_slug,
-                    user_id = %user_id_str,
-                    source = %run_source,
-                    tool_name = %name,
-                    mcp_server = ?mcp_server,
-                    tool_call_id = %call_id,
-                    duration_ms = tool_duration_ms,
-                    is_error = output.is_error,
-                    "tool.executed"
+                    duration_ms = tracing::field::Empty,
+                    is_error = tracing::field::Empty,
                 );
+                if capture_content {
+                    let args_clipped =
+                        clip_trace_content(&args_val.to_string(), MAX_CAPTURED_CONTENT_CHARS);
+                    tool_span.in_scope(|| {
+                        tracing::info!(
+                            event = "gen_ai.tool.input",
+                            tool_arguments = %args_clipped,
+                            "gen_ai.tool.input"
+                        );
+                    });
+                }
+
+                let workspace_dir = workspace_dir.as_path();
+                let cancel = cancel.clone();
+                let registry = &registry;
+
+                async move {
+                    let tool_started = Instant::now();
+                    let output = execute_single_tool(
+                        manager,
+                        store,
+                        registry,
+                        profile_slug,
+                        workspace_dir,
+                        session_id,
+                        run_id,
+                        &call_id,
+                        &name,
+                        args_val,
+                        trace,
+                        cancel,
+                    )
+                    .instrument(tool_span.clone())
+                    .await;
+                    let tool_duration_ms = tool_started.elapsed().as_millis() as u64;
+
+                    tool_span.record("duration_ms", tool_duration_ms);
+                    tool_span.record("is_error", output.is_error);
+                    tool_span.in_scope(|| {
+                        if capture_content {
+                            let out_clipped =
+                                clip_trace_content(&output.content, MAX_CAPTURED_CONTENT_CHARS);
+                            tracing::info!(
+                                event = "gen_ai.tool.output",
+                                tool_output = %out_clipped,
+                                "gen_ai.tool.output"
+                            );
+                        }
+                        tracing::info!(
+                            event = "tool.executed",
+                            request_id = %req_id_str,
+                            run_id = %run_id,
+                            session_id = %session_id,
+                            profile = %profile_slug,
+                            user_id = %user_id_str,
+                            source = %run_source,
+                            tool_name = %name,
+                            mcp_server = ?mcp_server,
+                            tool_call_id = %call_id,
+                            duration_ms = tool_duration_ms,
+                            is_error = output.is_error,
+                            "tool.executed"
+                        );
+                    });
+
+                    // If the tool deleted the active session itself, stop cleanly without writing
+                    // further messages or events against the removed row.
+                    if store.get_session(session_id)?.is_none() {
+                        return Ok(None);
+                    }
+
+                    let _ = store.record_tool_execution(
+                        run_id,
+                        session_id,
+                        &call_id,
+                        &name,
+                        mcp_server.as_deref(),
+                        tool_duration_ms as i64,
+                        output.is_error,
+                    );
+
+                    emit_event(
+                        manager,
+                        store,
+                        profile_slug,
+                        session_id,
+                        run_id,
+                        RunEventKind::ToolFinished {
+                            tool_call_id: call_id.clone(),
+                            content: output.content.clone(),
+                            is_error: output.is_error,
+                            duration_ms: Some(tool_duration_ms),
+                        },
+                    )
+                    .await?;
+
+                    Ok::<Option<ContentPart>, ZhermexError>(Some(ContentPart::ToolResult {
+                        tool_call_id: call_id,
+                        content: output.content,
+                        is_error: output.is_error,
+                    }))
+                }
             });
 
-            // If the tool deleted the active session itself, stop cleanly without writing
-            // further messages or events against the removed row.
-            if store.get_session(session_id)?.is_none() {
+            let outcomes = futures::future::join_all(wave_futs).await;
+            let mut session_deleted = false;
+            for outcome in outcomes {
+                match outcome? {
+                    Some(part) => tool_result_parts.push(part),
+                    None => session_deleted = true,
+                }
+            }
+            if session_deleted {
                 tracing::info!(
                     event = "run.cancelled",
                     request_id = %req_id_str,
@@ -2006,37 +2067,6 @@ async fn execute_run(
                     usage: has_usage.then_some(total_usage),
                 });
             }
-
-            let _ = store.record_tool_execution(
-                run_id,
-                session_id,
-                &call_id,
-                &name,
-                mcp_server.as_deref(),
-                tool_duration_ms as i64,
-                output.is_error,
-            );
-
-            emit_event(
-                manager,
-                store,
-                profile_slug,
-                session_id,
-                run_id,
-                RunEventKind::ToolFinished {
-                    tool_call_id: call_id.clone(),
-                    content: output.content.clone(),
-                    is_error: output.is_error,
-                    duration_ms: Some(tool_duration_ms),
-                },
-            )
-            .await?;
-
-            tool_result_parts.push(ContentPart::ToolResult {
-                tool_call_id: call_id,
-                content: output.content,
-                is_error: output.is_error,
-            });
         }
 
         if !tool_result_parts.is_empty() {
@@ -2076,7 +2106,8 @@ async fn execute_run(
             .await?;
         }
 
-        if cancelled {
+        if cancelled || cancel.is_cancelled() {
+            cancelled = true;
             break;
         }
     }
@@ -2270,6 +2301,40 @@ fn parts_stats(parts: &[ContentPart]) -> (usize, usize) {
             })
             .sum(),
     )
+}
+
+/// Tools that mutate shared profile-wide state (config/MCP/memory/session row)
+/// run as a serial barrier so sibling calls in the same turn cannot race on
+/// read-modify-write or hit a torn-down MCP server / deleted session.
+fn is_serial_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "config_patch" | "mcp_reload" | "memory_write" | "session_manage"
+    )
+}
+
+/// Partition a turn's tool calls into consecutive execution waves: non-serial
+/// calls run concurrently as a single wave, while each serial barrier runs alone.
+fn partition_tool_waves<T, F>(calls: Vec<T>, is_serial: F) -> Vec<Vec<T>>
+where
+    F: Fn(&T) -> bool,
+{
+    let mut waves: Vec<Vec<T>> = Vec::new();
+    let mut current: Vec<T> = Vec::new();
+    for call in calls {
+        if is_serial(&call) {
+            if !current.is_empty() {
+                waves.push(std::mem::take(&mut current));
+            }
+            waves.push(vec![call]);
+        } else {
+            current.push(call);
+        }
+    }
+    if !current.is_empty() {
+        waves.push(current);
+    }
+    waves
 }
 
 fn push_cancelled_tool_results(
@@ -3806,6 +3871,56 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, vec!["call_0", "call_1", "call_2"]);
+    }
+
+    #[test]
+    fn partition_tool_waves_groups_parallel_and_isolates_serial_barriers() {
+        assert!(partition_tool_waves::<&str, _>(vec![], |n| is_serial_tool(n)).is_empty());
+
+        let parallel_only = partition_tool_waves(
+            vec![
+                "read_file",
+                "web_search",
+                "terminal",
+                "mcp__donsetch__search",
+            ],
+            |n| is_serial_tool(n),
+        );
+        assert_eq!(
+            parallel_only,
+            vec![vec![
+                "read_file",
+                "web_search",
+                "terminal",
+                "mcp__donsetch__search",
+            ]]
+        );
+
+        let mixed = partition_tool_waves(
+            vec![
+                "read_file",
+                "search_files",
+                "config_patch",
+                "mcp_reload",
+                "web_fetch",
+                "memory_write",
+                "session_manage",
+                "terminal",
+            ],
+            |n| is_serial_tool(n),
+        );
+        assert_eq!(
+            mixed,
+            vec![
+                vec!["read_file", "search_files"],
+                vec!["config_patch"],
+                vec!["mcp_reload"],
+                vec!["web_fetch"],
+                vec!["memory_write"],
+                vec!["session_manage"],
+                vec!["terminal"],
+            ]
+        );
     }
 
     fn make_record(

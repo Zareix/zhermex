@@ -48,3 +48,7 @@ mcp_servers:
 ```
 
 Les outils découverts sont préfixés `mcp__<serveur>__<outil>` et rechargeables à chaud via `/settings` (onglet MCP), `POST /api/v1/mcp/reload` ou l'outil `mcp_reload`.
+
+## Appels d'outils en parallèle
+
+Lorsqu'un modèle émet plusieurs appels d'outils dans un même tour, Zhermex les exécute simultanément par vagues parallèles et renvoie tous les résultats au modèle dans leur ordre d'origine. Les outils qui modifient un état global du profil (`config_patch`, `mcp_reload`, `memory_write`, `session_manage`) s'exécutent en barrière séquentielle afin d'éviter tout conflit sur la configuration, la mémoire, les connexions MCP ou la session active.

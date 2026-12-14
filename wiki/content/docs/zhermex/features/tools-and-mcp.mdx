@@ -48,3 +48,7 @@ mcp_servers:
 ```
 
 Discovered tools are namespaced automatically as `mcp__<server>__<tool>` and can be hot-reloaded at any time via `/settings` (MCP tab), `POST /api/v1/mcp/reload`, or the `mcp_reload` tool.
+
+## Parallel tool calls
+
+When a model emits multiple tool calls in the same assistant turn, Zhermex executes them concurrently in parallel waves and returns all tool results to the model in their original order. Tools that mutate profile-wide state (`config_patch`, `mcp_reload`, `memory_write`, `session_manage`) run as serial barriers so concurrent sibling calls cannot race on configuration, memory, MCP connections, or session rows.

@@ -27,5 +27,6 @@ Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs 
 | `cron_manage` | `action`, `id?`, `name?`, `schedule?`, `timezone?`, `kind?`, `prompt?`, `command?`, `preflight?`, `skills?` | Crée, met à jour, met en pause, reprend, supprime, consulte l'historique ou déclenche manuellement les crons (`prompt` ou `script` 0 token). |
 | `mcp_reload` | *(aucun)* | Reconnecte tous les serveurs MCP de `profile.yaml` (`stdio` & `Streamable HTTP`) et rafraîchit les outils `mcp__<server>__*`. |
 
-## Streaming & UI
-Chaque appel d'outil émet des événements séquencés `tool_started`, `tool_output` (batché 80ms) et `tool_finished`, persistés dans `run_events` et affichés dans la webapp via les composants shadcn/ui AI Elements `Trace` + `CodeBlock` (**repliés par défaut**).
+## Exécution parallèle & Streaming UI
+- **Appels parallèles** : lorsqu'un modèle émet plusieurs `tool_calls` dans un même tour, Zhermex les exécute en parallèle par vagues (sans plafond artificiel de concurrence) tout en préservant l'ordre original des `tool_result` renvoyés au LLM. Les outils qui mutent un état global du profil (`config_patch`, `mcp_reload`, `memory_write`, `session_manage`) jouent le rôle de barrières séquentielles pour éviter toute course.
+- **Streaming & UI** : chaque appel d'outil émet des événements séquencés `tool_started`, `tool_output` (batché 80ms) et `tool_finished` (corrélés par `tool_call_id`), persistés dans `run_events` et affichés dans la webapp via les composants shadcn/ui AI Elements `Trace` + `CodeBlock` (**repliés par défaut**).
