@@ -85,7 +85,8 @@ struct ChatMessageRow: View {
     let text = joinedTextParts()
     let attachments = attachmentsFromParts(message.parts)
     let images = attachments.filter(\.isImage)
-    let files = attachments.filter { !$0.isImage }
+    let htmlFiles = attachments.filter { $0.isHtml && $0.id != nil }
+    let files = attachments.filter { !$0.isImage && !($0.isHtml && $0.id != nil) }
 
     if !thinkingParts.isEmpty || !toolCalls.isEmpty || !text.isEmpty || !attachments.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
@@ -148,6 +149,10 @@ struct ChatMessageRow: View {
               }
             }
           }
+        }
+
+        ForEach(Array(htmlFiles.enumerated()), id: \.offset) { _, att in
+          HtmlAttachmentView(attachment: att, palette: palette)
         }
 
         ForEach(Array(files.enumerated()), id: \.offset) { _, att in

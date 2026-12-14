@@ -10,6 +10,7 @@ import {
 } from "@phosphor-icons/react"
 import { useState } from "react"
 
+import { HtmlAttachmentBlock } from "@/components/chat/HtmlAttachmentBlock"
 import { formatBytes, isSafeInlineImageMime } from "@/components/chat/useDraftAttachments"
 import {
   Attachment,
@@ -30,6 +31,7 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
 import { type ContentPart, getAttachmentUrl } from "@/lib/api"
+import { isHtmlAttachment } from "@/lib/html-preview"
 
 interface AttachmentPreview {
   url: string
@@ -76,6 +78,7 @@ export function MessageAttachments({
   if (parts.length === 0) return null
 
   const images: AttachmentPreview[] = []
+  const htmlFiles: Extract<ContentPart, { type: "attachment" }>[] = []
   const files: Extract<ContentPart, { type: "attachment" }>[] = []
 
   for (const part of parts) {
@@ -87,6 +90,12 @@ export function MessageAttachments({
         filename: part.filename,
         sizeBytes: part.size_bytes,
       })
+    } else if (
+      variant === "assistant" &&
+      !compact &&
+      isHtmlAttachment(part.mime_type, part.filename)
+    ) {
+      htmlFiles.push(part)
     } else {
       files.push(part)
     }
@@ -131,6 +140,14 @@ export function MessageAttachments({
                 }
               />
             </button>
+          ))}
+        </div>
+      )}
+
+      {htmlFiles.length > 0 && (
+        <div className="flex flex-col gap-2.5">
+          {htmlFiles.map((file) => (
+            <HtmlAttachmentBlock key={file.id} attachment={file} />
           ))}
         </div>
       )}
