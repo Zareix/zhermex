@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "zhermex-cli"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3776,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "zhermex-core"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3797,7 +3797,7 @@ dependencies = [
 
 [[package]]
 name = "zhermex-providers"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "async-trait",
  "eventsource-stream",
@@ -3813,7 +3813,7 @@ dependencies = [
 
 [[package]]
 name = "zhermex-server"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -3854,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "zhermex-storage"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "argon2",
  "chrono",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "zhermex-tools"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
