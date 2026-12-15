@@ -87,6 +87,7 @@ public final class SessionStreamStore {
   public private(set) var thinkingExpanded = false
   public private(set) var text = ""
   public private(set) var toolCalls: [LiveToolCall] = []
+  public private(set) var pendingSecrets: [PendingSecretRequest] = []
 
   // MARK: - Raw Turn Buffers (Observation-Ignored)
 
@@ -193,6 +194,19 @@ public final class SessionStreamStore {
     setIfChanged(\.error, error)
   }
 
+  public func syncPendingSecrets(_ requests: [PendingSecretRequest]) {
+    guard isRunning else {
+      setIfChanged(\.pendingSecrets, [])
+      return
+    }
+    setIfChanged(\.pendingSecrets, requests)
+  }
+
+  public func markSecretResolved(_ requestId: String) {
+    let filtered = pendingSecrets.filter { $0.requestId != requestId }
+    setIfChanged(\.pendingSecrets, filtered)
+  }
+
   /// Clear turn buffers frozen by the last assistant `message_committed` once rendered.
   public func acknowledgeCommittedMessages(_ messageIds: Set<String>) {
     guard let committed = lastCommittedAssistantId, messageIds.contains(committed) else {
@@ -252,6 +266,7 @@ public final class SessionStreamStore {
       setIfChanged(\.isRunning, false)
       setIfChanged(\.activeRunId, nil)
       setIfChanged(\.runStartedAt, nil)
+      setIfChanged(\.pendingSecrets, [])
       if let run, run.status == "completed", let durationMs = run.durationMs {
         setIfChanged(\.lastCompletion, RunCompletionInfo(runId: run.id, durationMs: durationMs))
       }
@@ -274,6 +289,7 @@ public final class SessionStreamStore {
     setIfChanged(\.connected, false)
     setIfChanged(\.isRunning, activeRunId != nil)
     setIfChanged(\.activeRunId, activeRunId)
+    setIfChanged(\.pendingSecrets, [])
     setIfChanged(\.activeModel, nil)
     setIfChanged(\.hasLiveContent, activeRunId != nil)
     setIfChanged(\.error, nil)
@@ -311,6 +327,7 @@ public final class SessionStreamStore {
       setIfChanged(\.isRunning, true)
       setIfChanged(\.activeRunId, event.runId)
       setIfChanged(\.activeModel, model)
+      setIfChanged(\.pendingSecrets, [])
       setIfChanged(\.error, nil)
       setIfChanged(\.runStartedAt, event.timestamp)
       setIfChanged(\.hasLiveContent, true)
@@ -448,11 +465,33 @@ public final class SessionStreamStore {
     case .sessionDeleted(let targetSessionId):
       result.sessionDeleted = targetSessionId
 
+    case .secretRequested(let requestId, let label, let description, let name):
+      flushPending()
+      setIfChanged(\.isRunning, true)
+      setIfChanged(\.activeRunId, event.runId)
+      setIfChanged(\.hasLiveContent, true)
+      var next = pendingSecrets.filter { $0.requestId != requestId }
+      next.append(
+        PendingSecretRequest(
+          requestId: requestId,
+          label: label,
+          description: description,
+          name: name,
+          createdAt: event.timestamp
+        )
+      )
+      setIfChanged(\.pendingSecrets, next)
+
+    case .secretResolved(let requestId, _, _):
+      flushPending()
+      markSecretResolved(requestId)
+
     case .runCompleted(_, let durationMs):
       flushPending()
       setIfChanged(\.isRunning, false)
       setIfChanged(\.activeRunId, nil)
       setIfChanged(\.runStartedAt, nil)
+      setIfChanged(\.pendingSecrets, [])
       setIfChanged(\.error, nil)
       if hasThinkingState && !thinkingDoneState {
         thinkingDoneState = true
@@ -469,6 +508,7 @@ public final class SessionStreamStore {
       setIfChanged(\.isRunning, false)
       setIfChanged(\.activeRunId, nil)
       setIfChanged(\.runStartedAt, nil)
+      setIfChanged(\.pendingSecrets, [])
       setIfChanged(\.error, nil)
       if hasThinkingState && !thinkingDoneState {
         thinkingDoneState = true
@@ -484,6 +524,7 @@ public final class SessionStreamStore {
       setIfChanged(\.isRunning, false)
       setIfChanged(\.activeRunId, nil)
       setIfChanged(\.runStartedAt, nil)
+      setIfChanged(\.pendingSecrets, [])
       setIfChanged(\.error, err)
       setIfChanged(\.hasLiveContent, false)
       syncLiveState()

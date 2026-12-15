@@ -144,6 +144,48 @@ export interface SessionCompactionRecord {
   created_at: string
 }
 
+export interface PendingSecretRequest {
+  request_id: string
+  label: string
+  description: string
+  name: string
+  created_at: string
+}
+
+export type SecretResolutionStatus = "provided" | "cancelled" | "timeout"
+
+export interface SubmitRunSecretResponse {
+  request_id: string
+  name: string
+  status: SecretResolutionStatus
+}
+
+export type SecretsProviderKind = "none" | "builtin" | "openbao"
+
+export interface SecretsToolConfig {
+  provider: SecretsProviderKind
+  key?: string | null
+  url: string
+  token: string
+  mount: string
+  path_prefix: string
+  namespace?: string | null
+}
+
+export interface SecretMetadata {
+  name: string
+  description?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface SecretsListResponse {
+  provider: SecretsProviderKind
+  configured: boolean
+  secrets: SecretMetadata[]
+  error?: string | null
+}
+
 export interface SessionDetailResponse {
   session: SessionRecord
   /** Owning profile. Older servers omit it. */
@@ -157,6 +199,8 @@ export interface SessionDetailResponse {
   /** Compaction checkpoints recorded on this session, oldest first. */
   compactions?: SessionCompactionRecord[]
   latest_seq: number
+  /** Active `request_secret` prompts awaiting user input for the active run. */
+  pending_secrets?: PendingSecretRequest[]
 }
 
 export interface SendMessageResponse {
@@ -521,6 +565,8 @@ export interface ProfileConfig {
       command: string
       args: string[]
     }
+    secrets?: SecretsToolConfig
+    max_tool_iterations?: number | null
   }
   mcp_servers: Record<string, McpServerConfig>
   notifications: {
@@ -670,6 +716,19 @@ export type SessionEvent = {
   | { type: "message_queued"; message_id: string; position: number }
   | { type: "message_dequeued"; message_id: string; position: number }
   | { type: "queue_drained"; message_id: string; position: number }
+  | {
+      type: "secret_requested"
+      request_id: string
+      label: string
+      description: string
+      name: string
+    }
+  | {
+      type: "secret_resolved"
+      request_id: string
+      name: string
+      status: SecretResolutionStatus
+    }
 )
 
 export interface CompactSessionResponse {
@@ -878,6 +937,27 @@ export const api = {
     request<QueueDrainResponse>(`/sessions/${sessionId}/queue`, { method: "POST" }),
   cancelRun: (runId: string) =>
     request<{ cancelled: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
+  submitRunSecret: (runId: string, requestId: string, body: { value?: string; cancel?: boolean }) =>
+    request<SubmitRunSecretResponse>(
+      `/runs/${encodeURIComponent(runId)}/secrets/${encodeURIComponent(requestId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  listSecrets: (query?: string) => {
+    const q = query?.trim()
+    return request<SecretsListResponse>(q ? `/secrets?q=${encodeURIComponent(q)}` : "/secrets")
+  },
+  putSecret: (name: string, body: { value?: string; description?: string }) =>
+    request<SecretMetadata>(`/secrets/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteSecret: (name: string) =>
+    request<{ deleted: boolean }>(`/secrets/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
   getMemory: (target: MemoryTarget) => request<MemoryResponse>(`/memory/${target}`),
   putMemory: (target: MemoryTarget, content: string) =>
     request<MemoryResponse>(`/memory/${target}`, {

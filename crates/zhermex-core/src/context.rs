@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::config::ProfileConfig;
+use crate::config::{ProfileConfig, SecretsProviderKind};
 use crate::error::Result;
 use crate::profile::ProfileLayout;
 use crate::traits::{ChatMessage, ContentPart, MessageRole};
@@ -102,15 +102,12 @@ fn read_trimmed(path: &Path) -> String {
 /// Assembles the system prompt and conversation messages for an LLM turn.
 pub struct ContextBuilder<'a> {
     layout: &'a ProfileLayout,
-    _config: &'a ProfileConfig,
+    config: &'a ProfileConfig,
 }
 
 impl<'a> ContextBuilder<'a> {
     pub fn new(layout: &'a ProfileLayout, config: &'a ProfileConfig) -> Self {
-        Self {
-            layout,
-            _config: config,
-        }
+        Self { layout, config }
     }
 
     pub fn build_system_prompt(&self) -> Result<String> {
@@ -158,6 +155,19 @@ impl<'a> ContextBuilder<'a> {
             "<media_attachments>\nTo attach a file or image you generated or produced to a reply, emit a `MEDIA:<path>` line on its own line (outside any code block), e.g. `MEDIA:chart.png` or `MEDIA:/tmp/chart.png`.\nPaths must be inside this profile workspace ({}) or `/tmp`; files saved anywhere else are NOT attached. Always save or copy the file into the workspace (preferred) or `/tmp` before emitting the line.\nRelative paths are resolved against the workspace. Multiple `MEDIA:` lines may be emitted in one response, one per file.\nSelf-contained `.html` files attached via `MEDIA:` are rendered inline as interactive sandboxed previews under a strict offline CSP (inline CSS, JS, SVG, and Canvas work; external CDN/network requests are blocked).\nTo embed an external web page inline as an interactive iframe preview, emit `MEDIA:https://...` (or `MEDIA:http://...`) on its own line.\n</media_attachments>",
             self.layout.workspace_dir().display()
         ));
+
+        let mut secrets_doc = String::from(
+            "<secrets>\n\
+Never ask the user to paste passwords, API keys, or tokens into chat. Use `request_secret` instead: it pauses the run, opens a masked secure prompt, and injects the value server-side into `terminal` and `execute_code` under the exact environment variable name you requested (e.g. `$WIFI_PASSWORD` or `$GITHUB_TOKEN`) for the current run only — never exposed to the model or stored in chat history.\n\
+Secret names have no imposed prefix (`ZHERMEX_*` is reserved exclusively for Zhermex global configuration variables).",
+        );
+        if self.config.tools.secrets.provider != SecretsProviderKind::None {
+            secrets_doc.push_str(
+                "\nThis profile has a persistent secret vault configured. Use `secret_manage` (`list`, `search`, `load`, `set`, `delete`) to discover secrets by name/description, load them into the current run environment without seeing their values, or store secrets (prefer `from_run_secret` for values collected via `request_secret`, and always add a clear `description` for searchability). Stored secrets can also be referenced in `profile.yaml` (MCP servers, env, web tools) as `${SECRET:<name>}`.",
+            );
+        }
+        secrets_doc.push_str("\n</secrets>");
+        sections.push(secrets_doc);
 
         Ok(sections.join("\n\n"))
     }
@@ -236,6 +246,17 @@ mod tests {
         assert!(prompt.contains("MEDIA:"));
         assert!(prompt.contains(&profile.workspace_dir().display().to_string()));
         assert!(prompt.contains("`/tmp`"));
+        assert!(prompt.contains("<secrets>"));
+        assert!(prompt.contains("request_secret"));
+        assert!(!prompt.contains("secret_manage"));
+
+        let mut cfg_with_vault = cfg;
+        cfg_with_vault.tools.secrets.provider = SecretsProviderKind::Builtin;
+        let prompt_with_vault = ContextBuilder::new(&profile, &cfg_with_vault)
+            .build_system_prompt()
+            .unwrap();
+        assert!(prompt_with_vault.contains("secret_manage"));
+        assert!(prompt_with_vault.contains("${SECRET:<name>}"));
     }
 
     #[test]

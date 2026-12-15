@@ -102,6 +102,14 @@ tools:
     body_template: null
     command: ''
     args: []
+  secrets:
+    provider: none # none (default) | builtin (AES-256-GCM in state.db) | openbao (KV v2 sidecar)
+    key: null # optional for builtin (falls back to ZHERMEX_SECRETS_KEY)
+    url: '' # for openbao (e.g. "http://127.0.0.1:8200")
+    token: '' # for openbao (e.g. "${OPENBAO_TOKEN}")
+    mount: 'secret' # OpenBao KV v2 mount
+    path_prefix: '' # per-profile isolation prefix (e.g. "zhermex/default")
+    namespace: null # optional X-Vault-Namespace header
 
 mcp_servers:
   donsetch:

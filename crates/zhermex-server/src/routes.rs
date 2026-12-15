@@ -22,10 +22,15 @@ use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::config::{
     ApnsConfig, GlobalConfig, LogFormat, ModelPricing, NotifierKind, NotifierLinkMode,
-    ObservabilityConfig, OtlpConfig, OtlpProtocol, ProfileConfig, RetentionConfig, StorageConfig,
-    UploadsConfig, diff_json_keys, normalize_public_url,
+    ObservabilityConfig, OtlpConfig, OtlpProtocol, ProfileConfig, RetentionConfig,
+    SecretsProviderKind, SecretsToolConfig, StorageConfig, UploadsConfig, diff_json_keys,
+    normalize_public_url,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
+use zhermex_core::secrets::{
+    PendingSecretRequest, SecretMetadata, SecretResolutionStatus, filter_secrets_by_query,
+    validate_secret_name,
+};
 use zhermex_core::traits::{
     ContentPart, MemoryStore, MemoryTarget, MessageRole, Notification, ProviderModelInfo,
     TokenUsage,
@@ -41,6 +46,10 @@ use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
 use zhermex_tools::memory::MarkdownMemoryStore;
 use zhermex_tools::notify::{NotifyTarget, notifier_kind_str, send_notification_checked};
+use zhermex_tools::secrets::{
+    build_secret_provider, resolve_notifier_config_secrets, resolve_profile_config_secrets,
+    resolve_provider_config_secrets,
+};
 use zhermex_tools::skills::{
     SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
     read_skill_detail, skill_exists, write_skill_content,
@@ -98,6 +107,10 @@ use crate::telemetry::RequestId;
         compact_session,
         stream_session,
         cancel_run,
+        submit_run_secret,
+        list_secrets,
+        put_secret,
+        delete_secret,
         search_sessions,
         get_memory,
         put_memory,
@@ -179,6 +192,16 @@ use crate::telemetry::RequestId;
         QueuedMessageRecord,
         CompactSessionResponse,
         CancelRunResponse,
+        SubmitRunSecretRequest,
+        SubmitRunSecretResponse,
+        PendingSecretRequest,
+        SecretResolutionStatus,
+        SecretMetadata,
+        SecretsProviderKind,
+        SecretsToolConfig,
+        SecretsListResponse,
+        PutSecretRequest,
+        DeleteSecretResponse,
         MemoryResponse,
         PutMemoryRequest,
         PutSkillRequest,
@@ -264,6 +287,12 @@ pub fn api_router() -> Router<AppState> {
         .route("/sessions/{id}/stream", get(stream_session))
         .route("/events", get(stream_activities))
         .route("/runs/{id}/cancel", post(cancel_run))
+        .route("/runs/{id}/secrets/{request_id}", post(submit_run_secret))
+        .route("/secrets", get(list_secrets))
+        .route(
+            "/secrets/{name}",
+            axum::routing::put(put_secret).delete(delete_secret),
+        )
         .route("/memory/{target}", get(get_memory).put(put_memory))
         .route("/skills", get(list_skills))
         .route(
@@ -1070,6 +1099,9 @@ pub struct SessionDetailResponse {
     /// Compaction checkpoints recorded on this session, oldest first.
     pub compactions: Vec<SessionCompactionRecord>,
     pub latest_seq: i64,
+    /// Active `request_secret` prompts awaiting user input for the active run.
+    #[serde(default)]
+    pub pending_secrets: Vec<PendingSecretRequest>,
 }
 
 /// Which of the user's profiles owns a session (sessions live in one state.db
@@ -1135,6 +1167,15 @@ async fn get_session(
         &uploads_limits,
     )?;
     let active_run = store.get_active_run_for_session(&id)?;
+    let pending_secrets = match active_run.as_ref() {
+        Some(run) => {
+            state
+                .run_manager
+                .pending_secrets_for_run(&profile_slug, &run.id)
+                .await
+        }
+        None => Vec::new(),
+    };
     let runs = store.list_runs_for_session(&id)?;
     let latest_seq = store.latest_session_seq(&id)?;
 
@@ -1147,6 +1188,7 @@ async fn get_session(
         runs,
         compactions,
         latest_seq,
+        pending_secrets,
     }))
 }
 
@@ -1860,6 +1902,273 @@ async fn cancel_run(
     Ok(Json(CancelRunResponse { cancelled }))
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SubmitRunSecretRequest {
+    /// Secret value provided by the user (required unless `cancel: true`). Never logged or persisted.
+    #[serde(default)]
+    pub value: Option<String>,
+    /// Set to `true` to decline/cancel the pending secret request.
+    #[serde(default)]
+    pub cancel: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SubmitRunSecretResponse {
+    pub request_id: String,
+    pub name: String,
+    pub status: SecretResolutionStatus,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/runs/{id}/secrets/{request_id}",
+    params(
+        ("id" = String, Path, description = "Active run ID"),
+        ("request_id" = String, Path, description = "Pending secret request ID")
+    ),
+    request_body = SubmitRunSecretRequest,
+    responses(
+        (status = 200, body = SubmitRunSecretResponse),
+        (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)
+    )
+)]
+async fn submit_run_secret(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path((run_id, request_id)): Path<(String, String)>,
+    Json(req): Json<SubmitRunSecretRequest>,
+) -> Result<Json<SubmitRunSecretResponse>, ApiError> {
+    if req.cancel {
+        let meta = state
+            .run_manager
+            .cancel_run_secret(&auth.active_profile.slug, &run_id, &request_id)
+            .await?;
+        return Ok(Json(SubmitRunSecretResponse {
+            request_id: meta.request_id,
+            name: meta.name,
+            status: SecretResolutionStatus::Cancelled,
+        }));
+    }
+    let value = req.value.unwrap_or_default();
+    if value.is_empty() {
+        return Err(ApiError(ZhermexError::Validation(
+            "secret value must not be empty".to_string(),
+        )));
+    }
+    let meta = state
+        .run_manager
+        .submit_run_secret(&auth.active_profile.slug, &run_id, &request_id, value)
+        .await?;
+    Ok(Json(SubmitRunSecretResponse {
+        request_id: meta.request_id,
+        name: meta.name,
+        status: SecretResolutionStatus::Provided,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SecretsListResponse {
+    pub provider: SecretsProviderKind,
+    pub configured: bool,
+    pub secrets: Vec<SecretMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SecretsListQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PutSecretRequest {
+    /// New secret value. Omit or leave empty to update only `description` on an existing secret.
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DeleteSecretResponse {
+    pub deleted: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/secrets",
+    params(("q" = Option<String>, Query, description = "Optional case-insensitive filter across secret names and descriptions")),
+    responses((status = 200, body = SecretsListResponse))
+)]
+async fn list_secrets(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<SecretsListQuery>,
+) -> Result<Json<SecretsListResponse>, ApiError> {
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let kind = profile_cfg.tools.secrets.provider;
+    if kind == SecretsProviderKind::None {
+        return Ok(Json(SecretsListResponse {
+            provider: kind,
+            configured: false,
+            secrets: Vec::new(),
+            error: None,
+        }));
+    }
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    match build_secret_provider(&profile_cfg.tools.secrets, &store) {
+        Ok(Some(provider)) => match provider.list().await {
+            Ok(all_secrets) => {
+                let secrets = match query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(q) => filter_secrets_by_query(all_secrets, q),
+                    None => all_secrets,
+                };
+                Ok(Json(SecretsListResponse {
+                    provider: kind,
+                    configured: true,
+                    secrets,
+                    error: None,
+                }))
+            }
+            Err(err) => Ok(Json(SecretsListResponse {
+                provider: kind,
+                configured: true,
+                secrets: Vec::new(),
+                error: Some(err.to_string()),
+            })),
+        },
+        Ok(None) => Ok(Json(SecretsListResponse {
+            provider: kind,
+            configured: false,
+            secrets: Vec::new(),
+            error: None,
+        })),
+        Err(err) => Ok(Json(SecretsListResponse {
+            provider: kind,
+            configured: false,
+            secrets: Vec::new(),
+            error: Some(err.to_string()),
+        })),
+    }
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/secrets/{name}",
+    params(("name" = String, Path, description = "Secret name")),
+    request_body = PutSecretRequest,
+    responses(
+        (status = 200, body = SecretMetadata),
+        (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)
+    )
+)]
+async fn put_secret(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(name): Path<String>,
+    Json(req): Json<PutSecretRequest>,
+) -> Result<Json<SecretMetadata>, ApiError> {
+    let name = validate_secret_name(&name)?;
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let provider = build_secret_provider(&profile_cfg.tools.secrets, &store)?.ok_or_else(|| {
+        ApiError(ZhermexError::Validation(
+            "persistent secrets provider is disabled (configure tools.secrets.provider first)"
+                .to_string(),
+        ))
+    })?;
+    let value = req.value.filter(|v| !v.is_empty());
+    if let Some(val) = value {
+        provider
+            .set(&name, &val, req.description.as_deref())
+            .await?;
+    } else if req.description.is_some() {
+        let updated = provider
+            .update_description(&name, req.description.as_deref())
+            .await?;
+        if !updated {
+            return Err(ApiError(ZhermexError::NotFound(format!(
+                "secret '{name}' not found"
+            ))));
+        }
+    } else {
+        return Err(ApiError(ZhermexError::Validation(
+            "secret value must not be empty".to_string(),
+        )));
+    }
+    let req_id = request_id_of(&auth);
+    tracing::info!(
+        event = "secret.stored",
+        request_id = %req_id,
+        run_id = "",
+        session_id = "",
+        profile = %auth.active_profile.slug,
+        user_id = %auth.user.id,
+        provider = %provider.kind(),
+        secret_name = %name,
+        actor = "api",
+        "secret.stored"
+    );
+    let meta = provider
+        .list()
+        .await
+        .ok()
+        .and_then(|items| items.into_iter().find(|m| m.name == name))
+        .unwrap_or(SecretMetadata {
+            name,
+            description: req.description,
+            created_at: None,
+            updated_at: Some(Utc::now().to_rfc3339()),
+        });
+    Ok(Json(meta))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/secrets/{name}",
+    params(("name" = String, Path, description = "Secret name")),
+    responses(
+        (status = 200, body = DeleteSecretResponse),
+        (status = 400, body = ErrorBody)
+    )
+)]
+async fn delete_secret(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(name): Path<String>,
+) -> Result<Json<DeleteSecretResponse>, ApiError> {
+    let name = validate_secret_name(&name)?;
+    let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let provider = build_secret_provider(&profile_cfg.tools.secrets, &store)?.ok_or_else(|| {
+        ApiError(ZhermexError::Validation(
+            "persistent secrets provider is disabled".to_string(),
+        ))
+    })?;
+    let deleted = provider.delete(&name).await?;
+    let req_id = request_id_of(&auth);
+    tracing::info!(
+        event = "secret.deleted",
+        request_id = %req_id,
+        run_id = "",
+        session_id = "",
+        profile = %auth.active_profile.slug,
+        user_id = %auth.user.id,
+        provider = %provider.kind(),
+        secret_name = %name,
+        deleted,
+        actor = "api",
+        "secret.deleted"
+    );
+    Ok(Json(DeleteSecretResponse { deleted }))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SearchSessionsQuery {
     pub q: String,
@@ -2084,6 +2393,32 @@ pub struct ConfigResponse {
     pub notifiers: Vec<String>,
 }
 
+fn redact_profile_vault_credentials(cfg: &ProfileConfig) -> ProfileConfig {
+    let mut out = cfg.clone();
+    let redact_if_literal = |val: &str| -> String {
+        let trimmed = val.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") || trimmed.contains("${") {
+            trimmed.to_string()
+        } else {
+            "***REDACTED***".to_string()
+        }
+    };
+    out.tools.secrets.token = redact_if_literal(&out.tools.secrets.token);
+    if let Some(ref mut key) = out.tools.secrets.key {
+        *key = redact_if_literal(key);
+    }
+    out
+}
+
+fn preserve_redacted_profile_secrets(existing: &ProfileConfig, incoming: &mut ProfileConfig) {
+    if incoming.tools.secrets.token == "***REDACTED***" {
+        incoming.tools.secrets.token = existing.tools.secrets.token.clone();
+    }
+    if incoming.tools.secrets.key.as_deref() == Some("***REDACTED***") {
+        incoming.tools.secrets.key = existing.tools.secrets.key.clone();
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/v1/config",
@@ -2094,7 +2429,8 @@ async fn get_config(
     auth: AuthContext,
 ) -> Result<Json<ConfigResponse>, ApiError> {
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let profile_cfg =
+        redact_profile_vault_credentials(&ProfileConfig::load_or_create(&layout.config_path())?);
     let profile_yaml = serde_yaml_ng::to_string(&profile_cfg)
         .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
 
@@ -2178,7 +2514,7 @@ async fn put_config(
     let scope_str = req.scope.clone();
     let (changed_keys, backup_str) = match req.scope.as_str() {
         "profile" => {
-            let parsed: ProfileConfig = if let Some(p) = req.profile {
+            let mut parsed: ProfileConfig = if let Some(p) = req.profile {
                 p
             } else if let Some(yaml) = req.yaml {
                 serde_yaml_ng::from_str(&yaml).map_err(|e| {
@@ -2192,6 +2528,7 @@ async fn put_config(
                 )));
             };
             let before = ProfileConfig::load_or_create(&layout.config_path())?;
+            preserve_redacted_profile_secrets(&before, &mut parsed);
             let before_val = serde_json::to_value(&before)
                 .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
             let after_val = serde_json::to_value(&parsed)
@@ -2331,6 +2668,17 @@ async fn test_notify(
             (k, v, server_cfg)
         }
     };
+
+    let secret_provider = state
+        .profile_store(&auth.active_profile.slug)
+        .await
+        .ok()
+        .and_then(|st| {
+            build_secret_provider(&profile_cfg.tools.secrets, &st)
+                .ok()
+                .flatten()
+        });
+    let cfg = resolve_notifier_config_secrets(secret_provider.as_deref(), &cfg).await;
 
     let req_id = request_id_of(&auth).to_string();
     let started = Instant::now();
@@ -2529,6 +2877,18 @@ async fn list_provider_models(
         })?
     };
 
+    let secret_provider = state
+        .profile_store(&auth.active_profile.slug)
+        .await
+        .ok()
+        .and_then(|st| {
+            build_secret_provider(&profile_cfg.tools.secrets, &st)
+                .ok()
+                .flatten()
+        });
+    let provider_cfg =
+        resolve_provider_config_secrets(secret_provider.as_deref(), &provider_cfg).await;
+
     let client = match state.get_or_build_provider(&name, &provider_cfg).await {
         Ok(c) => c,
         Err(e) => {
@@ -2585,7 +2945,12 @@ async fn reload_mcp_servers(
     auth: AuthContext,
 ) -> Result<Json<Vec<McpServerStatus>>, ApiError> {
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    let cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let raw_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let store = state.profile_store(&auth.active_profile.slug).await?;
+    let secret_provider = build_secret_provider(&raw_cfg.tools.secrets, &store)
+        .ok()
+        .flatten();
+    let cfg = resolve_profile_config_secrets(secret_provider.as_deref(), &raw_cfg).await;
     let statuses = state
         .mcp_manager
         .reload_profile(&auth.active_profile.slug, &cfg.mcp_servers, &cfg.env)

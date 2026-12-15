@@ -1094,11 +1094,28 @@ impl Tool for McpToolAdapter {
 pub struct McpReloadTool {
     layout: ProfileLayout,
     manager: McpClientManager,
+    store: Option<zhermex_storage::ProfileStore>,
 }
 
 impl McpReloadTool {
     pub fn new(layout: ProfileLayout, manager: McpClientManager) -> Self {
-        Self { layout, manager }
+        Self {
+            layout,
+            manager,
+            store: None,
+        }
+    }
+
+    pub fn with_store(
+        layout: ProfileLayout,
+        manager: McpClientManager,
+        store: zhermex_storage::ProfileStore,
+    ) -> Self {
+        Self {
+            layout,
+            manager,
+            store: Some(store),
+        }
     }
 }
 
@@ -1116,7 +1133,14 @@ impl Tool for McpReloadTool {
     }
 
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput> {
-        let cfg = ProfileConfig::load_or_create(&self.layout.config_path())?;
+        let raw_cfg = ProfileConfig::load_or_create(&self.layout.config_path())?;
+        let provider = self.store.as_ref().and_then(|store| {
+            crate::secrets::build_secret_provider(&raw_cfg.tools.secrets, store)
+                .ok()
+                .flatten()
+        });
+        let cfg =
+            crate::secrets::resolve_profile_config_secrets(provider.as_deref(), &raw_cfg).await;
         let statuses = self
             .manager
             .reload_profile(self.layout.slug(), &cfg.mcp_servers, &cfg.env)

@@ -8,32 +8,34 @@ Zhermex expose un registre unifié (`ToolRegistry`) combinant ses outils natifs 
 
 ## Outils natifs Rust
 
-| Catégorie          | Outil            | Rôle                                                                                                                           |
-| :----------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------- |
-| **Fichiers**       | `read_file`      | Lecture UTF-8 par plages de lignes (chemins relatifs résolus depuis `workspace/`).                                             |
-|                    | `write_file`     | Écriture atomique avec création automatique des dossiers parents.                                                              |
-|                    | `patch`          | Remplacement exact search/replace avec vérification d'unicité par défaut.                                                      |
-|                    | `search_files`   | Recherche regex/glob in-process de niveau ripgrep (`ignore` + `grep-searcher`, respecte `.gitignore`).                         |
-| **Exécution**      | `terminal`       | Exécute des commandes shell (`sh -c`) dans `workspace/` avec env profil, timeout et sortie streamée en direct (`tool_output`). |
-|                    | `execute_code`   | Exécute des scripts Python via `uv run python` dans `workspace/` avec env profil.                                              |
-| **Mémoire**        | `memory_read`    | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec indicateur informatif de volume.                                                  |
-|                    | `memory_write`   | Met à jour (`replace`, `append`, `patch`) les fichiers mémoire et soul.                                                        |
-| **Skills**         | `skill_view`     | Liste les skills ou charge le `SKILL.md` / fichier annexe à la demande.                                                        |
-|                    | `skill_manage`   | Crée, édite, patche ou supprime les skills compatibles `agentskills.io`.                                                       |
-| **Sessions**       | `session_search` | Recherche full-text SQLite FTS5 dans les anciennes sessions du profil.                                                         |
-|                    | `session_read`   | Lit les messages d'une session passée.                                                                                         |
-| **Config**         | `config_read`    | Lit `profile.yaml` ou `config.yaml` avec masquage automatique des secrets littéraux.                                           |
-|                    | `config_patch`   | Applique un patch JSON validé, sauvegarde dans `backups/` et recharge à chaud.                                                 |
-| **Web & Vision**   | `web_fetch`      | Récupère des pages web via `builtin` (Rust HTTP→Markdown), `command` (`${URL}`) ou `none`.                                     |
-|                    | `web_search`     | Recherche web via `builtin` (DuckDuckGo sans clé), `http` (SearXNG/Brave/Tavily), `command` ou `none`.                         |
-|                    | `vision_analyze` | Analyse une image locale ou URL via `vision_model`.                                                                            |
-| **Automatisation** | `notify`         | Envoie une notification push via un notifier configuré (ex : Bark).                                                            |
-|                    | `cron_manage`    | Gestion complète des crons `prompt` et `script` (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`).  |
-|                    | `mcp_reload`     | Reconnecte les serveurs MCP de `profile.yaml` et rafraîchit les outils exposés.                                                |
+| Catégorie          | Outil            | Rôle                                                                                                                                                                                                                                                                         |
+| :----------------- | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Fichiers**       | `read_file`      | Lecture UTF-8 par plages de lignes (chemins relatifs résolus depuis `workspace/`).                                                                                                                                                                                           |
+|                    | `write_file`     | Écriture atomique avec création automatique des dossiers parents.                                                                                                                                                                                                            |
+|                    | `patch`          | Remplacement exact search/replace avec vérification d'unicité par défaut.                                                                                                                                                                                                    |
+|                    | `search_files`   | Recherche regex/glob in-process de niveau ripgrep (`ignore` + `grep-searcher`, respecte `.gitignore`).                                                                                                                                                                       |
+| **Exécution**      | `terminal`       | Exécute des commandes shell (`sh -c`) dans `workspace/` avec env profil, timeout et sortie streamée en direct (`tool_output`).                                                                                                                                               |
+|                    | `execute_code`   | Exécute des scripts Python via `uv run python` dans `workspace/` avec env profil.                                                                                                                                                                                            |
+| **Mémoire**        | `memory_read`    | Lit `MEMORY.md`, `USER.md` ou `SOUL.md` avec indicateur informatif de volume.                                                                                                                                                                                                |
+|                    | `memory_write`   | Met à jour (`replace`, `append`, `patch`) les fichiers mémoire et soul.                                                                                                                                                                                                      |
+| **Skills**         | `skill_view`     | Liste les skills ou charge le `SKILL.md` / fichier annexe à la demande.                                                                                                                                                                                                      |
+|                    | `skill_manage`   | Crée, édite, patche ou supprime les skills compatibles `agentskills.io`.                                                                                                                                                                                                     |
+| **Sessions**       | `session_search` | Recherche full-text SQLite FTS5 dans les anciennes sessions du profil.                                                                                                                                                                                                       |
+|                    | `session_read`   | Lit les messages d'une session passée.                                                                                                                                                                                                                                       |
+| **Config**         | `config_read`    | Lit `profile.yaml` ou `config.yaml` avec masquage automatique des secrets littéraux.                                                                                                                                                                                         |
+|                    | `config_patch`   | Applique un patch JSON validé, sauvegarde dans `backups/` et recharge à chaud.                                                                                                                                                                                               |
+| **Web & Vision**   | `web_fetch`      | Récupère des pages web via `builtin` (Rust HTTP→Markdown), `command` (`${URL}`) ou `none`.                                                                                                                                                                                   |
+|                    | `web_search`     | Recherche web via `builtin` (DuckDuckGo sans clé), `http` (SearXNG/Brave/Tavily), `command` ou `none`.                                                                                                                                                                       |
+|                    | `vision_analyze` | Analyse une image locale ou URL via `vision_model`.                                                                                                                                                                                                                          |
+| **Automatisation** | `notify`         | Envoie une notification push via un notifier configuré (ex : Bark).                                                                                                                                                                                                          |
+|                    | `cron_manage`    | Gestion complète des crons `prompt` et `script` (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`).                                                                                                                                                |
+|                    | `mcp_reload`     | Reconnecte les serveurs MCP de `profile.yaml` et rafraîchit les outils exposés.                                                                                                                                                                                              |
+| **Secrets**        | `request_secret` | Met en pause le run, affiche une invite masquée (Web & iOS) et injecte la valeur uniquement via `$<name>` (sans préfixe imposé ; `ZHERMEX_*` est réservé à la config globale) dans `terminal`/`execute_code` pour le run actif (jamais envoyée au LLM ni persistée en base). |
+|                    | `secret_manage`  | Liste/recherche des secrets par nom et description (`query`), charge dans `$<env_name>`, enregistre (ou met à jour la description seule) ou supprime des secrets dans le coffre du profil (`builtin` AES-256-GCM ou `openbao` KV v2).                                        |
 
 ## Serveurs MCP (`rmcp`)
 
-Zhermex embarque le SDK officiel MCP Rust (`rmcp`) avec support des transports **`stdio`** (processus enfant) et **`streamable_http`** (idéal en sidecar Docker pour `donsetch`, `bladebro`, etc.).
+Zhermex embarque le SDK officiel MCP Rust (`rmcp`) avec support des transports **`stdio`** (processus enfant) et **`streamable_http`** (idéal en sidecar Docker pour `donsetch`, `bladebro`, etc.). Les références `${ENV_VAR}` et `${SECRET:name}` sont résolues au runtime dans `url`, `headers` et `env`.
 
 ```yaml title="profile.yaml"
 mcp_servers:
@@ -41,7 +43,8 @@ mcp_servers:
     transport: stdio
     command: 'donsetch-mcp'
     args: []
-    env: {}
+    env:
+      API_TOKEN: '${SECRET:donsetch_token}'
   bladebro:
     transport: streamable_http
     url: 'http://bladebro:8765/mcp'
@@ -51,4 +54,4 @@ Les outils découverts sont préfixés `mcp__<serveur>__<outil>` et rechargeable
 
 ## Appels d'outils en parallèle
 
-Lorsqu'un modèle émet plusieurs appels d'outils dans un même tour, Zhermex les exécute simultanément par vagues parallèles et renvoie tous les résultats au modèle dans leur ordre d'origine. Les outils qui modifient un état global du profil (`config_patch`, `mcp_reload`, `memory_write`, `session_manage`) s'exécutent en barrière séquentielle afin d'éviter tout conflit sur la configuration, la mémoire, les connexions MCP ou la session active.
+Lorsqu'un modèle émet plusieurs appels d'outils dans un même tour, Zhermex les exécute simultanément par vagues parallèles et renvoie tous les résultats au modèle dans leur ordre d'origine. Les outils qui modifient un état partagé du profil ou du run (`config_patch`, `mcp_reload`, `memory_write`, `session_manage`, `request_secret`, `secret_manage`) s'exécutent en barrière séquentielle afin d'éviter tout conflit sur la configuration, la mémoire, les secrets, les connexions MCP ou la session active.

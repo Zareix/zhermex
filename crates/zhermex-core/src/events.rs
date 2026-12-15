@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::secrets::SecretResolutionStatus;
 use crate::traits::{MessageRole, TokenUsage};
 
 /// Typed event emitted during a session run, persisted in SQLite (`run_events`)
@@ -101,6 +102,19 @@ pub enum RunEventKind {
         message_id: String,
         position: i64,
     },
+    /// The agent requested a secret value from the user via `request_secret` (never contains the value).
+    SecretRequested {
+        request_id: String,
+        label: String,
+        description: String,
+        name: String,
+    },
+    /// A pending `request_secret` prompt reached a terminal state (never contains the value).
+    SecretResolved {
+        request_id: String,
+        name: String,
+        status: SecretResolutionStatus,
+    },
 }
 
 impl RunEventKind {
@@ -123,6 +137,8 @@ impl RunEventKind {
             Self::MessageQueued { .. } => "message_queued",
             Self::MessageDequeued { .. } => "message_dequeued",
             Self::QueueDrained { .. } => "queue_drained",
+            Self::SecretRequested { .. } => "secret_requested",
+            Self::SecretResolved { .. } => "secret_resolved",
         }
     }
 
@@ -192,6 +208,17 @@ mod tests {
             RunEventKind::QueueDrained {
                 message_id: "m2".into(),
                 position: 3,
+            },
+            RunEventKind::SecretRequested {
+                request_id: "sec_1".into(),
+                label: "Wi-Fi".into(),
+                description: "Connect".into(),
+                name: "WIFI_PASSWORD".into(),
+            },
+            RunEventKind::SecretResolved {
+                request_id: "sec_1".into(),
+                name: "WIFI_PASSWORD".into(),
+                status: SecretResolutionStatus::Provided,
             },
         ] {
             let json = serde_json::to_value(&kind).unwrap();

@@ -6,6 +6,7 @@ pub mod fs;
 pub mod mcp;
 pub mod memory;
 pub mod notify;
+pub mod secrets;
 pub mod sessions;
 pub mod skills;
 pub mod vision;
@@ -56,6 +57,7 @@ pub fn build_builtin_registry(
     mcp_manager: Option<mcp::McpClientManager>,
     cron_trigger: Option<cron::CronTriggerFn>,
     session_hook: Option<Arc<dyn sessions::SessionLifecycleHook>>,
+    secret_runtime: secrets::SecretRuntime,
 ) -> ToolRegistry {
     let mut reg = ToolRegistry::new();
 
@@ -65,11 +67,35 @@ pub fn build_builtin_registry(
     reg.register(Arc::new(fs::PatchFileTool));
     reg.register(Arc::new(fs::SearchFilesTool));
 
-    // Execution
-    reg.register(Arc::new(exec::TerminalTool::new(profile_cfg.env.clone())));
-    reg.register(Arc::new(exec::ExecuteCodeTool::new(
+    // Execution (with run-scoped secret env injection & output redaction)
+    reg.register(Arc::new(exec::TerminalTool::with_secret_broker(
         profile_cfg.env.clone(),
+        secret_runtime.broker.clone(),
     )));
+    reg.register(Arc::new(exec::ExecuteCodeTool::with_secret_broker(
+        profile_cfg.env.clone(),
+        secret_runtime.broker.clone(),
+    )));
+
+    let active_secret_provider = secret_runtime
+        .provider
+        .as_ref()
+        .and_then(|res| res.as_ref().ok().cloned());
+
+    // Secrets: interactive request_secret (always available during chat runs) +
+    // persistent vault management when `tools.secrets.provider != none`.
+    if secret_runtime.broker.is_some() {
+        reg.register(Arc::new(secrets::RequestSecretTool::new(
+            secret_runtime.broker.clone(),
+            secret_runtime.event_hook,
+        )));
+    }
+    if let Some(provider_res) = secret_runtime.provider {
+        reg.register(Arc::new(secrets::SecretManageTool::new(
+            provider_res,
+            secret_runtime.broker,
+        )));
+    }
 
     // Memory & Soul
     let memory_store = Arc::new(memory::MarkdownMemoryStore::new(layout.clone()));
@@ -92,13 +118,17 @@ pub fn build_builtin_registry(
     // Crons
     reg.register(Arc::new(cron::CronManageTool::new(
         layout.slug().to_string(),
-        store,
+        store.clone(),
         cron_trigger,
     )));
 
     // MCP hot-reload
     if let Some(mcp_mgr) = mcp_manager {
-        reg.register(Arc::new(mcp::McpReloadTool::new(layout.clone(), mcp_mgr)));
+        reg.register(Arc::new(mcp::McpReloadTool::with_store(
+            layout.clone(),
+            mcp_mgr,
+            store,
+        )));
     }
 
     // Self-config
@@ -128,11 +158,14 @@ pub fn build_builtin_registry(
         global_cfg.clone(),
         profile_cfg.clone(),
     )));
-    reg.register(Arc::new(notify::NotifyTool::new(
-        global_cfg,
-        profile_cfg.notifications.default_notifier.clone(),
-        global_store,
-    )));
+    reg.register(Arc::new(
+        notify::NotifyTool::new(
+            global_cfg,
+            profile_cfg.notifications.default_notifier.clone(),
+            global_store,
+        )
+        .with_secret_provider(active_secret_provider),
+    ));
 
     reg
 }

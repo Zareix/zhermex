@@ -730,17 +730,66 @@ public struct RunRecord: Codable, Sendable, Equatable, Identifiable {
   }
 }
 
+public struct PendingSecretRequest: Codable, Sendable, Equatable, Identifiable {
+  public let requestId: String
+  public let label: String
+  public let description: String
+  public let name: String
+  public let createdAt: String
+
+  public var id: String { requestId }
+
+  public init(
+    requestId: String,
+    label: String,
+    description: String,
+    name: String,
+    createdAt: String
+  ) {
+    self.requestId = requestId
+    self.label = label
+    self.description = description
+    self.name = name
+    self.createdAt = createdAt
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case label, description, name
+    case requestId = "request_id"
+    case createdAt = "created_at"
+  }
+}
+
+public enum SecretResolutionStatus: String, Codable, Sendable, Equatable {
+  case provided
+  case cancelled
+  case timeout
+}
+
+public struct SubmitRunSecretResponse: Codable, Sendable, Equatable {
+  public let requestId: String
+  public let name: String
+  public let status: SecretResolutionStatus
+
+  enum CodingKeys: String, CodingKey {
+    case name, status
+    case requestId = "request_id"
+  }
+}
+
 public struct SessionDetailResponse: Codable, Sendable, Equatable {
   public let session: SessionRecord
   public let messages: [MessageRecord]
   public let activeRun: RunRecord?
   public let runs: [RunRecord]?
   public let latestSeq: Int
+  public let pendingSecrets: [PendingSecretRequest]?
 
   enum CodingKeys: String, CodingKey {
     case session, messages, runs
     case activeRun = "active_run"
     case latestSeq = "latest_seq"
+    case pendingSecrets = "pending_secrets"
   }
 }
 
@@ -1201,12 +1250,14 @@ public struct SessionEvent: Codable, Sendable, Equatable {
     case messageQueued(messageId: String, position: Int)
     case messageDequeued(messageId: String, position: Int)
     case queueDrained(messageId: String, position: Int)
+    case secretRequested(requestId: String, label: String, description: String, name: String)
+    case secretResolved(requestId: String, name: String, status: SecretResolutionStatus)
     case unknown(type: String)
   }
 
   enum CodingKeys: String, CodingKey {
     case seq, timestamp, type, model, delta, name, arguments, chunk, content, role, title, archived
-    case usage, error, position
+    case usage, error, position, label, description, status
     case runId = "run_id"
     case sessionId = "session_id"
     case toolCallId = "tool_call_id"
@@ -1217,6 +1268,7 @@ public struct SessionEvent: Codable, Sendable, Equatable {
     case targetSessionId = "target_session_id"
     case modelOverride = "model_override"
     case durationMs = "duration_ms"
+    case requestId = "request_id"
   }
 
   public init(from decoder: Decoder) throws {
@@ -1300,6 +1352,19 @@ public struct SessionEvent: Codable, Sendable, Equatable {
         messageId: try container.decode(String.self, forKey: .messageId),
         position: try container.decode(Int.self, forKey: .position)
       )
+    case "secret_requested":
+      self.payload = .secretRequested(
+        requestId: try container.decode(String.self, forKey: .requestId),
+        label: try container.decode(String.self, forKey: .label),
+        description: try container.decode(String.self, forKey: .description),
+        name: try container.decode(String.self, forKey: .name)
+      )
+    case "secret_resolved":
+      self.payload = .secretResolved(
+        requestId: try container.decode(String.self, forKey: .requestId),
+        name: try container.decode(String.self, forKey: .name),
+        status: try container.decode(SecretResolutionStatus.self, forKey: .status)
+      )
     default:
       self.payload = .unknown(type: type)
     }
@@ -1379,6 +1444,17 @@ public struct SessionEvent: Codable, Sendable, Equatable {
       try container.encode("queue_drained", forKey: .type)
       try container.encode(messageId, forKey: .messageId)
       try container.encode(position, forKey: .position)
+    case .secretRequested(let requestId, let label, let description, let name):
+      try container.encode("secret_requested", forKey: .type)
+      try container.encode(requestId, forKey: .requestId)
+      try container.encode(label, forKey: .label)
+      try container.encode(description, forKey: .description)
+      try container.encode(name, forKey: .name)
+    case .secretResolved(let requestId, let name, let status):
+      try container.encode("secret_resolved", forKey: .type)
+      try container.encode(requestId, forKey: .requestId)
+      try container.encode(name, forKey: .name)
+      try container.encode(status, forKey: .status)
     case .unknown(let type):
       try container.encode(type, forKey: .type)
     }

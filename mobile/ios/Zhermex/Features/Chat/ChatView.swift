@@ -417,6 +417,21 @@ struct ChatView: View {
   @ViewBuilder
   private func composerDock(palette: ZhermexPalette) -> some View {
     VStack(spacing: 8) {
+      if let runId = controller.streamStore.activeRunId,
+        !controller.streamStore.pendingSecrets.isEmpty
+      {
+        ForEach(controller.streamStore.pendingSecrets) { secretReq in
+          SecretPromptCard(
+            runId: runId,
+            request: secretReq,
+            palette: palette,
+            onResolved: { requestId in
+              controller.streamStore.markSecretResolved(requestId)
+            }
+          )
+        }
+      }
+
       if !controller.queuedMessages.isEmpty {
         queuedBar(palette: palette)
       }
@@ -801,6 +816,7 @@ final class ChatSessionController {
       runs = detail.runs ?? []
       SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)
       streamStore.syncFromActiveRun(detail.activeRun)
+      streamStore.syncPendingSecrets(detail.pendingSecrets ?? [])
       streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
       error = nil
 
@@ -822,6 +838,7 @@ final class ChatSessionController {
       runs = detail.runs ?? []
       SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)
       streamClient?.updateCursor(afterSeq: detail.latestSeq)
+      streamStore.syncPendingSecrets(detail.pendingSecrets ?? [])
       streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
     } catch {
       // Preserve current timeline on transient refresh failure.
@@ -1236,5 +1253,98 @@ final class ChatSessionController {
     f.locale = Locale(identifier: "en_US_POSIX")
     f.dateFormat = "yyyyMMdd-HHmmss"
     return f.string(from: Date())
+  }
+}
+
+private struct SecretPromptCard: View {
+  let runId: String
+  let request: PendingSecretRequest
+  let palette: ZhermexPalette
+  let onResolved: (String) -> Void
+
+  @State private var value = ""
+  @State private var isSubmitting = false
+  @State private var errorMessage: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 6) {
+        Image(systemName: "lock.shield.fill")
+          .foregroundStyle(.orange)
+        Text(request.label)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(palette.text)
+        Spacer()
+        Text("$\(request.name)")
+          .font(.caption2.monospaced())
+          .foregroundStyle(palette.textMuted)
+          .lineLimit(1)
+      }
+
+      Text(request.description)
+        .font(.caption)
+        .foregroundStyle(palette.textMuted)
+
+      SecureField("Enter \(request.label)", text: $value)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .textContentType(.oneTimeCode)
+        .font(.callout.monospaced())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(palette.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .disabled(isSubmitting)
+
+      HStack(spacing: 8) {
+        Text("Delivered server-side only; never sent to the LLM.")
+          .font(.caption2)
+          .foregroundStyle(palette.textMuted)
+        Spacer()
+        Button("Cancel", role: .cancel) {
+          Task { await submit(cancel: true) }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isSubmitting)
+
+        Button("Provide") {
+          Task { await submit(cancel: false) }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .disabled(isSubmitting || value.isEmpty)
+      }
+
+      if let errorMessage {
+        Text(errorMessage)
+          .font(.caption2)
+          .foregroundStyle(palette.error)
+      }
+    }
+    .padding(12)
+    .background(palette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .strokeBorder(.orange.opacity(0.45), lineWidth: 1)
+    )
+  }
+
+  private func submit(cancel: Bool) async {
+    guard !isSubmitting else { return }
+    isSubmitting = true
+    errorMessage = nil
+    defer { isSubmitting = false }
+    do {
+      _ = try await ZhermexAPIClient.shared.submitRunSecret(
+        runId: runId,
+        requestId: request.requestId,
+        value: cancel ? nil : value,
+        cancel: cancel
+      )
+      value = ""
+      onResolved(request.requestId)
+    } catch {
+      errorMessage = formatNetworkError(error)
+    }
   }
 }

@@ -156,6 +156,11 @@ public func summarizeToolCall(name: String, arguments: JSONValue) -> String {
     return "Cron \(str("action")) \(target)".trimmingCharacters(in: .whitespaces)
   case "mcp_reload":
     return "Reload MCP servers"
+  case "request_secret":
+    let label = str("label")
+    return label.isEmpty ? "Request secret" : "Request secret: \(clip(label, max: 32))"
+  case "secret_manage":
+    return "Secret \(str("action")) \(str("name"))".trimmingCharacters(in: .whitespaces)
   default:
     if name.hasPrefix("mcp__") {
       let parts = String(name.dropFirst(5)).components(separatedBy: "__")

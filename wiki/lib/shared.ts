@@ -64,6 +64,10 @@ export const envVars: Record<string, EnvVarInfo> = {
     description:
       'Optional password paired with `ZHERMEX_ADMIN_USER` to bootstrap the initial admin account',
   },
+  ZHERMEX_SECRETS_KEY: {
+    description:
+      'Master encryption key for the built-in AES-256-GCM profile secret vault (`tools.secrets.provider: builtin`), used as fallback when `tools.secrets.key` is omitted',
+  },
   ZHERMEX_TOOLS: {
     description:
       'Space- or comma-separated list of runtimes/CLIs installed automatically on container startup via `mise` (e.g. `bun@latest node@22 jq`)',

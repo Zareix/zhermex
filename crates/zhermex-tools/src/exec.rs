@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use zhermex_core::config::interpolate_env;
+use zhermex_core::secrets::{RunSecretBroker, redact_text_with_secrets};
 use zhermex_core::traits::{Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
 
@@ -18,11 +20,25 @@ const DEFAULT_MAX_OUTPUT_BYTES: usize = 65_536;
 
 pub struct TerminalTool {
     profile_env: BTreeMap<String, String>,
+    secret_broker: Option<Arc<RunSecretBroker>>,
 }
 
 impl TerminalTool {
     pub fn new(profile_env: BTreeMap<String, String>) -> Self {
-        Self { profile_env }
+        Self {
+            profile_env,
+            secret_broker: None,
+        }
+    }
+
+    pub fn with_secret_broker(
+        profile_env: BTreeMap<String, String>,
+        secret_broker: Option<Arc<RunSecretBroker>>,
+    ) -> Self {
+        Self {
+            profile_env,
+            secret_broker,
+        }
     }
 }
 
@@ -68,6 +84,7 @@ impl Tool for TerminalTool {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(&parsed.command).current_dir(&cwd);
         apply_profile_env(&mut cmd, &self.profile_env);
+        let run_secrets = apply_run_secrets(&mut cmd, self.secret_broker.as_deref());
         set_own_process_group(&mut cmd);
 
         run_command_streaming(
@@ -75,6 +92,7 @@ impl Tool for TerminalTool {
             ctx,
             Duration::from_secs(timeout_secs),
             DEFAULT_MAX_OUTPUT_BYTES,
+            &run_secrets,
         )
         .await
     }
@@ -82,11 +100,25 @@ impl Tool for TerminalTool {
 
 pub struct ExecuteCodeTool {
     profile_env: BTreeMap<String, String>,
+    secret_broker: Option<Arc<RunSecretBroker>>,
 }
 
 impl ExecuteCodeTool {
     pub fn new(profile_env: BTreeMap<String, String>) -> Self {
-        Self { profile_env }
+        Self {
+            profile_env,
+            secret_broker: None,
+        }
+    }
+
+    pub fn with_secret_broker(
+        profile_env: BTreeMap<String, String>,
+        secret_broker: Option<Arc<RunSecretBroker>>,
+    ) -> Self {
+        Self {
+            profile_env,
+            secret_broker,
+        }
     }
 }
 
@@ -127,6 +159,7 @@ impl Tool for ExecuteCodeTool {
         cmd.args(["run", "python", "-c", &parsed.code])
             .current_dir(&ctx.workspace_dir);
         apply_profile_env(&mut cmd, &self.profile_env);
+        let run_secrets = apply_run_secrets(&mut cmd, self.secret_broker.as_deref());
         set_own_process_group(&mut cmd);
 
         run_command_streaming(
@@ -134,6 +167,7 @@ impl Tool for ExecuteCodeTool {
             ctx,
             Duration::from_secs(timeout_secs),
             DEFAULT_MAX_OUTPUT_BYTES,
+            &run_secrets,
         )
         .await
     }
@@ -143,6 +177,17 @@ fn apply_profile_env(cmd: &mut Command, profile_env: &BTreeMap<String, String>) 
     for (k, v) in profile_env {
         cmd.env(k, interpolate_env(v));
     }
+}
+
+fn apply_run_secrets(cmd: &mut Command, broker: Option<&RunSecretBroker>) -> Vec<(String, String)> {
+    let Some(broker) = broker else {
+        return Vec::new();
+    };
+    let vars = broker.env_vars();
+    for (k, v) in &vars {
+        cmd.env(k, v);
+    }
+    vars
 }
 
 /// Runs the command in its own process group so grandchildren (e.g. `sh -c
@@ -174,6 +219,7 @@ async fn run_command_streaming(
     ctx: &ToolContext,
     timeout: Duration,
     max_output_bytes: usize,
+    run_secrets: &[(String, String)],
 ) -> Result<ToolOutput> {
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -238,14 +284,16 @@ async fn run_command_streaming(
                             truncated = true;
                             continue;
                         }
+                        // shortcut: per-chunk redaction can miss a secret split across two 4 KiB read boundaries; final `combined` is redacted in full.
+                        let safe_chunk = redact_text_with_secrets(&chunk, run_secrets);
                         if emitted < max_output_bytes {
                             let remaining = max_output_bytes - emitted;
-                            let cut = char_boundary(&chunk, remaining);
+                            let cut = char_boundary(&safe_chunk, remaining);
                             if cut > 0 {
-                                ctx.emit_output(chunk[..cut].to_string());
+                                ctx.emit_output(safe_chunk[..cut].to_string());
                                 emitted += cut;
                             }
-                            if cut < chunk.len() {
+                            if cut < safe_chunk.len() {
                                 truncated = true;
                             }
                         } else {
@@ -286,6 +334,7 @@ async fn run_command_streaming(
         combined.push_str("\n[command cancelled]");
     }
 
+    let combined = redact_text_with_secrets(&combined, run_secrets);
     let summary = if combined.trim().is_empty() {
         format!("(exit code {exit_code}, no output)")
     } else {
@@ -434,5 +483,38 @@ mod tests {
         assert!(res.content.contains("output truncated"));
         assert!(res.content.len() < DEFAULT_MAX_OUTPUT_BYTES + 1_000);
         assert!(captured.lock().unwrap().len() <= DEFAULT_MAX_OUTPUT_BYTES);
+    }
+
+    #[tokio::test]
+    async fn terminal_injects_run_secrets_and_redacts_output() {
+        let dir = tempdir().unwrap();
+        let mut ctx = test_ctx(dir.path());
+        let streamed = Arc::new(Mutex::new(String::new()));
+        let sink = streamed.clone();
+        ctx.on_output = Some(Arc::new(move |chunk: String| {
+            sink.lock().unwrap().push_str(&chunk);
+        }));
+
+        let broker = Arc::new(RunSecretBroker::new());
+        broker.inject_resolved("API_TOKEN", "tok_live_ultra_secret_42".to_string());
+
+        let term = TerminalTool::with_secret_broker(BTreeMap::new(), Some(broker));
+        let res = term
+            .execute(
+                &ctx,
+                json!({ "command": "printf 'len=%d val=%s\\n' ${#API_TOKEN} \"$API_TOKEN\"" }),
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert!(res.content.contains("len=24"));
+        assert!(res.content.contains("[REDACTED:API_TOKEN]"));
+        assert!(!res.content.contains("tok_live_ultra_secret_42"));
+        assert!(
+            !streamed
+                .lock()
+                .unwrap()
+                .contains("tok_live_ultra_secret_42")
+        );
     }
 }

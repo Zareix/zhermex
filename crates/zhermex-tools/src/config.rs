@@ -57,13 +57,17 @@ fn redact_secret_value(val: &str) -> String {
     }
 }
 
-/// Masks literal secrets in a profile config (`env` values and sensitive HTTP headers).
+/// Masks literal secrets in a profile config (`env` values, MCP secrets,
+/// `tools.secrets` credentials, and sensitive HTTP headers).
 pub fn redact_profile_config(cfg: &ProfileConfig) -> ProfileConfig {
     let mut cloned = cfg.clone();
     for value in cloned.env.values_mut() {
         *value = redact_secret_value(value);
     }
     for server in cloned.mcp_servers.values_mut() {
+        for value in server.env.values_mut() {
+            *value = redact_secret_value(value);
+        }
         for (k, v) in server.headers.iter_mut() {
             if is_sensitive_header(k) {
                 *v = redact_secret_value(v);
@@ -74,6 +78,10 @@ pub fn redact_profile_config(cfg: &ProfileConfig) -> ProfileConfig {
         if is_sensitive_header(k) {
             *v = redact_secret_value(v);
         }
+    }
+    cloned.tools.secrets.token = redact_secret_value(&cloned.tools.secrets.token);
+    if let Some(ref mut key) = cloned.tools.secrets.key {
+        *key = redact_secret_value(key);
     }
     cloned
 }

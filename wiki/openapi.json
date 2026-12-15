@@ -1062,6 +1062,199 @@
         }
       }
     },
+    "/api/v1/runs/{id}/secrets/{request_id}": {
+      "post": {
+        "tags": [],
+        "operationId": "submit_run_secret",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Active run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "description": "Pending secret request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitRunSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitRunSecretResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/secrets": {
+      "get": {
+        "tags": [],
+        "operationId": "list_secrets",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Optional case-insensitive filter across secret names and descriptions",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretsListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/secrets/{name}": {
+      "put": {
+        "tags": [],
+        "operationId": "put_secret",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Secret name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretMetadata"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [],
+        "operationId": "delete_secret",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Secret name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteSecretResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sessions": {
       "get": {
         "tags": [],
@@ -2864,6 +3057,17 @@
           }
         }
       },
+      "DeleteSecretResponse": {
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -3644,6 +3848,34 @@
           "grpc"
         ]
       },
+      "PendingSecretRequest": {
+        "type": "object",
+        "description": "Metadata of a pending `request_secret` prompt (safe for SSE, logs, and API responses).",
+        "required": [
+          "request_id",
+          "label",
+          "description",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        }
+      },
       "ProfileAvatar": {
         "type": "object",
         "description": "Visual identity of a profile, stored as JSON in `profiles.avatar_json`.\nFrontend renders it with the `bot-avatars` package.",
@@ -3777,6 +4009,13 @@
             ],
             "default": {
               "max_tool_iterations": null,
+              "secrets": {
+                "mount": "secret",
+                "path_prefix": "",
+                "provider": "none",
+                "token": "",
+                "url": ""
+              },
               "web_fetch": {
                 "args": [],
                 "command": "",
@@ -4018,6 +4257,24 @@
         "properties": {
           "content": {
             "type": "string"
+          }
+        }
+      },
+      "PutSecretRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "New secret value. Omit or leave empty to update only `description` on an existing secret."
           }
         }
       },
@@ -4581,6 +4838,64 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "The agent requested a secret value from the user via `request_secret` (never contains the value).",
+            "required": [
+              "request_id",
+              "label",
+              "description",
+              "name",
+              "type"
+            ],
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "secret_requested"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A pending `request_secret` prompt reached a terminal state (never contains the value).",
+            "required": [
+              "request_id",
+              "name",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/SecretResolutionStatus"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "secret_resolved"
+                ]
+              }
+            }
           }
         ]
       },
@@ -4698,6 +5013,131 @@
           },
           "timezone": {
             "type": "string"
+          }
+        }
+      },
+      "SecretMetadata": {
+        "type": "object",
+        "description": "Metadata for a stored secret (never includes the plaintext value).",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SecretResolutionStatus": {
+        "type": "string",
+        "description": "Terminal state of a `request_secret` prompt.",
+        "enum": [
+          "provided",
+          "cancelled",
+          "timeout"
+        ]
+      },
+      "SecretsListResponse": {
+        "type": "object",
+        "required": [
+          "provider",
+          "configured",
+          "secrets"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SecretsProviderKind"
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretMetadata"
+            }
+          }
+        }
+      },
+      "SecretsProviderKind": {
+        "type": "string",
+        "description": "Persistent secret store backend configured per profile (`tools.secrets`).",
+        "enum": [
+          "none",
+          "builtin",
+          "openbao"
+        ]
+      },
+      "SecretsToolConfig": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional master key for `builtin` (supports `${ENV_VAR}`, falls back to `ZHERMEX_SECRETS_KEY`).",
+            "default": null
+          },
+          "mount": {
+            "type": "string",
+            "description": "KV v2 mount name (default `\"secret\"`).",
+            "default": "secret"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional OpenBao / Vault namespace header (`X-Vault-Namespace`).",
+            "default": null
+          },
+          "path_prefix": {
+            "type": "string",
+            "description": "Path prefix isolating this profile inside OpenBao (e.g. `\"zhermex/default\"`).",
+            "default": ""
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SecretsProviderKind"
+              }
+            ],
+            "default": "none"
+          },
+          "token": {
+            "type": "string",
+            "description": "OpenBao / Vault token (`X-Vault-Token`, supports `${ENV_VAR}`).",
+            "default": ""
+          },
+          "url": {
+            "type": "string",
+            "description": "OpenBao / Vault base URL (e.g. `http://127.0.0.1:8200`, supports `${ENV_VAR}`).",
+            "default": ""
           }
         }
       },
@@ -4904,6 +5344,13 @@
             "items": {
               "$ref": "#/components/schemas/MessageRecord"
             }
+          },
+          "pending_secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingSecretRequest"
+            },
+            "description": "Active `request_secret` prompts awaiting user input for the active run."
           },
           "profile_slug": {
             "type": "string",
@@ -5325,6 +5772,41 @@
           }
         }
       },
+      "SubmitRunSecretRequest": {
+        "type": "object",
+        "properties": {
+          "cancel": {
+            "type": "boolean",
+            "description": "Set to `true` to decline/cancel the pending secret request."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Secret value provided by the user (required unless `cancel: true`). Never logged or persisted."
+          }
+        }
+      },
+      "SubmitRunSecretResponse": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "name",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SecretResolutionStatus"
+          }
+        }
+      },
       "TestNotifyRequest": {
         "type": "object",
         "properties": {
@@ -5441,6 +5923,20 @@
             "description": "Maximum number of LLM turns in the tool-calling loop (default 50).\n`None` uses the built-in default.",
             "default": null,
             "minimum": 0
+          },
+          "secrets": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SecretsToolConfig"
+              }
+            ],
+            "default": {
+              "mount": "secret",
+              "path_prefix": "",
+              "provider": "none",
+              "token": "",
+              "url": ""
+            }
           },
           "web_fetch": {
             "oneOf": [

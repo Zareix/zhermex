@@ -13,7 +13,8 @@ Zhermex sépare la configuration en deux niveaux :
 - `ZHERMEX_LOG_FORMAT` : format de sortie des logs (`compact` par défaut, ou `json` pour des logs structurés NDJSON ; également configurable via `--log-format` ou `server.log_format` dans `config.yaml`).
 - `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_AUTH` / `OTEL_SERVICE_NAME` : utilisables via interpolation `${...}` (ou en fallback direct pour l'endpoint/service) lorsque `observability.otlp.enabled: true`.
 - `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : création automatique du premier compte admin si `global.db` est vide.
-- **Interpolation `${VAR_NAME}`** : résolue au runtime pour `api_key`, `default_headers`, `url` et `apns.*` des notifiers, `observability.otlp.endpoint`, `observability.otlp.headers`, et `profile.env`. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}`.
+- `ZHERMEX_SECRETS_KEY` : clé maître pour le coffre chiffré AES-256-GCM intégré (`tools.secrets.provider: builtin`), utilisée en fallback de `tools.secrets.key`.
+- **Interpolation `${VAR_NAME}` & `${SECRET:name}`** : `${VAR_NAME}` est résolue depuis l'environnement au runtime ; `${SECRET:name}` est résolue depuis le `SecretProvider` du profil (`builtin` ou `openbao`) dans `profile.env`, `mcp_servers` (`url`, `headers`, `env`), `tools.web_fetch`, `tools.web_search`, `crons`, ainsi que les `providers` et `notifiers` utilisés par le profil. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}` et `${SECRET:name}`.
 - **Variable spéciale `${SESSION_ID}`** : disponible dans `providers.<name>.default_headers` (injectée aussi automatiquement en `x-opencode-session` pour les endpoints `opencode.ai`).
 
 ## Exemple `config.yaml` (avec OpenCode Go + Bark)
@@ -108,6 +109,14 @@ tools:
     body_template: null        # optionnel pour POST (supporte ${QUERY}, ${LIMIT}, ${ENV_VAR})
     command: ""                # pour provider: command (ex: "ddgr --json -n ${LIMIT} ${QUERY}")
     args: []
+  secrets:
+    provider: none             # none (défaut) | builtin (AES-256-GCM dans state.db) | openbao (KV v2 sidecar)
+    key: null                  # optionnel pour builtin (défaut: env ZHERMEX_SECRETS_KEY)
+    url: ""                    # pour openbao (ex: "http://127.0.0.1:8200")
+    token: ""                  # pour openbao (ex: "${OPENBAO_TOKEN}")
+    mount: "secret"            # mount KV v2 OpenBao (défaut: "secret")
+    path_prefix: ""            # préfixe d'isolation par profil (ex: "zhermex/default")
+    namespace: null            # header X-Vault-Namespace optionnel
 ```
 
 ## Backups automatiques & Validation

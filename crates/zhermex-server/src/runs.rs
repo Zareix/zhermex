@@ -11,10 +11,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use zhermex_core::config::{ProfileConfig, UploadsConfig};
+use zhermex_core::config::{ProfileConfig, SecretsProviderKind, UploadsConfig};
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::profile::ProfileLayout;
+use zhermex_core::secrets::{PendingSecretRequest, RunSecretBroker, SecretProvider};
 use zhermex_core::traits::{
     ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmProvider, MessageRole, Notification,
     TokenUsage, ToolContext, ToolDefinition, ToolOutput,
@@ -24,6 +25,11 @@ use zhermex_storage::{
     MessageRecord, ProfileStore, RunRecord, SessionCompactionRecord, SessionRecord,
 };
 use zhermex_tools::build_builtin_registry;
+use zhermex_tools::secrets::{
+    SecretEventHook, SecretRuntime, build_secret_provider, redact_tool_arguments,
+    resolve_notifier_config_secrets, resolve_profile_config_secrets,
+    resolve_provider_config_secrets,
+};
 use zhermex_tools::sessions::SessionLifecycleHook;
 
 use crate::state::AppState;
@@ -44,6 +50,7 @@ const AUTO_TITLE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTO_TITLE_MAX_CHARS: usize = 60;
 
 type SessionKey = (String, String); // (profile_slug, session_id)
+type SecretBrokerMap = HashMap<String, (String, Arc<RunSecretBroker>)>;
 
 /// A steer request accepted by the API: the message id is pre-generated so the
 /// endpoint can return it, persistence happens at the next run boundary.
@@ -134,6 +141,9 @@ pub struct RunManager {
     // Serializes persist+broadcast per session so subscribers never see a
     // higher seq before a lower one (which the SSE cursor would drop).
     emit_locks: Arc<std::sync::Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>>,
+    // Run-scoped secret brokers keyed by run_id -> (profile_slug, broker).
+    // Wiped immediately when a run finishes, fails, or is cancelled.
+    secret_brokers: Arc<RwLock<SecretBrokerMap>>,
 }
 
 impl RunManager {
@@ -265,6 +275,70 @@ impl RunManager {
         match owner {
             Some(false) => None,
             _ => Some(self.cancel_run(run_id).await),
+        }
+    }
+
+    pub async fn register_secret_broker(
+        &self,
+        profile_slug: &str,
+        run_id: &str,
+        broker: Arc<RunSecretBroker>,
+    ) {
+        self.secret_brokers
+            .write()
+            .await
+            .insert(run_id.to_string(), (profile_slug.to_string(), broker));
+    }
+
+    pub async fn wipe_secret_broker(&self, run_id: &str) {
+        if let Some((_, broker)) = self.secret_brokers.write().await.remove(run_id) {
+            broker.wipe();
+        }
+    }
+
+    async fn secret_broker_for(
+        &self,
+        profile_slug: &str,
+        run_id: &str,
+    ) -> Result<Arc<RunSecretBroker>> {
+        let guard = self.secret_brokers.read().await;
+        match guard.get(run_id) {
+            Some((owner, broker)) if owner == profile_slug => Ok(broker.clone()),
+            _ => Err(ZhermexError::NotFound(format!(
+                "active run '{run_id}' not found"
+            ))),
+        }
+    }
+
+    pub async fn submit_run_secret(
+        &self,
+        profile_slug: &str,
+        run_id: &str,
+        request_id: &str,
+        value: String,
+    ) -> Result<PendingSecretRequest> {
+        let broker = self.secret_broker_for(profile_slug, run_id).await?;
+        broker.provide(request_id, value)
+    }
+
+    pub async fn cancel_run_secret(
+        &self,
+        profile_slug: &str,
+        run_id: &str,
+        request_id: &str,
+    ) -> Result<PendingSecretRequest> {
+        let broker = self.secret_broker_for(profile_slug, run_id).await?;
+        broker.cancel_request(request_id)
+    }
+
+    pub async fn pending_secrets_for_run(
+        &self,
+        profile_slug: &str,
+        run_id: &str,
+    ) -> Vec<PendingSecretRequest> {
+        match self.secret_broker_for(profile_slug, run_id).await {
+            Ok(broker) => broker.list_pending(),
+            Err(_) => Vec::new(),
         }
     }
 
@@ -881,6 +955,10 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
     tokio::spawn(
         async move {
                 let started_at = Instant::now();
+                let secret_broker = Arc::new(RunSecretBroker::new());
+                manager
+                    .register_secret_broker(&profile_slug, &run_id, secret_broker.clone())
+                    .await;
                 let outcome = execute_run(
                     &manager,
                     &state,
@@ -894,8 +972,12 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                     &trace,
                     cancel,
                     steer_rx,
+                    secret_broker.clone(),
                 )
                 .await;
+                // Always wipe the run-scoped secret broker as soon as execution settles.
+                manager.wipe_secret_broker(&run_id).await;
+                secret_broker.wipe();
 
                 let duration_ms = started_at.elapsed().as_millis() as u64;
                 let failed_err = outcome.as_ref().err().map(ToString::to_string);
@@ -1115,6 +1197,7 @@ async fn execute_run(
     trace: &RunTraceContext,
     cancel: CancellationToken,
     mut steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
+    secret_broker: Arc<RunSecretBroker>,
 ) -> Result<RunExecutionSummary> {
     let req_id_str = trace.request_id.as_deref().unwrap_or("");
     let user_id_str = trace.user_id.as_deref().unwrap_or("");
@@ -1198,7 +1281,34 @@ async fn execute_run(
             break;
         }
         let capture_content = state.config.read().await.observability.otlp.capture_content;
-        let provider = resolve_provider(state, &profile_cfg).await?;
+        let secret_provider_res: Option<std::result::Result<Arc<dyn SecretProvider>, String>> =
+            if profile_cfg.tools.secrets.provider == SecretsProviderKind::None {
+                None
+            } else {
+                Some(
+                    build_secret_provider(&profile_cfg.tools.secrets, store)
+                        .and_then(|opt| {
+                            opt.ok_or_else(|| {
+                                ZhermexError::Config("secret provider disabled".to_string())
+                            })
+                        })
+                        .map_err(|e| e.to_string()),
+                )
+            };
+        let active_secret_provider: Option<Arc<dyn SecretProvider>> = secret_provider_res
+            .as_ref()
+            .and_then(|res| res.as_ref().ok().cloned());
+        if let Some(Err(ref err_msg)) = secret_provider_res {
+            tracing::warn!(
+                profile = %profile_slug,
+                error = %err_msg,
+                "failed to initialize profile secret provider"
+            );
+        }
+        let resolved_profile_cfg =
+            resolve_profile_config_secrets(active_secret_provider.as_deref(), &profile_cfg).await;
+        let provider =
+            resolve_provider(state, &profile_cfg, active_secret_provider.as_deref()).await?;
         let cron_state = state.clone();
         let cron_trace = trace.clone();
         let cron_trigger = Arc::new(move |slug: String, cron_id: String| {
@@ -1217,23 +1327,48 @@ async fn execute_run(
             store: store.clone(),
         });
 
+        let hook_mgr = manager.clone();
+        let hook_store = store.clone();
+        let hook_slug = profile_slug.to_string();
+        let hook_sid = session_id.to_string();
+        let hook_rid = run_id.to_string();
+        let secret_event_hook: SecretEventHook = Arc::new(move |ev: RunEventKind| {
+            let mgr = hook_mgr.clone();
+            let st = hook_store.clone();
+            let slug = hook_slug.clone();
+            let sid = hook_sid.clone();
+            let rid = hook_rid.clone();
+            Box::pin(async move {
+                let _ = emit_event(&mgr, &st, &slug, &sid, &rid, ev).await;
+            })
+        });
+
         let mut registry = build_builtin_registry(
             state.home.clone(),
             layout.clone(),
             state.config.clone(),
-            profile_cfg.clone(),
+            resolved_profile_cfg.clone(),
             store.clone(),
             Some(state.global_store.clone()),
             Some(state.mcp_manager.clone()),
             Some(cron_trigger),
             Some(session_hook),
+            SecretRuntime {
+                broker: Some(secret_broker.clone()),
+                event_hook: Some(secret_event_hook),
+                provider: secret_provider_res,
+            },
         );
 
         // Attach live MCP server tools (`mcp__<server>__*`)
-        if !profile_cfg.mcp_servers.is_empty() {
+        if !resolved_profile_cfg.mcp_servers.is_empty() {
             let mcp_tools = state
                 .mcp_manager
-                .tools_for_profile(profile_slug, &profile_cfg.mcp_servers, &profile_cfg.env)
+                .tools_for_profile(
+                    profile_slug,
+                    &resolved_profile_cfg.mcp_servers,
+                    &resolved_profile_cfg.env,
+                )
                 .await;
             for tool in mcp_tools {
                 registry.register(tool);
@@ -1808,7 +1943,7 @@ async fn execute_run(
                 assistant_parts.push(ContentPart::ToolCall {
                     id: call_id.clone(),
                     name: tc.name.clone(),
-                    arguments: args_val.clone(),
+                    arguments: redact_tool_arguments(&tc.name, &args_val),
                 });
                 resolved_tool_calls.push((call_id, tc.name, args_val));
             }
@@ -1912,7 +2047,7 @@ async fn execute_run(
                     RunEventKind::ToolStarted {
                         tool_call_id: call_id.clone(),
                         name: name.clone(),
-                        arguments: args_val.clone(),
+                        arguments: redact_tool_arguments(name, args_val),
                     },
                 )
                 .await?;
@@ -1935,8 +2070,9 @@ async fn execute_run(
                     is_error = tracing::field::Empty,
                 );
                 if capture_content {
+                    let safe_args = redact_tool_arguments(&name, &args_val);
                     let args_clipped =
-                        clip_trace_content(&args_val.to_string(), MAX_CAPTURED_CONTENT_CHARS);
+                        clip_trace_content(&safe_args.to_string(), MAX_CAPTURED_CONTENT_CHARS);
                     tool_span.in_scope(|| {
                         tracing::info!(
                             event = "gen_ai.tool.input",
@@ -2310,7 +2446,12 @@ fn parts_stats(parts: &[ContentPart]) -> (usize, usize) {
 fn is_serial_tool(name: &str) -> bool {
     matches!(
         name,
-        "config_patch" | "mcp_reload" | "memory_write" | "session_manage"
+        "config_patch"
+            | "mcp_reload"
+            | "memory_write"
+            | "session_manage"
+            | "request_secret"
+            | "secret_manage"
     )
 }
 
@@ -2507,9 +2648,15 @@ async fn maybe_notify_long_run(
             global.server.clone(),
         )
     };
-    let Some(cfg) = notifier_cfg else {
+    let Some(raw_cfg) = notifier_cfg else {
         return;
     };
+    let secret_provider = state.profile_store(profile_slug).await.ok().and_then(|st| {
+        build_secret_provider(&profile_cfg.tools.secrets, &st)
+            .ok()
+            .flatten()
+    });
+    let cfg = resolve_notifier_config_secrets(secret_provider.as_deref(), &raw_cfg).await;
 
     let req_id = trace.request_id.as_deref().unwrap_or("");
     let user_id = trace.user_id.as_deref().unwrap_or("");
@@ -3024,7 +3171,10 @@ async fn auto_rename_session_in_background(
         }};
     }
 
-    let provider = match resolve_provider(&state, &profile_cfg).await {
+    let secret_provider = build_secret_provider(&profile_cfg.tools.secrets, &store)
+        .ok()
+        .flatten();
+    let provider = match resolve_provider(&state, &profile_cfg, secret_provider.as_deref()).await {
         Ok(p) => p,
         Err(err) => {
             done!(warn, "provider_error", err.error_class(), error = err);
@@ -3205,21 +3355,29 @@ pub(crate) fn sanitize_generated_title(raw: &str) -> String {
 async fn resolve_provider(
     state: &AppState,
     profile_cfg: &ProfileConfig,
+    secret_provider: Option<&dyn SecretProvider>,
 ) -> Result<Arc<dyn LlmProvider>> {
     if let Some(override_provider) = state.provider_override() {
         return Ok(override_provider);
     }
 
-    let global_cfg = state.config.read().await;
-    let provider_name = &profile_cfg.model.provider;
-    let provider_cfg = global_cfg.providers.get(provider_name).ok_or_else(|| {
-        ZhermexError::Config(format!(
-            "provider '{provider_name}' is not configured in config.yaml"
-        ))
-    })?;
+    let provider_name = profile_cfg.model.provider.clone();
+    let raw_cfg = {
+        let global_cfg = state.config.read().await;
+        global_cfg
+            .providers
+            .get(&provider_name)
+            .cloned()
+            .ok_or_else(|| {
+                ZhermexError::Config(format!(
+                    "provider '{provider_name}' is not configured in config.yaml"
+                ))
+            })?
+    };
+    let resolved_cfg = resolve_provider_config_secrets(secret_provider, &raw_cfg).await;
 
     state
-        .get_or_build_provider(provider_name, provider_cfg)
+        .get_or_build_provider(&provider_name, &resolved_cfg)
         .await
 }
 
@@ -3312,7 +3470,10 @@ pub async fn compact_session_now_traced(
 
     let layout = state.home.profile(profile_slug)?;
     let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
-    let provider = resolve_provider(state, &profile_cfg).await?;
+    let secret_provider = build_secret_provider(&profile_cfg.tools.secrets, &store)
+        .ok()
+        .flatten();
+    let provider = resolve_provider(state, &profile_cfg, secret_provider.as_deref()).await?;
     let model_name = session
         .model_override
         .clone()
@@ -3499,6 +3660,7 @@ pub(crate) fn estimate_session_context_tokens_from_messages(
         None,
         None,
         None,
+        SecretRuntime::default(),
     );
     Ok(estimate_messages_tokens(&msgs, uploads)
         .saturating_add(estimate_tools_tokens(&registry.definitions())))

@@ -459,6 +459,15 @@ impl ProfileStore {
 
             CREATE INDEX IF NOT EXISTS idx_attachments_orphan
                 ON attachments(created_at) WHERE message_id IS NULL;
+
+            CREATE TABLE IF NOT EXISTS secrets (
+                name TEXT PRIMARY KEY,
+                description TEXT,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;

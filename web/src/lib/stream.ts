@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 
-import { getActiveProfileSlug, type SessionEvent } from "@/lib/api"
+import { getActiveProfileSlug, type PendingSecretRequest, type SessionEvent } from "@/lib/api"
 
 export interface LiveToolCall {
   id: string
@@ -16,6 +16,7 @@ export interface LiveStreamState {
   thinking: string
   text: string
   toolCalls: LiveToolCall[]
+  pendingSecrets: PendingSecretRequest[]
   error: string | null
   /** ISO timestamp of the active run's `run_started` event (drives the live timer). */
   runStartedAt: string | null
@@ -31,6 +32,7 @@ const INITIAL_STATE: LiveStreamState = {
   thinking: "",
   text: "",
   toolCalls: [],
+  pendingSecrets: [],
   error: null,
   runStartedAt: null,
   lastCompletion: null,
@@ -204,6 +206,7 @@ export function useSessionStream({
             thinking: "",
             text: "",
             toolCalls: [],
+            pendingSecrets: [],
             error: null,
             runStartedAt: ev.timestamp,
             lastCompletion: prev.lastCompletion,
@@ -287,6 +290,31 @@ export function useSessionStream({
         case "session_deleted":
           onSessionDeletedRef.current?.(ev)
           break
+        case "secret_requested":
+          applyPending()
+          setState((prev) => ({
+            ...prev,
+            isRunning: true,
+            activeRunId: ev.run_id,
+            pendingSecrets: [
+              ...prev.pendingSecrets.filter((s) => s.request_id !== ev.request_id),
+              {
+                request_id: ev.request_id,
+                label: ev.label,
+                description: ev.description,
+                name: ev.name,
+                created_at: ev.timestamp,
+              },
+            ],
+          }))
+          break
+        case "secret_resolved":
+          applyPending()
+          setState((prev) => ({
+            ...prev,
+            pendingSecrets: prev.pendingSecrets.filter((s) => s.request_id !== ev.request_id),
+          }))
+          break
         case "run_completed":
         case "run_cancelled":
           applyPending()
@@ -295,6 +323,7 @@ export function useSessionStream({
             ...prev,
             isRunning: false,
             activeRunId: null,
+            pendingSecrets: [],
             error: null,
             runStartedAt: null,
             lastCompletion:
@@ -315,6 +344,7 @@ export function useSessionStream({
             ...prev,
             isRunning: false,
             activeRunId: null,
+            pendingSecrets: [],
             error: ev.error,
             runStartedAt: null,
           }))

@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod auth;
 pub mod crons;
 pub mod global;
+pub mod secrets;
 pub mod state;
 
 pub use analytics::{

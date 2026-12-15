@@ -292,7 +292,16 @@ async fn execute_cron(
     );
     let store = state.profile_store(profile_slug).await?;
     let layout = state.home.profile(profile_slug)?;
-    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let raw_profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let secret_provider =
+        zhermex_tools::secrets::build_secret_provider(&raw_profile_cfg.tools.secrets, &store)
+            .ok()
+            .flatten();
+    let profile_cfg = zhermex_tools::secrets::resolve_profile_config_secrets(
+        secret_provider.as_deref(),
+        &raw_profile_cfg,
+    )
+    .await;
 
     let cron_run = store.start_cron_run(&cron.id, None, None)?;
     let next_run_iso = if !is_manual && cron.enabled {

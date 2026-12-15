@@ -12,6 +12,9 @@ use crate::error::{Result, ZhermexError};
 static ENV_VAR_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").expect("valid regex"));
 
+static SECRET_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\$\{SECRET:([A-Za-z0-9_.-]+)\}").expect("valid regex"));
+
 /// Interpolate `${VAR_NAME}` placeholders using environment variables.
 /// Missing variables are replaced with an empty string.
 pub fn interpolate_env(input: &str) -> String {
@@ -28,6 +31,64 @@ where
             lookup(key).unwrap_or_default()
         })
         .into_owned()
+}
+
+/// Returns all unique secret names referenced via `${SECRET:name}` in `input`.
+pub fn extract_secret_refs(input: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for caps in SECRET_REF_RE.captures_iter(input) {
+        let name = caps[1].to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// True when `input` contains at least one `${SECRET:...}` placeholder.
+pub fn has_secret_refs(input: &str) -> bool {
+    SECRET_REF_RE.is_match(input)
+}
+
+/// Interpolates `${SECRET:name}` first using `secrets`, then `${ENV_VAR}` using
+/// `std::env::var`. Missing entries resolve to an empty string.
+pub fn interpolate_env_and_secrets(input: &str, secrets: &BTreeMap<String, String>) -> String {
+    interpolate_with_secrets(
+        input,
+        |key| std::env::var(key).ok(),
+        |name| secrets.get(name).cloned(),
+    )
+}
+
+/// Interpolates `${SECRET:name}` via `secret_lookup` and `${VAR_NAME}` via `env_lookup`.
+/// Note: `${SECRET:...}` values are NOT re-scanned for `${ENV_VAR}` so secret
+/// payloads containing literal `${...}` stay intact.
+pub fn interpolate_with_secrets<FE, FS>(input: &str, env_lookup: FE, secret_lookup: FS) -> String
+where
+    FE: Fn(&str) -> Option<String>,
+    FS: Fn(&str) -> Option<String>,
+{
+    if !has_secret_refs(input) {
+        return interpolate_env_with(input, env_lookup);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0;
+    for m in SECRET_REF_RE.find_iter(input) {
+        if m.start() > last {
+            out.push_str(&interpolate_env_with(&input[last..m.start()], &env_lookup));
+        }
+        let raw = m.as_str();
+        // Safe: matched `^${SECRET:([A-Za-z0-9_.-]+)}$`.
+        let name = &raw["${SECRET:".len()..raw.len() - 1];
+        if let Some(val) = secret_lookup(name) {
+            out.push_str(&val);
+        }
+        last = m.end();
+    }
+    if last < input.len() {
+        out.push_str(&interpolate_env_with(&input[last..], &env_lookup));
+    }
+    out
 }
 
 /// File-upload limits for chat attachments (issue #28).
@@ -543,9 +604,65 @@ pub struct ContextConfig {
 pub struct ToolsConfig {
     pub web_fetch: WebFetchToolConfig,
     pub web_search: WebSearchToolConfig,
+    pub secrets: SecretsToolConfig,
     /// Maximum number of LLM turns in the tool-calling loop (default 50).
     /// `None` uses the built-in default.
     pub max_tool_iterations: Option<usize>,
+}
+
+/// Persistent secret store backend configured per profile (`tools.secrets`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretsProviderKind {
+    /// Disabled (default): only runtime `request_secret` works.
+    #[default]
+    None,
+    /// Built-in AES-256-GCM encrypted vault in the profile's `state.db`.
+    Builtin,
+    /// OpenBao / HashiCorp Vault KV v2 HTTP REST API sidecar.
+    Openbao,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct SecretsToolConfig {
+    pub provider: SecretsProviderKind,
+    /// Optional master key for `builtin` (supports `${ENV_VAR}`, falls back to `ZHERMEX_SECRETS_KEY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// OpenBao / Vault base URL (e.g. `http://127.0.0.1:8200`, supports `${ENV_VAR}`).
+    #[serde(default)]
+    pub url: String,
+    /// OpenBao / Vault token (`X-Vault-Token`, supports `${ENV_VAR}`).
+    #[serde(default)]
+    pub token: String,
+    /// KV v2 mount name (default `"secret"`).
+    #[serde(default = "default_openbao_mount")]
+    pub mount: String,
+    /// Path prefix isolating this profile inside OpenBao (e.g. `"zhermex/default"`).
+    #[serde(default)]
+    pub path_prefix: String,
+    /// Optional OpenBao / Vault namespace header (`X-Vault-Namespace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+}
+
+fn default_openbao_mount() -> String {
+    "secret".to_string()
+}
+
+impl Default for SecretsToolConfig {
+    fn default() -> Self {
+        Self {
+            provider: SecretsProviderKind::None,
+            key: None,
+            url: String::new(),
+            token: String::new(),
+            mount: default_openbao_mount(),
+            path_prefix: String::new(),
+            namespace: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -1181,5 +1298,52 @@ notifiers:
             silent.build_session_url(&parsed.server, "sess_1", "perso"),
             None
         );
+    }
+
+    #[test]
+    fn interpolates_secret_and_env_refs_without_double_expansion() {
+        let input = "Bearer ${SECRET:api_token} / ${ENV_HOST} / ${SECRET:has_braces}";
+        assert_eq!(
+            extract_secret_refs(input),
+            vec!["api_token".to_string(), "has_braces".to_string()]
+        );
+        let resolved = interpolate_with_secrets(
+            input,
+            |k| match k {
+                "ENV_HOST" => Some("example.com".to_string()),
+                "SHOULD_NOT_EXPAND" => Some("LEAKED".to_string()),
+                _ => None,
+            },
+            |s| match s {
+                "api_token" => Some("tok-123".to_string()),
+                "has_braces" => Some("${SHOULD_NOT_EXPAND}".to_string()),
+                _ => None,
+            },
+        );
+        assert_eq!(
+            resolved,
+            "Bearer tok-123 / example.com / ${SHOULD_NOT_EXPAND}"
+        );
+    }
+
+    #[test]
+    fn parses_profile_secrets_config() {
+        let yaml = r#"
+tools:
+  secrets:
+    provider: openbao
+    url: "http://127.0.0.1:8200"
+    token: "${OPENBAO_TOKEN}"
+    mount: "kv"
+    path_prefix: "zhermex/perso"
+    namespace: "home"
+"#;
+        let parsed: ProfileConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(parsed.tools.secrets.provider, SecretsProviderKind::Openbao);
+        assert_eq!(parsed.tools.secrets.url, "http://127.0.0.1:8200");
+        assert_eq!(parsed.tools.secrets.token, "${OPENBAO_TOKEN}");
+        assert_eq!(parsed.tools.secrets.mount, "kv");
+        assert_eq!(parsed.tools.secrets.path_prefix, "zhermex/perso");
+        assert_eq!(parsed.tools.secrets.namespace.as_deref(), Some("home"));
     }
 }

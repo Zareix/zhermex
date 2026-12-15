@@ -16,6 +16,7 @@ import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
 import { QueuedMessages } from "@/components/chat/QueuedMessages"
 import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
+import { SecretPromptBar } from "@/components/chat/SecretPromptCard"
 import { SessionInfoButton } from "@/components/chat/SessionInfoButton"
 import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
 import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
@@ -58,6 +59,7 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   const [sendError, setSendError] = useState<string | null>(null)
   const [steering, setSteering] = useState(false)
   const [cronViewOverride, setCronViewOverride] = useState<CronViewMode | null>(null)
+  const [resolvedSecretIds, setResolvedSecretIds] = useState<Set<string>>(() => new Set())
 
   const detailQuery = useQuery({
     queryKey: ["session", sessionId],
@@ -426,6 +428,30 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     if (effectiveRunId) cancelMutate(effectiveRunId)
   }, [effectiveRunId, cancelMutate])
 
+  const pendingSecrets = useMemo(() => {
+    if (!isRunning) return []
+    const byId = new Map<string, (typeof stream.pendingSecrets)[number]>()
+    for (const req of detailQuery.data?.pending_secrets ?? []) {
+      if (!resolvedSecretIds.has(req.request_id)) byId.set(req.request_id, req)
+    }
+    for (const req of stream.pendingSecrets) {
+      if (!resolvedSecretIds.has(req.request_id)) byId.set(req.request_id, req)
+    }
+    return [...byId.values()]
+  }, [isRunning, detailQuery.data?.pending_secrets, stream.pendingSecrets, resolvedSecretIds])
+
+  const handleSecretResolved = useCallback(
+    (requestId: string) => {
+      setResolvedSecretIds((prev) => {
+        const next = new Set(prev)
+        next.add(requestId)
+        return next
+      })
+      queryClient.invalidateQueries({ queryKey: ["session", sessionId] })
+    },
+    [queryClient, sessionId],
+  )
+
   const sessionModel = detailQuery.data?.session.model_override || defaultModel
   const composerInfo = useMemo(
     () => (
@@ -669,6 +695,12 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
               className="rounded-full shadow-md"
             />
           </MessageScroller>
+
+          <SecretPromptBar
+            runId={effectiveRunId}
+            requests={pendingSecrets}
+            onResolved={handleSecretResolved}
+          />
 
           <QueuedMessages
             sessionId={sessionId}

@@ -520,6 +520,7 @@ pub struct NotifyTool {
     global_cfg: Arc<RwLock<GlobalConfig>>,
     default_notifier: Option<String>,
     global_store: Option<GlobalStore>,
+    secret_provider: Option<Arc<dyn zhermex_core::secrets::SecretProvider>>,
 }
 
 impl NotifyTool {
@@ -532,7 +533,16 @@ impl NotifyTool {
             global_cfg,
             default_notifier,
             global_store,
+            secret_provider: None,
         }
+    }
+
+    pub fn with_secret_provider(
+        mut self,
+        provider: Option<Arc<dyn zhermex_core::secrets::SecretProvider>>,
+    ) -> Self {
+        self.secret_provider = provider;
+        self
     }
 }
 
@@ -584,7 +594,7 @@ impl Tool for NotifyTool {
             }
         };
 
-        let Some(cfg) = notifier_cfg else {
+        let Some(raw_cfg) = notifier_cfg else {
             return Ok(ToolOutput {
                 content:
                     "No notifier configured in config.yaml (add an APNs or webhook notifier under `notifiers:`)."
@@ -592,6 +602,11 @@ impl Tool for NotifyTool {
                 is_error: true,
             });
         };
+        let cfg = crate::secrets::resolve_notifier_config_secrets(
+            self.secret_provider.as_deref(),
+            &raw_cfg,
+        )
+        .await;
 
         let msg = Notification {
             title: parsed.title,

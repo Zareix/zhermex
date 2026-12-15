@@ -39,6 +39,10 @@ struct ToolIconView: View {
       return "clock"
     case "mcp_reload":
       return "powerplug"
+    case "request_secret":
+      return "lock.shield"
+    case "secret_manage":
+      return "key"
     default:
       if name.hasPrefix("mcp__") {
         return "powerplug"

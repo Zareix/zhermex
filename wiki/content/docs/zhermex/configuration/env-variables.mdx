@@ -17,6 +17,7 @@ Zhermex keeps secrets out of YAML files by resolving `${VAR_NAME}` placeholders 
 | <EnvVar name="ZHERMEX_LOG_FORMAT" />     | Output format: `compact` or `json` (NDJSON). Overrides `server.log_format`.               | `compact`                                   |
 | <EnvVar name="ZHERMEX_ADMIN_USER" />     | Optional initial admin username (applied only if `global.db` has 0 users).                | —                                           |
 | <EnvVar name="ZHERMEX_ADMIN_PASSWORD" /> | Optional initial admin password paired with `ZHERMEX_ADMIN_USER`.                         | —                                           |
+| <EnvVar name="ZHERMEX_SECRETS_KEY" />    | Master key for the built-in AES-256-GCM secret vault (`tools.secrets.provider: builtin`). | —                                           |
 
 ## Docker container tooling variables
 
@@ -27,16 +28,17 @@ Zhermex keeps secrets out of YAML files by resolving `${VAR_NAME}` placeholders 
 | <EnvVar name="ZHERMEX_APT_PACKAGES" />      | Space- or comma-separated Debian packages installed via `apt-get` on startup (requires `user: "0:0"`; privileges drop to UID 1000 after). | —                 |
 | <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> | Path to a text file listing Debian packages (one per line, `#` for comments) installed on startup (requires `user: "0:0"`).               | —                 |
 
-## Secret interpolation (`${VAR_NAME}`)
+## Secret interpolation (`${VAR_NAME}` & `${SECRET:name}`)
 
-Any string field in `config.yaml` or `profile.yaml` that accepts credentials — such as `providers.<name>.api_key`, `default_headers`, notifier `url`, or `profile.env` — supports `${VAR_NAME}` interpolation:
+Any string field in `config.yaml` or `profile.yaml` that accepts credentials — such as `providers.<name>.api_key`, `default_headers`, notifier `url`, `mcp_servers.*.{url,headers,env}`, `tools.web_*`, or `profile.env` — supports both `${VAR_NAME}` (host environment) and `${SECRET:name}` (resolved from the active profile's `tools.secrets` vault: `builtin` AES-256-GCM or `openbao` KV v2):
 
-```yaml title="config.yaml"
-providers:
-  openrouter:
-    kind: openai_compat
-    base_url: 'https://openrouter.ai/api/v1'
-    api_key: '${OPENROUTER_API_KEY}'
+```yaml title="profile.yaml"
+mcp_servers:
+  github:
+    transport: stdio
+    command: 'github-mcp'
+    env:
+      GITHUB_TOKEN: '${SECRET:github_token}'
 ```
 
 <Callout type="info" title="Safe agent self-configuration">

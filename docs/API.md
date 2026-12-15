@@ -80,6 +80,8 @@ export const zhermex = createClient<paths>({
 | | `POST /sessions/{id}/compact` | Déclenche manuellement la compaction des anciens messages en résumé structuré (`summary` + `summary_through_message_id`). |
 | | `GET /sessions/{id}/stream?after_seq=0` | Flux SSE temps réel avec replay garanti depuis SQLite + live broadcast + heartbeat 15s. |
 | | `POST /runs/{id}/cancel` | Annule coopérativement le run en cours (`CancellationToken`). |
+| | `POST /runs/{id}/secrets/{request_id}` | Soumet (`{ value }`) ou annule (`{ cancel: true }`) une demande `request_secret` en attente sur le run actif (profil-scopé, jamais loggé ni persisté). |
+| **Secrets** | `GET /secrets?q=...` · `PUT /secrets/{name}` · `DELETE /secrets/{name}` | Liste/filtre les métadonnées (`name`, `description`, jamais les valeurs), crée/met à jour (`{ value?, description? }` — omettre `value` pour n'éditer que la description) et supprime les secrets persistants du profil (`builtin` ou `openbao`). |
 | **Mémoire & Skills** | `GET /memory/{target}` · `PUT /memory/{target}` | Lecture/écriture de `memory`, `user` ou `soul`. |
 | | `GET /skills` · `GET/PUT/DELETE /skills/{name}` | CRUD complet des skills `agentskills.io`. `{name}` accepte un chemin de catégorie (`devops/dockstack-api`, encodé `%2F` si besoin) ou un nom court unique. |
 | **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto et préservation des secrets masqués. |
@@ -110,6 +112,8 @@ export const zhermex = createClient<paths>({
    - `run_cancelled`
    - `run_steered` (`message_id` — un message utilisateur a été injecté dans le run actif)
    - `message_queued` / `message_dequeued` / `queue_drained` (`message_id`, `position` — événements de la file d'attente durable)
+   - `secret_requested` (`request_id`, `label`, `description`, `name` — invite masquée `request_secret`, sans valeur)
+   - `secret_resolved` (`request_id`, `name`, `status`: `provided` | `cancelled` | `timeout`)
 
 ### File d'attente durable (#17)
 

@@ -375,6 +375,19 @@ public final class ZhermexAPIClient: Sendable {
     try await request(path: "/runs/\(encodePathSegment(runId))/cancel", method: "POST")
   }
 
+  public func submitRunSecret(
+    runId: String,
+    requestId: String,
+    value: String? = nil,
+    cancel: Bool = false
+  ) async throws -> SubmitRunSecretResponse {
+    try await request(
+      path: "/runs/\(encodePathSegment(runId))/secrets/\(encodePathSegment(requestId))",
+      method: "POST",
+      body: SubmitRunSecretRequest(value: value, cancel: cancel)
+    )
+  }
+
   // MARK: - Config, Providers, Notify, Memory, Skills, MCP
 
   public func getConfig() async throws -> ConfigFullResponse {
@@ -920,6 +933,11 @@ private struct RegisterApnsDeviceRequest: Encodable {
 
 private struct PutContentRequest: Encodable {
   let content: String
+}
+
+private struct SubmitRunSecretRequest: Encodable {
+  let value: String?
+  let cancel: Bool
 }
 
 extension Data {

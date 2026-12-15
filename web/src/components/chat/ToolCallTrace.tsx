@@ -8,6 +8,8 @@ import {
   FileTextIcon,
   GearIcon,
   GlobeIcon,
+  KeyIcon,
+  LockKeyIcon,
   MagnifyingGlassIcon,
   PlugsConnectedIcon,
   TerminalIcon,
@@ -61,6 +63,10 @@ function toolIconFor(name: string) {
       return <ClockIcon />
     case "mcp_reload":
       return <PlugsConnectedIcon />
+    case "request_secret":
+      return <LockKeyIcon weight="duotone" />
+    case "secret_manage":
+      return <KeyIcon />
     default:
       return name.startsWith("mcp__") ? <PlugsConnectedIcon /> : <WrenchIcon />
   }
@@ -92,7 +98,10 @@ function orbStateFor(name: string): OrbState {
     case "session_read":
       return "searching"
     case "cron_manage":
+    case "request_secret":
       return "breathing"
+    case "secret_manage":
+      return "shaping"
     default:
       return name.startsWith("mcp__") ? "working" : "searching"
   }
@@ -144,6 +153,13 @@ function summarizeToolCall(name: string, args: unknown): string {
       return `Cron ${str("action")} ${str("name") || str("id")}`.trim()
     case "mcp_reload":
       return "Reload MCP servers"
+    case "request_secret":
+      return str("label") ? `Request secret: ${clip(str("label"), 40)}` : "Request secret"
+    case "secret_manage":
+      if (str("action") === "search" && str("query")) {
+        return `Search secrets "${clip(str("query"), 40)}"`
+      }
+      return `Secret ${str("action")} ${str("name")}`.trim()
     default:
       if (name.startsWith("mcp__")) {
         const parts = name.slice(5).split("__")
