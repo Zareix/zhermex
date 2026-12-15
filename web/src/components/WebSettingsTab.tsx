@@ -1,6 +1,7 @@
-import { FloppyDiskIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react"
+import { PlusIcon, TrashIcon } from "@phosphor-icons/react"
 import { useForm } from "@tanstack/react-form"
 
+import { SettingsSaveBar } from "@/components/settings/SettingsSaveBar"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
@@ -162,6 +163,7 @@ function webFormValuesToProfile(v: WebFormValues, base: ProfileConfig): ProfileC
   return {
     ...base,
     tools: {
+      ...base.tools,
       web_fetch: {
         provider: v.webFetchProvider,
         command: v.webFetchCommand.trim(),
@@ -600,12 +602,16 @@ export function WebSettingsTab({
         </CardContent>
       </Card>
 
-      <div className="flex justify-end">
-        <Button type="submit" disabled={isSaving}>
-          <FloppyDiskIcon className="size-4" />
-          <span>{isSaving ? "Saving..." : "Save web settings"}</span>
-        </Button>
-      </div>
+      <form.Subscribe selector={(s) => s.isDirty}>
+        {(isDirty) => (
+          <SettingsSaveBar
+            isDirty={isDirty}
+            isSaving={isSaving}
+            onReset={() => form.reset()}
+            label="Save web settings"
+          />
+        )}
+      </form.Subscribe>
     </form>
   )
 }

@@ -4,7 +4,7 @@ import type { ComponentType } from "react"
 
 import { Skeleton } from "@/components/ui/skeleton"
 import { getActiveProfileSlug, setActiveProfileSlug } from "@/lib/api"
-import { isSettingsTab } from "@/lib/settings-tabs"
+import { resolveSettingsTab } from "@/lib/settings-tabs"
 import { AppShell } from "@/routes/layout/AppShell"
 import { NewChatPage } from "@/routes/pages/NewChatPage"
 import { SessionPage } from "@/routes/pages/SessionPage"
@@ -97,7 +97,7 @@ const settingsRoute = createRoute({
   beforeLoad: () => {
     throw redirect({
       to: "/settings/$tab",
-      params: { tab: "profile" },
+      params: { tab: "providers" },
       replace: true,
     })
   },
@@ -107,10 +107,18 @@ const settingsTabRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/$tab",
   beforeLoad: ({ params }) => {
-    if (!isSettingsTab(params.tab)) {
+    const resolved = resolveSettingsTab(params.tab)
+    if (!resolved) {
       throw redirect({
         to: "/settings/$tab",
-        params: { tab: "profile" },
+        params: { tab: "providers" },
+        replace: true,
+      })
+    }
+    if (resolved !== params.tab) {
+      throw redirect({
+        to: "/settings/$tab",
+        params: { tab: resolved },
         replace: true,
       })
     }

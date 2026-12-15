@@ -90,7 +90,7 @@ export function TokensSettingsTab({ onError }: { onError: (msg: string) => void 
                       setTimeout(() => setCopiedToken(false), 2000)
                     })
                     .catch(() => {
-                      onError("Impossible de copier le token dans le presse-papier")
+                      onError("Failed to copy token to clipboard")
                     })
                 }}
               >
@@ -111,43 +111,48 @@ export function TokensSettingsTab({ onError }: { onError: (msg: string) => void 
           <CardTitle className="text-base">Active Sessions & Tokens</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
-          {(tokensQuery.data ?? []).map((tok) => (
-            <div
-              key={tok.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 font-medium">
-                  <KeyIcon className="size-3.5 text-muted-foreground" />
-                  <span className="truncate">{tok.label}</span>
-                  {tok.expires_at ? (
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      exp {tok.expires_at.slice(0, 10)}
-                    </Badge>
-                  ) : (
-                    <Badge variant="secondary" className="text-[10px]">
-                      never expires
-                    </Badge>
-                  )}
-                </div>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  Created {tok.created_at.slice(0, 10)}
-                  {tok.last_used_at ? ` · Last used ${tok.last_used_at.slice(0, 10)}` : ""}
-                </p>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                title="Revoke token"
-                onClick={() => {
-                  if (!window.confirm(`Révoquer le token « ${tok.label} » ?`)) return
-                  revokeTokenMutation.mutate(tok.id)
-                }}
+          {(tokensQuery.data ?? []).length === 0 ? (
+            <p className="text-xs text-muted-foreground">No active sessions or API tokens.</p>
+          ) : (
+            (tokensQuery.data ?? []).map((tok) => (
+              <div
+                key={tok.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs"
               >
-                <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
-              </Button>
-            </div>
-          ))}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-medium">
+                    <KeyIcon className="size-3.5 text-muted-foreground" />
+                    <span className="truncate">{tok.label}</span>
+                    {tok.expires_at ? (
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        exp {tok.expires_at.slice(0, 10)}
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary" className="text-[10px]">
+                        never expires
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Created {tok.created_at.slice(0, 10)}
+                    {tok.last_used_at ? ` · Last used ${tok.last_used_at.slice(0, 10)}` : ""}
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  title="Revoke token"
+                  aria-label={`Revoke token ${tok.label}`}
+                  onClick={() => {
+                    if (!window.confirm(`Revoke token "${tok.label}"?`)) return
+                    revokeTokenMutation.mutate(tok.id)
+                  }}
+                >
+                  <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                </Button>
+              </div>
+            ))
+          )}
         </CardContent>
       </Card>
     </div>

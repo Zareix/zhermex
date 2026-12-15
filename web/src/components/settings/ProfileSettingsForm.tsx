@@ -1,7 +1,8 @@
-import { FloppyDiskIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react"
+import { PlusIcon, TrashIcon } from "@phosphor-icons/react"
 import { useForm } from "@tanstack/react-form"
 
 import { ProviderModelField } from "@/components/ModelSelector"
+import { SettingsSaveBar } from "@/components/settings/SettingsSaveBar"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldContent, FieldGroup, FieldLabel } from "@/components/ui/field"
@@ -246,86 +247,6 @@ export function ProfileSettingsForm({
               </form.Field>
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.Subscribe selector={(s) => s.values.compactionMode}>
-                {(mode) => (
-                  <Field>
-                    <FieldLabel>Limite de compaction</FieldLabel>
-                    <form.Field name="compactionMode">
-                      {(f) => (
-                        <div
-                          role="radiogroup"
-                          aria-label="Mode de limite de compaction"
-                          className="flex gap-1"
-                        >
-                          {(["tokens", "percent"] as const).map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              role="radio"
-                              aria-checked={f.state.value === m}
-                              onClick={() => f.handleChange(m)}
-                              className={`rounded-md border px-2 py-1 text-xs transition-colors ${
-                                f.state.value === m
-                                  ? "border-primary bg-primary/10 text-primary"
-                                  : "border-border bg-transparent text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              {m === "tokens" ? "Tokens fixes" : "% de la fenêtre"}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </form.Field>
-                    {mode === "percent" ? (
-                      <form.Field name="compactionPercent">
-                        {(field) => (
-                          <Input
-                            id="compact-percent"
-                            type="number"
-                            min="1"
-                            max="100"
-                            value={field.state.value}
-                            onBlur={field.handleBlur}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="Ex. 80"
-                          />
-                        )}
-                      </form.Field>
-                    ) : (
-                      <form.Field name="compactionThreshold">
-                        {(field) => (
-                          <Input
-                            id="compact-tokens"
-                            type="number"
-                            min="10000"
-                            value={field.state.value}
-                            onChange={(e) => field.handleChange(Number(e.target.value))}
-                          />
-                        )}
-                      </form.Field>
-                    )}
-                  </Field>
-                )}
-              </form.Subscribe>
-
-              <form.Field name="contextWindow">
-                {(field) => (
-                  <Field>
-                    <FieldLabel htmlFor="context-window">Context window</FieldLabel>
-                    <Input
-                      id="context-window"
-                      type="number"
-                      min="1000"
-                      value={field.state.value}
-                      onBlur={field.handleBlur}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder="Auto (provider)"
-                    />
-                  </Field>
-                )}
-              </form.Field>
-            </div>
             <Separator />
 
             <form.Field name="useVisionOverride">
@@ -399,6 +320,101 @@ export function ProfileSettingsForm({
                 ) : null
               }
             </form.Subscribe>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      {/* Context & Compaction Card */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Context &amp; Compaction</CardTitle>
+          <CardDescription>
+            Control when long conversations are summarized automatically and override the context
+            window gauge.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.Subscribe selector={(s) => s.values.compactionMode}>
+                {(mode) => (
+                  <Field>
+                    <FieldLabel>Compaction limit</FieldLabel>
+                    <form.Field name="compactionMode">
+                      {(f) => (
+                        <div
+                          role="radiogroup"
+                          aria-label="Compaction limit mode"
+                          className="flex gap-1"
+                        >
+                          {(["tokens", "percent"] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              role="radio"
+                              aria-checked={f.state.value === m}
+                              onClick={() => f.handleChange(m)}
+                              className={`rounded-md border px-2 py-1 text-xs transition-colors ${
+                                f.state.value === m
+                                  ? "border-primary bg-primary/10 text-primary"
+                                  : "border-border bg-transparent text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              {m === "tokens" ? "Fixed tokens" : "% of window"}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </form.Field>
+                    {mode === "percent" ? (
+                      <form.Field name="compactionPercent">
+                        {(field) => (
+                          <Input
+                            id="compact-percent"
+                            type="number"
+                            min="1"
+                            max="100"
+                            value={field.state.value}
+                            onBlur={field.handleBlur}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder="e.g. 80"
+                          />
+                        )}
+                      </form.Field>
+                    ) : (
+                      <form.Field name="compactionThreshold">
+                        {(field) => (
+                          <Input
+                            id="compact-tokens"
+                            type="number"
+                            min="10000"
+                            value={field.state.value}
+                            onChange={(e) => field.handleChange(Number(e.target.value))}
+                          />
+                        )}
+                      </form.Field>
+                    )}
+                  </Field>
+                )}
+              </form.Subscribe>
+
+              <form.Field name="contextWindow">
+                {(field) => (
+                  <Field>
+                    <FieldLabel htmlFor="context-window">Context window</FieldLabel>
+                    <Input
+                      id="context-window"
+                      type="number"
+                      min="1000"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="Auto (provider)"
+                    />
+                  </Field>
+                )}
+              </form.Field>
+            </div>
           </FieldGroup>
         </CardContent>
       </Card>
@@ -546,12 +562,16 @@ export function ProfileSettingsForm({
         </CardContent>
       </Card>
 
-      <div className="flex justify-end">
-        <Button type="submit" disabled={isSaving}>
-          <FloppyDiskIcon className="size-4" />
-          <span>{isSaving ? "Saving..." : "Save profile settings"}</span>
-        </Button>
-      </div>
+      <form.Subscribe selector={(s) => s.isDirty}>
+        {(isDirty) => (
+          <SettingsSaveBar
+            isDirty={isDirty}
+            isSaving={isSaving}
+            onReset={() => form.reset()}
+            label="Save profile settings"
+          />
+        )}
+      </form.Subscribe>
     </form>
   )
 }

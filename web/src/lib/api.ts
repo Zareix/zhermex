@@ -777,13 +777,13 @@ export class ApiClientError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const activeProfile = getActiveProfileSlug()
+async function request<T>(path: string, init?: RequestInit, profileSlug?: string): Promise<T> {
+  const targetProfile = profileSlug ?? getActiveProfileSlug()
   const res = await fetch(`/api/v1${path}`, {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...(activeProfile ? { "X-Zhermex-Profile": activeProfile } : {}),
+      ...(targetProfile ? { "X-Zhermex-Profile": targetProfile } : {}),
     },
     ...init,
   })
@@ -945,19 +945,31 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  listSecrets: (query?: string) => {
+  listSecrets: (query?: string, profileSlug?: string) => {
     const q = query?.trim()
-    return request<SecretsListResponse>(q ? `/secrets?q=${encodeURIComponent(q)}` : "/secrets")
+    return request<SecretsListResponse>(
+      q ? `/secrets?q=${encodeURIComponent(q)}` : "/secrets",
+      undefined,
+      profileSlug,
+    )
   },
-  putSecret: (name: string, body: { value?: string; description?: string }) =>
-    request<SecretMetadata>(`/secrets/${encodeURIComponent(name)}`, {
-      method: "PUT",
-      body: JSON.stringify(body),
-    }),
-  deleteSecret: (name: string) =>
-    request<{ deleted: boolean }>(`/secrets/${encodeURIComponent(name)}`, {
-      method: "DELETE",
-    }),
+  putSecret: (name: string, body: { value?: string; description?: string }, profileSlug?: string) =>
+    request<SecretMetadata>(
+      `/secrets/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+      profileSlug,
+    ),
+  deleteSecret: (name: string, profileSlug?: string) =>
+    request<{ deleted: boolean }>(
+      `/secrets/${encodeURIComponent(name)}`,
+      {
+        method: "DELETE",
+      },
+      profileSlug,
+    ),
   getMemory: (target: MemoryTarget) => request<MemoryResponse>(`/memory/${target}`),
   putMemory: (target: MemoryTarget, content: string) =>
     request<MemoryResponse>(`/memory/${target}`, {
@@ -974,16 +986,25 @@ export const api = {
   deleteSkill: (name: string) =>
     request<void>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
   getConfig: () => request<ConfigResponse>("/config"),
-  putConfig: (body: {
-    scope: "profile" | "global"
-    yaml?: string
-    profile?: ProfileConfig
-    global?: GlobalConfig
-  }) =>
-    request<ConfigResponse>("/config", {
-      method: "PUT",
-      body: JSON.stringify(body),
-    }),
+  getConfigForProfile: (profileSlug?: string) =>
+    request<ConfigResponse>("/config", undefined, profileSlug),
+  putConfig: (
+    body: {
+      scope: "profile" | "global"
+      yaml?: string
+      profile?: ProfileConfig
+      global?: GlobalConfig
+    },
+    profileSlug?: string,
+  ) =>
+    request<ConfigResponse>(
+      "/config",
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+      profileSlug,
+    ),
   listProviderModels: (provider: string) =>
     request<ProviderModelsResponse>(`/providers/${encodeURIComponent(provider)}/models`),
   testNotify: (body?: { notifier?: string; title?: string; body?: string }) =>
@@ -991,8 +1012,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body ?? {}),
     }),
-  listMcpServers: () => request<McpServerStatus[]>("/mcp"),
-  reloadMcpServers: () => request<McpServerStatus[]>("/mcp/reload", { method: "POST" }),
+  listMcpServers: (profileSlug?: string) =>
+    request<McpServerStatus[]>("/mcp", undefined, profileSlug),
+  reloadMcpServers: (profileSlug?: string) =>
+    request<McpServerStatus[]>("/mcp/reload", { method: "POST" }, profileSlug),
   listCrons: () => request<CronRecord[]>("/crons"),
   getCron: (id: string) => request<CronDetailResponse>(`/crons/${encodeURIComponent(id)}`),
   createCron: (body: {

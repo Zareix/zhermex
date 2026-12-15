@@ -65,18 +65,21 @@ const DEFAULT_SECRETS_CONFIG: SecretsToolConfig = {
 
 export function SecretsSettingsTab({
   data,
+  profileSlug,
   isSaving,
   onSaveProfile,
   onFlash,
   onError,
 }: {
   data: ConfigResponse
+  profileSlug?: string
   isSaving: boolean
   onSaveProfile: (profile: ProfileConfig) => Promise<void>
   onFlash: (msg: string) => void
   onError: (msg: string) => void
 }) {
   const queryClient = useQueryClient()
+  const secretsQueryKey = ["secrets", profileSlug ?? "__active__"] as const
   const initial = data.profile.tools.secrets ?? DEFAULT_SECRETS_CONFIG
 
   const [provider, setProvider] = useState<SecretsProviderKind>(initial.provider)
@@ -97,16 +100,20 @@ export function SecretsSettingsTab({
   const [searchQuery, setSearchQuery] = useState("")
 
   const secretsQuery = useQuery({
-    queryKey: ["secrets"],
-    queryFn: () => api.listSecrets(),
+    queryKey: secretsQueryKey,
+    queryFn: () => api.listSecrets(undefined, profileSlug),
   })
 
   const saveSecretMutation = useMutation({
     mutationFn: () =>
-      api.putSecret(secretName.trim(), {
-        ...(secretValue ? { value: secretValue } : {}),
-        description: secretDesc.trim(),
-      }),
+      api.putSecret(
+        secretName.trim(),
+        {
+          ...(secretValue ? { value: secretValue } : {}),
+          description: secretDesc.trim(),
+        },
+        profileSlug,
+      ),
     onSuccess: (meta) => {
       setDialogOpen(false)
       setSecretName("")
@@ -114,7 +121,7 @@ export function SecretsSettingsTab({
       setSecretDesc("")
       setEditingName(null)
       setRevealValue(false)
-      queryClient.invalidateQueries({ queryKey: ["secrets"] })
+      queryClient.invalidateQueries({ queryKey: secretsQueryKey })
       onFlash(`Secret '${meta.name}' saved.`)
     },
     onError: (err) => {
@@ -123,9 +130,9 @@ export function SecretsSettingsTab({
   })
 
   const deleteSecretMutation = useMutation({
-    mutationFn: (name: string) => api.deleteSecret(name),
+    mutationFn: (name: string) => api.deleteSecret(name, profileSlug),
     onSuccess: (_, name) => {
-      queryClient.invalidateQueries({ queryKey: ["secrets"] })
+      queryClient.invalidateQueries({ queryKey: secretsQueryKey })
       onFlash(`Secret '${name}' deleted.`)
     },
     onError: (err) => {
@@ -151,7 +158,7 @@ export function SecretsSettingsTab({
       },
     }
     await onSaveProfile(nextProfile)
-    queryClient.invalidateQueries({ queryKey: ["secrets"] })
+    queryClient.invalidateQueries({ queryKey: secretsQueryKey })
   }
 
   const openCreateDialog = () => {

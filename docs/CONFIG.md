@@ -121,6 +121,8 @@ tools:
 
 ## Backups automatiques & Validation
 
+L'UI `/settings` affiche d'abord les sections **Global** (`/settings/providers`, `notifiers`, `server`, `observability`, `tokens`, `global-yaml`), suivies d'un accordéon repliable de tous les **Profiles** (`/settings/profile`, `web`, `mcp`, `secrets`, `profile-yaml`, éditables directement via `X-Zhermex-Profile` sans changer le profil de chat actif ; redirection des anciens liens `/settings/global` et `/settings/yaml`).
+
 Toute modification via l'UI (`/settings`) ou via l'outil agent `config_patch` :
 1. valide le YAML contre les schémas Rust (`GlobalConfig` / `ProfileConfig`),
 2. sauvegarde un backup horodaté dans `backups/`,

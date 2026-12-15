@@ -129,7 +129,9 @@ notifications:
 
 ## Validation, backups automatiques & rechargement à chaud
 
-Toute modification via `/settings` (formulaire structuré ou onglet YAML brut) ou via l'outil agent `config_patch` :
+L'interface `/settings` reflète directement cette séparation en deux portées : **Global** en premier (`LLM Providers`, `Notifiers`, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`), suivi d'un accordéon repliable listant tous les profils (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `profile.yaml`).
+
+Toute modification via `/settings` (formulaire structuré ou éditeur YAML brut) ou via l'outil agent `config_patch` :
 
 1. Valide le YAML contre le schéma Rust (`GlobalConfig` / `ProfileConfig`).
 2. Sauvegarde un snapshot horodaté dans `backups/`.

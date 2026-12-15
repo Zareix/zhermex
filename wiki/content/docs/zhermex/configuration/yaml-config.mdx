@@ -129,6 +129,8 @@ notifications:
 
 ## Atomic writes, validation & backups
 
+The `/settings` UI mirrors this two-layer split with **Global** sections first (`LLM Providers`, `Notifiers`, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`) followed by a collapsible accordion listing every profile (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `profile.yaml`).
+
 Every mutation performed through `/settings` (structured form or raw YAML editor) or by the agent via `config_patch`:
 
 1. Validates the resulting YAML against the Rust `GlobalConfig` / `ProfileConfig` schema.
