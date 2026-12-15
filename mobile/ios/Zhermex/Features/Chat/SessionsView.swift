@@ -41,6 +41,7 @@ struct SessionsView: View {
       }
 
       floatingNewChatButton(palette: palette)
+        .zIndex(1)
     }
     .background(palette.background.ignoresSafeArea())
     .navigationTitle("Chats")
@@ -163,10 +164,12 @@ struct SessionsView: View {
       Image(systemName: "square.and.pencil")
         .font(.title3.weight(.semibold))
         .foregroundStyle(palette.text)
-        .frame(width: 52, height: 52)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .frame(width: 36, height: 36)
+        .contentShape(Circle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.glass)
+    .buttonBorderShape(.circle)
+    .contentShape(Circle())
     .accessibilityLabel("New chat")
     .padding(.trailing, 20)
     .padding(.bottom, 12)
