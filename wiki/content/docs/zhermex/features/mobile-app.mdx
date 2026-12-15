@@ -36,7 +36,7 @@ just mobile-open
 
 ## Releases (TestFlight)
 
-Every `v*` release tag triggers the `ios-testflight` job in `.github/workflows/release.yml` on `macos-26`, which archives the Release iOS build and uploads it directly to **App Store Connect / TestFlight** using Xcode automatic cloud signing (`mobile/ios/ExportOptions.plist` + `APPLE_API_KEY_*` secrets).
+Every `v*` release tag triggers the `ios-testflight` job in `.github/workflows/release.yml` on `xcode-27`, which archives the Release iOS build and uploads it directly to **App Store Connect / TestFlight** using Xcode automatic cloud signing (`mobile/ios/ExportOptions.plist` + `APPLE_API_KEY_*` secrets).
 
 ## Generating a typed TypeScript client
 

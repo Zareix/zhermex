@@ -156,7 +156,7 @@ jobs:
 
   ios-testflight:
     name: iOS (TestFlight)
-    runs-on: macos-26
+    runs-on: xcode-27
     permissions:
       contents: read
     steps:

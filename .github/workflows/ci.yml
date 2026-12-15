@@ -117,7 +117,7 @@ jobs:
 
   mobile-ios:
     name: Mobile iOS lint, test & build
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       - name: Print Xcode & Swift versions
