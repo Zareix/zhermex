@@ -12,11 +12,11 @@
   },
   "trustedDependencies": ["electron"],
   "dependencies": {
-    "electron-updater": "^6.6.4"
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "electron": "38.8.6",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.zhermex.desktop",
@@ -63,4 +63,3 @@
     }
   }
 }
-
