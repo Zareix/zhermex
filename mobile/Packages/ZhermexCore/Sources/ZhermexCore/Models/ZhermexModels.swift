@@ -419,6 +419,44 @@ public struct ProfileRecord: Codable, Sendable, Equatable, Hashable, Identifiabl
   }
 }
 
+/// Tri-state avatar patch matching `PATCH /api/v1/profiles/{slug}` semantics:
+/// absent = unchanged, explicit `null` = reset to auto-derived avatar, object = set custom avatar.
+public enum ProfileAvatarUpdate: Sendable, Equatable {
+  case unchanged
+  case resetToAuto
+  case set(ProfileAvatar)
+}
+
+public struct UpdateProfileRequest: Encodable, Sendable, Equatable {
+  public let displayName: String?
+  public let avatar: ProfileAvatarUpdate
+
+  public init(displayName: String? = nil, avatar: ProfileAvatarUpdate = .unchanged) {
+    self.displayName = displayName
+    self.avatar = avatar
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case displayName = "display_name"
+    case avatar
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    if let displayName {
+      try container.encode(displayName, forKey: .displayName)
+    }
+    switch avatar {
+    case .unchanged:
+      break
+    case .resetToAuto:
+      try container.encodeNil(forKey: .avatar)
+    case .set(let value):
+      try container.encode(value, forKey: .avatar)
+    }
+  }
+}
+
 public struct AuthStatusResponse: Codable, Sendable, Equatable {
   public let needsSetup: Bool
   public let authenticated: Bool

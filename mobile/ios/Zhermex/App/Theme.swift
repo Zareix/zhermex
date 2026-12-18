@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ZhermexCore
 
 struct ZhermexSyntaxColors: Sendable {
@@ -158,6 +159,20 @@ extension Color {
       return nil
     }
     self.init(hex: value)
+  }
+
+  func cssHexString() -> String? {
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 0
+    guard UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a) else {
+      return nil
+    }
+    let ri = Int((min(max(r, 0), 1) * 255).rounded())
+    let gi = Int((min(max(g, 0), 1) * 255).rounded())
+    let bi = Int((min(max(b, 0), 1) * 255).rounded())
+    return String(format: "#%02X%02X%02X", ri, gi, bi)
   }
 }
 

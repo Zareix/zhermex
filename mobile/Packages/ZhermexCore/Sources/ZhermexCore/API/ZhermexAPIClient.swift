@@ -247,11 +247,27 @@ public final class ZhermexAPIClient: Sendable {
     try await request(path: "/profiles", baseUrl: serverUrl, auth: auth)
   }
 
-  public func createProfile(slug: String, displayName: String) async throws -> ProfileRecord {
+  public func createProfile(
+    slug: String,
+    displayName: String,
+    avatar: ProfileAvatar? = nil
+  ) async throws -> ProfileRecord {
     try await request(
       path: "/profiles",
       method: "POST",
-      body: CreateProfileRequest(slug: slug, displayName: displayName)
+      body: CreateProfileRequest(slug: slug, displayName: displayName, avatar: avatar)
+    )
+  }
+
+  public func updateProfile(
+    slug: String,
+    displayName: String? = nil,
+    avatar: ProfileAvatarUpdate = .unchanged
+  ) async throws -> ProfileRecord {
+    try await request(
+      path: "/profiles/\(encodePathSegment(slug))",
+      method: "PATCH",
+      body: UpdateProfileRequest(displayName: displayName, avatar: avatar)
     )
   }
 
@@ -831,10 +847,12 @@ private struct LoginRequest: Encodable {
 private struct CreateProfileRequest: Encodable {
   let slug: String
   let displayName: String
+  let avatar: ProfileAvatar?
 
   enum CodingKeys: String, CodingKey {
     case slug
     case displayName = "display_name"
+    case avatar
   }
 }
 
