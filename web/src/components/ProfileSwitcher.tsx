@@ -267,7 +267,7 @@ export function ProfileSwitcher({
                         setAvatarTouched(true)
                       }}
                     >
-                      Auto (déterminé par le slug)
+                      Reset to auto
                     </button>
                   )}
                 </div>

@@ -1,5 +1,5 @@
 import { BotAvatar, botAvatarPalette, botAvatarShapes } from "bot-avatars"
-import type { ComponentProps } from "react"
+import type { ComponentProps, ReactNode } from "react"
 
 import type { ProfileAvatar, ProfileRecord } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -92,18 +92,28 @@ function Chip({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-md border px-2 py-1 text-xs transition-colors ${
+      className={cn(
+        "cursor-pointer rounded-md border px-2 py-1 text-xs capitalize transition-colors",
         active
-          ? "border-primary bg-primary/10 text-primary"
-          : "border-transparent bg-muted text-muted-foreground hover:text-foreground"
-      }`}
+          ? "border-primary bg-primary/10 font-medium text-primary"
+          : "border-transparent bg-muted text-muted-foreground hover:text-foreground",
+      )}
     >
       {children}
     </button>
   )
 }
 
-/** Body-type grid + colour + accessories, used when creating a profile. */
+function PickerRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <>
+      <span className="pt-1 text-xs font-medium text-muted-foreground">{label}</span>
+      <div className="flex flex-wrap items-center gap-1.5">{children}</div>
+    </>
+  )
+}
+
+/** Body-type grid + colour + accessories, used when creating or editing a profile. */
 export function BotAvatarPicker({
   value,
   onChange,
@@ -113,6 +123,7 @@ export function BotAvatarPicker({
 }) {
   const patch = (p: Partial<ProfileAvatar>) => onChange({ ...value, ...p })
   const a = value
+  const resolvedColor = a.color ?? botAvatarPalette[a.bot as BotAvatarType]
 
   return (
     <div className="space-y-3">
@@ -132,7 +143,7 @@ export function BotAvatarPicker({
               title={type}
               onClick={() => patch({ bot: type })}
               className={cn(
-                "flex items-center justify-center rounded-lg p-0.5 transition-colors",
+                "flex cursor-pointer items-center justify-center rounded-lg p-0.5 transition-colors",
                 a.bot === type ? "bg-primary/15 ring-1 ring-primary" : "hover:bg-muted",
               )}
             >
@@ -142,72 +153,80 @@ export function BotAvatarPicker({
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">Couleur</span>
-        <input
-          type="color"
-          aria-label="Body colour"
-          value={a.color ?? botAvatarPalette[a.bot as BotAvatarType]}
-          onChange={(e) => patch({ color: e.target.value })}
-          className="size-6 cursor-pointer rounded border border-border bg-transparent p-0.5"
-        />
-        {a.color && (
-          <Chip active={false} onClick={() => patch({ color: undefined })}>
-            Auto
-          </Chip>
-        )}
-        <span className="ml-2 text-xs text-muted-foreground">Matière</span>
-        <div className="flex flex-wrap gap-1">
+      <div className="grid grid-cols-[4.5rem_1fr] items-start gap-x-3 gap-y-2.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+        <PickerRow label="Color">
+          <input
+            type="color"
+            aria-label="Body colour"
+            value={resolvedColor}
+            onChange={(e) => patch({ color: e.target.value })}
+            className="size-6 cursor-pointer rounded border border-border bg-transparent p-0.5"
+          />
+          <span className="font-mono text-[11px] text-muted-foreground uppercase">
+            {resolvedColor}
+          </span>
+          {a.color && (
+            <Chip active={false} onClick={() => patch({ color: undefined })}>
+              auto
+            </Chip>
+          )}
+        </PickerRow>
+
+        <PickerRow label="Shading">
           {SHADINGS.map((shading) => (
             <Chip
               key={shading}
               active={(a.shading ?? "fabric") === shading}
-              onClick={() => patch({ shading: shading })}
+              onClick={() => patch({ shading })}
             >
               {shading}
             </Chip>
           ))}
-        </div>
-      </div>
+        </PickerRow>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-muted-foreground">Chapeau</span>
-        {HATS.map((hat) => (
-          <Chip key={hat} active={(a.hat ?? "none") === hat} onClick={() => patch({ hat: hat })}>
-            {hat}
+        <PickerRow label="Face">
+          <Chip active={a.face !== "mouth"} onClick={() => patch({ face: "eyes" })}>
+            eyes
           </Chip>
-        ))}
-        <span className="ml-2 text-xs text-muted-foreground">Lunettes</span>
-        {GLASSES.map((glasses) => (
+          <Chip active={a.face === "mouth"} onClick={() => patch({ face: "mouth" })}>
+            mouth
+          </Chip>
+        </PickerRow>
+
+        <PickerRow label="Hat">
+          {HATS.map((hat) => (
+            <Chip key={hat} active={(a.hat ?? "none") === hat} onClick={() => patch({ hat })}>
+              {hat}
+            </Chip>
+          ))}
+        </PickerRow>
+
+        <PickerRow label="Glasses">
+          {GLASSES.map((glasses) => (
+            <Chip
+              key={glasses}
+              active={(a.glasses ?? "none") === glasses}
+              onClick={() => patch({ glasses })}
+            >
+              {glasses}
+            </Chip>
+          ))}
+        </PickerRow>
+
+        <PickerRow label="Extras">
           <Chip
-            key={glasses}
-            active={(a.glasses ?? "none") === glasses}
-            onClick={() => patch({ glasses: glasses })}
+            active={a.headphones === true}
+            onClick={() => patch({ headphones: a.headphones ? undefined : true })}
           >
-            {glasses}
+            headphones
           </Chip>
-        ))}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Chip active={a.face !== "mouth"} onClick={() => patch({ face: "eyes" })}>
-          Yeux
-        </Chip>
-        <Chip active={a.face === "mouth"} onClick={() => patch({ face: "mouth" })}>
-          Bouche
-        </Chip>
-        <Chip
-          active={a.headphones === true}
-          onClick={() => patch({ headphones: a.headphones ? undefined : true })}
-        >
-          Casque
-        </Chip>
-        <Chip
-          active={a.bow_tie === true}
-          onClick={() => patch({ bow_tie: a.bow_tie ? undefined : true })}
-        >
-          Nœud papillon
-        </Chip>
+          <Chip
+            active={a.bow_tie === true}
+            onClick={() => patch({ bow_tie: a.bow_tie ? undefined : true })}
+          >
+            bow tie
+          </Chip>
+        </PickerRow>
       </div>
     </div>
   )
