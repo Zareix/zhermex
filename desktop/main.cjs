@@ -3,7 +3,7 @@
 // proxies /api/v1/* to the remote Zhermex server with the stored Bearer token.
 // No CORS is involved (same origin); the proxy is the only place the stored token
 // is attached (the webapp still sees the token of its own /auth/login calls).
-const { app, BrowserWindow, Menu, ipcMain, net, protocol, safeStorage, session, shell } = require("electron")
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, protocol, safeStorage, session, shell } = require("electron")
 const { autoUpdater } = require("electron-updater")
 const path = require("node:path")
 const fs = require("node:fs")
@@ -393,6 +393,35 @@ function initAutoUpdater() {
   setInterval(check, 4 * 60 * 60 * 1000)
 }
 
+async function checkForUpdatesFromMenu() {
+  if (!app.isPackaged) {
+    await dialog.showMessageBox({
+      type: "info",
+      message: "Updates are only checked in packaged builds.",
+    })
+    return
+  }
+  try {
+    const result = await autoUpdater.checkForUpdates()
+    if (result?.updateInfo?.version && result.updateInfo.version !== app.getVersion()) {
+      await dialog.showMessageBox({
+        type: "info",
+        message: `Zhermex ${result.updateInfo.version} is available.`,
+        detail: "It downloads automatically and you'll be prompted to restart when ready.",
+      })
+    } else {
+      await dialog.showMessageBox({ type: "info", message: "You're up to date." })
+    }
+  } catch (err) {
+    console.error("Update check failed:", err)
+    await dialog.showMessageBox({
+      type: "error",
+      message: "Couldn't check for updates.",
+      detail: String(err?.message ?? err),
+    })
+  }
+}
+
 ipcMain.handle("desktop:get-update-status", () => updateStatus)
 
 ipcMain.handle("desktop:install-update", () => {
@@ -548,6 +577,7 @@ function buildMenu() {
         label: app.name,
         submenu: [
           { role: "about" },
+          { label: "Check for Updates…", click: () => checkForUpdatesFromMenu() },
           { type: "separator" },
           { role: "hide" },
           { role: "unhide" },
