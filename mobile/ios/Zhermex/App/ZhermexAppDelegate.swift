@@ -26,21 +26,26 @@ final class ZhermexAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificat
     PushNotificationManager.shared.handleRegistrationError(error)
   }
 
+  // Use the synchronous completionHandler signatures so UIKit's completion block
+  // runs on the caller's main thread instead of a Swift Concurrency background thread.
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
-    willPresent notification: UNNotification
-  ) async -> UNNotificationPresentationOptions {
-    [.banner, .list, .sound]
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .list, .sound])
   }
 
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
-    didReceive response: UNNotificationResponse
-  ) async {
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
     if let rawUrl = ApnsHelpers.extractDeepLinkURL(
       from: response.notification.request.content.userInfo
     ) {
       ZhermexDeepLinkDispatcher.dispatch(urlString: rawUrl)
     }
+    completionHandler()
   }
 }

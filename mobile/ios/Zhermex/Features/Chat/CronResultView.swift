@@ -18,6 +18,7 @@ struct CronResultView: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @State private var copiedText = false
+  @State private var showSelectText = false
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
@@ -66,6 +67,9 @@ struct CronResultView: View {
       .padding(.horizontal, 20)
       .padding(.top, 12)
       .padding(.bottom, 40)
+    }
+    .sheet(isPresented: $showSelectText) {
+      SelectTextSheet(text: text)
     }
   }
 
@@ -241,6 +245,15 @@ struct CronResultView: View {
           )
           .font(.caption)
           .foregroundStyle(copiedText ? palette.success : palette.textMuted)
+        }
+        .buttonStyle(.plain)
+
+        Button {
+          showSelectText = true
+        } label: {
+          Label("Select Text", systemImage: "selection.pin.in.out")
+            .font(.caption)
+            .foregroundStyle(palette.textMuted)
         }
         .buttonStyle(.plain)
       }

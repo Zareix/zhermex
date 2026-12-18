@@ -14,16 +14,22 @@ struct ChatMessageRow: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @State private var copiedText = false
+  @State private var showSelectText = false
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
-    switch message.role {
-    case .user:
-      userBubble(palette: palette)
-    case .assistant:
-      assistantBlock(palette: palette)
-    case .system, .tool:
-      EmptyView()
+    Group {
+      switch message.role {
+      case .user:
+        userBubble(palette: palette)
+      case .assistant:
+        assistantBlock(palette: palette)
+      case .system, .tool:
+        EmptyView()
+      }
+    }
+    .sheet(isPresented: $showSelectText) {
+      SelectTextSheet(text: joinedTextParts())
     }
   }
 
@@ -69,6 +75,13 @@ struct ChatMessageRow: View {
                 UIPasteboard.general.string = displayText
               } label: {
                 Label("Copy", systemImage: "doc.on.doc")
+              }
+              if !text.isEmpty {
+                Button {
+                  showSelectText = true
+                } label: {
+                  Label("Select Text", systemImage: "selection.pin.in.out")
+                }
               }
             }
         }
@@ -194,6 +207,15 @@ struct ChatMessageRow: View {
                 Label(copiedText ? "Copied" : "Copy", systemImage: copiedText ? "checkmark" : "doc.on.doc")
                   .font(.caption)
                   .foregroundStyle(copiedText ? palette.success : palette.textMuted)
+              }
+              .buttonStyle(.plain)
+
+              Button {
+                showSelectText = true
+              } label: {
+                Label("Select Text", systemImage: "selection.pin.in.out")
+                  .font(.caption)
+                  .foregroundStyle(palette.textMuted)
               }
               .buttonStyle(.plain)
             }
