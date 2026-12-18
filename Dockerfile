@@ -39,12 +39,16 @@ FROM debian:bookworm-slim AS runner
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
+      chromium \
       curl \
+      fonts-liberation \
+      fonts-noto-color-emoji \
       git \
       libatomic1 \
       python3 \
       tini \
       unzip \
+      xvfb \
       xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh

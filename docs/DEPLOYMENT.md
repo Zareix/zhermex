@@ -36,7 +36,7 @@ docker compose up -d
 - **MCP externes (ex: DonSeTch / Bladebro)** :
   - Soit en mode HTTP Streamable (`donsetch mcp --http --port 8765`) dans un service sidecar Compose sur le même réseau Docker (`http://donsetch:8765/mcp`).
   - Soit en montant un binaire local en lecture seule dans `/usr/local/bin/`.
-  - **Bladebro** a besoin de Chrome/Chromium dans le conteneur : déclarer `chromium` (et `xvfb` pour le mode headful furtif) via `ZHERMEX_APT_PACKAGES`, avec `CHROME_PATH=/usr/bin/chromium` — voir la section dédiée ci-dessous.
+  - **Bladebro** dispose déjà de `chromium`, `xvfb`, `fonts-liberation` et `fonts-noto-color-emoji` pré-installés dans l'image (compatible `USER 1000:1000` sans `user: "0:0"`, avec `CHROME_PATH=/usr/bin/chromium` si requis par la config MCP).
 
 ### Installer des runtimes & outils supplémentaires (`mise.toml` / `ZHERMEX_TOOLS`)
 
@@ -79,9 +79,11 @@ Trois façons cumulables d'ajouter des outils (ex: `bun`, `node@22`, `jq`, `ripg
    docker exec zhermex uv tool install ruff
    ```
 
-### Installer des paquets système Debian (`ZHERMEX_APT_PACKAGES`)
+### Installer des paquets système Debian supplémentaires (`ZHERMEX_APT_PACKAGES`)
 
-Certains MCP ont besoin de binaires système — par exemple **`bladebro` réclame Chrome/Chromium**. Un paquet Debian ne s'installe pas sans root, or l'image tourne volontairement sous `zhermex` (UID 1000). L'entrypoint gère donc une **phase privilégiée opt-in** :
+Les paquets nécessaires au navigateur système (`chromium`, `xvfb`, `fonts-liberation`, `fonts-noto-color-emoji`) sont **déjà pré-installés dans l'image** — `bladebro` fonctionne donc directement sous `zhermex` (`1000:1000`) sans `user: "0:0"` ni `ZHERMEX_APT_PACKAGES`.
+
+Si un autre outil ou MCP réclame des paquets Debian supplémentaires (qui ne s'installent pas sans root), l'entrypoint propose une **phase privilégiée opt-in** :
 
 1. démarrer le conteneur en root (`user: "0:0"`) ;
 2. déclarer les paquets via `ZHERMEX_APT_PACKAGES` (espaces/virgules) ou `ZHERMEX_APT_PACKAGES_FILE` (un par ligne, `#` pour les commentaires) ;
@@ -90,12 +92,10 @@ Certains MCP ont besoin de binaires système — par exemple **`bladebro` récla
 ```yaml
 services:
   zhermex:
-    image: ghcr.io/zareix/zhermex:v0.2.3
+    image: ghcr.io/zareix/zhermex:latest
     user: "0:0"            # uniquement pour la phase d'installation (drop ensuite)
     environment:
-      # MCP bladebro : navigateur système + display virtuel pour le mode headful
-      ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation fonts-noto-color-emoji"
-      CHROME_PATH: /usr/bin/chromium
+      ZHERMEX_APT_PACKAGES: "ffmpeg poppler-utils"
 ```
 
 Variante fichier (monté en lecture seule) :
@@ -109,18 +109,15 @@ Variante fichier (monté en lecture seule) :
 
 ```text
 # apt-packages.txt
-# MCP bladebro
-chromium
-xvfb
-fonts-liberation
-fonts-noto-color-emoji
+ffmpeg
+poppler-utils
 ```
 
 > **Comportement** : l'installation n'est jouée qu'au démarrage du conteneur. Un marqueur dans la couche du conteneur évite de la rejouer sur un simple `restart` ; une recréation (mise à jour d'image) la rejoue automatiquement. Si le conteneur n'est pas lancé en root, la variable est ignorée avec un avertissement dans les logs. Pour des outils sans paquet système, préférer `mise` (non-root, ci-dessus — qui supporte nativement les backends `github:` pour les binaires natifs sans wrapper Node/bunx, et `npm:` pour les CLI/MCP JS).
 
 > **Mémoire runtime** : le binaire `zhermex` embarque `mimalloc` compilé avec `no_thp` (désactive les Transparent Huge Pages 2 MiB sur Linux), purge immédiatement les pages libérées (`purge_delay = 0`, surchargeable via `MIMALLOC_PURGE_DELAY`), force un `mi_collect(true)` à chaque passe de maintenance (5 min) et plafonne le runtime Tokio à 4 worker threads par défaut (surchargeable via `ZHERMEX_WORKER_THREADS`). Le conteneur positionne en complément `MALLOC_ARENA_MAX=2` pour limiter la rétention mémoire glibc de SQLite et des sous-processus.
 
-> **Alternative build-time** : pour figer les paquets dans une image, `dockerfile_inline` (Docker Compose v2.17+) reste possible :
+> **Alternative build-time** : pour figer des paquets supplémentaires dans une image, `dockerfile_inline` (Docker Compose v2.17+) reste possible :
 > ```yaml
 > services:
 >   zhermex:
@@ -128,7 +125,7 @@ fonts-noto-color-emoji
 >       dockerfile_inline: |
 >         FROM ghcr.io/zareix/zhermex:latest
 >         USER root
->         RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+>         RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
 >             && rm -rf /var/lib/apt/lists/*
 >         USER 1000:1000
 > ```

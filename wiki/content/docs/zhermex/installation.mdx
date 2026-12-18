@@ -11,7 +11,7 @@ Every `v*` tag automatically publishes:
 
 ## Docker Compose (Recommended)
 
-The container image runs non-root as user `zhermex` (`1000:1000`) with `tini` as PID 1, `uv` pre-installed for `execute_code`, and [`mise`](https://mise.jdx.dev) ready for adding extra runtimes without rebuilding the image.
+The container image runs non-root as user `zhermex` (`1000:1000`) with `tini` as PID 1, `uv` pre-installed for `execute_code`, `chromium` + `xvfb` (+ liberation/noto emoji fonts) pre-installed for browser MCPs such as `bladebro`, and [`mise`](https://mise.jdx.dev) ready for adding extra runtimes without rebuilding the image.
 
 ```yaml title="compose.yaml"
 services:
@@ -32,10 +32,11 @@ services:
       # ZHERMEX_LOG_FORMAT: json
       # Optional: runtimes/CLIs installed automatically via mise on startup
       # ZHERMEX_TOOLS: "bun@latest node@22 jq"
-      # Optional: Debian system packages (e.g. chromium for the bladebro MCP).
+      # Optional: extra Debian system packages (chromium, xvfb, fonts-liberation
+      # and fonts-noto-color-emoji are already pre-installed in the image).
       # Requires starting as root (user: "0:0"): the entrypoint installs packages
       # then drops privileges to UID 1000 before starting zhermex.
-      # ZHERMEX_APT_PACKAGES: "chromium xvfb fonts-liberation"
+      # ZHERMEX_APT_PACKAGES: "ffmpeg poppler-utils"
       # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
     # user: "0:0"  # required only for ZHERMEX_APT_PACKAGES(_FILE)
     volumes:
@@ -108,9 +109,11 @@ Because `mise` is bundled non-root inside the image (with caches in `/home/zherm
   </Tab>
 </Tabs>
 
-### Installing Debian system packages (`ZHERMEX_APT_PACKAGES`)
+### Installing extra Debian system packages (`ZHERMEX_APT_PACKAGES`)
 
-Some MCP servers require system binaries — for instance, **`bladebro` requires Chrome/Chromium**. Because installing Debian packages needs `root` while the Zhermex image intentionally runs as `zhermex` (`1000:1000`), the entrypoint provides an **opt-in privileged startup phase**:
+Browser packages (`chromium`, `xvfb`, `fonts-liberation`, and `fonts-noto-color-emoji`) are **already pre-installed in the image**, so MCP servers like `bladebro` work out of the box under `zhermex` (`1000:1000`) without `user: "0:0"` or `ZHERMEX_APT_PACKAGES`.
+
+If another tool requires extra Debian system packages (which need `root` to install while the Zhermex image runs as `zhermex` `1000:1000`), the entrypoint provides an **opt-in privileged startup phase**:
 
 1. Start the container as root (`user: "0:0"`).
 2. Declare packages via <EnvVar name="ZHERMEX_APT_PACKAGES" /> (space- or comma-separated) and/or <EnvVar name="ZHERMEX_APT_PACKAGES_FILE" /> (one package per line, `#` for comments).
@@ -124,9 +127,7 @@ Some MCP servers require system binaries — for instance, **`bladebro` requires
         image: ghcr.io/zareix/zhermex:latest
         user: '0:0' # only for the startup install phase (dropped afterwards)
         environment:
-          # bladebro MCP: system browser + virtual display for headful mode
-          ZHERMEX_APT_PACKAGES: 'chromium xvfb fonts-liberation fonts-noto-color-emoji'
-          CHROME_PATH: /usr/bin/chromium
+          ZHERMEX_APT_PACKAGES: 'ffmpeg poppler-utils'
     ```
 
   </Tab>
@@ -140,23 +141,20 @@ Some MCP servers require system binaries — for instance, **`bladebro` requires
         user: '0:0'
         environment:
           ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
-          CHROME_PATH: /usr/bin/chromium
         volumes:
           - zhermex_data:/data
           - ./apt-packages.txt:/data/apt-packages.txt:ro
     ```
 
     ```text title="apt-packages.txt"
-    # bladebro MCP
-    chromium
-    xvfb
-    fonts-liberation
-    fonts-noto-color-emoji
+    # extra tools
+    ffmpeg
+    poppler-utils
     ```
 
   </Tab>
   <Tab value="Build-time (dockerfile_inline)">
-    To bake packages into a custom image instead of installing at startup (Docker Compose v2.17+):
+    To bake extra packages into a custom image instead of installing at startup (Docker Compose v2.17+):
 
     ```yaml title="compose.yaml"
     services:
@@ -165,7 +163,7 @@ Some MCP servers require system binaries — for instance, **`bladebro` requires
           dockerfile_inline: |
             FROM ghcr.io/zareix/zhermex:latest
             USER root
-            RUN apt-get update && apt-get install -y --no-install-recommends chromium \
+            RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
                 && rm -rf /var/lib/apt/lists/*
             USER 1000:1000
     ```
