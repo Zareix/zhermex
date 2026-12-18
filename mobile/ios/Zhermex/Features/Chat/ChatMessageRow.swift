@@ -1,4 +1,3 @@
-import BotAvatarsKit
 import SwiftUI
 import UIKit
 import ZhermexCore
@@ -7,9 +6,9 @@ struct ChatMessageRow: View {
   let message: MessageRecord
   let toolResults: [String: ToolResultEntry]
   let streamStore: SessionStreamStore
-  let profile: ProfileRecord?
-  let isLatestAssistant: Bool
   let durationLabel: String?
+  var omitToolCalls = false
+  var omitThinking = false
   let onPreviewAttachment: (AttachmentPreviewItem) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
@@ -93,8 +92,8 @@ struct ChatMessageRow: View {
 
   @ViewBuilder
   private func assistantBlock(palette: ZhermexPalette) -> some View {
-    let thinkingParts = extractThinkingParts()
-    let toolCalls = extractToolCalls()
+    let thinkingParts = omitThinking ? [] : extractThinkingParts()
+    let toolCalls = omitToolCalls ? [] : extractToolCalls()
     let text = joinedTextParts()
     let attachments = attachmentsFromParts(message.parts)
     let embedUrls = extractEmbedUrls()
@@ -123,34 +122,14 @@ struct ChatMessageRow: View {
           }
         }
 
-        ForEach(toolCalls, id: \.id) { call in
-          if let result = toolResults[call.id] {
-            LocalCollapsibleBlock(
-              title: summarizeToolCall(name: call.name, arguments: call.arguments),
-              subtitle: result.isError ? "error" : "done",
-              statusColor: result.isError ? palette.error : palette.success
-            ) {
-              ToolIconView(
-                toolName: call.name,
-                color: result.isError ? palette.error : palette.textMuted
-              )
-            } content: {
-              ScrollView(.horizontal, showsIndicators: true) {
-                Text(formatToolBody(arguments: call.arguments, output: result.content))
-                  .font(.caption.monospaced())
-                  .foregroundStyle(palette.text)
-                  .textSelection(.enabled)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-              }
-            }
-          } else {
-            CommittedPendingToolRow(
-              store: streamStore,
-              callId: call.id,
-              name: call.name,
-              arguments: call.arguments
-            )
-          }
+        if !toolCalls.isEmpty {
+          ToolCallGroupView(
+            steps: toolCalls.map {
+              .toolCall(id: $0.id, name: $0.name, arguments: $0.arguments, live: nil)
+            },
+            toolResults: toolResults,
+            streamStore: streamStore
+          )
         }
 
         if !text.isEmpty {
@@ -182,17 +161,9 @@ struct ChatMessageRow: View {
         if durationLabel != nil || !text.isEmpty {
           HStack(spacing: 12) {
             if let durationLabel, !durationLabel.isEmpty {
-              HStack(spacing: 4) {
-                ZhermexBotAvatar(
-                  profile: profile,
-                  size: 14,
-                  state: .default,
-                  paused: !isLatestAssistant
-                )
-                Text(durationLabel)
-                  .font(.caption.monospacedDigit())
-                  .foregroundStyle(palette.textMuted)
-              }
+              Text(durationLabel)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(palette.textMuted)
             }
 
             if !text.isEmpty {
@@ -333,58 +304,6 @@ struct ChatMessageRow: View {
     message.parts.compactMap { part in
       if case .embedUrl(let value) = part, !value.isEmpty { return value }
       return nil
-    }
-  }
-}
-
-/// Renders a committed tool call whose `tool_result` is still streaming via `SessionStreamStore`.
-private struct CommittedPendingToolRow: View {
-  let store: SessionStreamStore
-  let callId: String
-  let name: String
-  let arguments: JSONValue
-
-  @Environment(\.colorScheme) private var colorScheme
-  @State private var expanded = false
-
-  var body: some View {
-    let palette = ZhermexPalette.forScheme(colorScheme)
-    let live = store.tool(for: callId)
-    let status = live?.status ?? .pending
-    let output = live?.output ?? ""
-
-    let statusColor: Color =
-      switch status {
-      case .error: palette.error
-      case .done: palette.success
-      case .running, .pending: palette.warning
-      }
-
-    CollapsibleBlock(
-      title: summarizeToolCall(name: name, arguments: arguments),
-      subtitle: status.rawValue,
-      statusColor: statusColor,
-      isExpanded: $expanded
-    ) {
-      if status == .running {
-        ZhermexThinkingOrb(stateName: orbStateForTool(name), size: 16)
-      } else {
-        ToolIconView(
-          toolName: name,
-          color: status == .error ? palette.error : palette.textMuted
-        )
-      }
-    } content: {
-      ScrollView(.horizontal, showsIndicators: true) {
-        Text(formatToolBody(arguments: arguments, output: output))
-          .font(.caption.monospaced())
-          .foregroundStyle(palette.text)
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }
-    .onChange(of: expanded) { _, isOpen in
-      store.setToolExpanded(callId, expanded: isOpen)
     }
   }
 }

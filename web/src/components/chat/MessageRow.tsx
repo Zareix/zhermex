@@ -12,7 +12,7 @@ import { type MessageRecord, type ProfileRecord } from "@/lib/api"
 import { type LiveToolCall } from "@/lib/stream"
 
 import { ReasoningTrace } from "./ReasoningTrace"
-import { ToolCallTrace } from "./ToolCallTrace"
+import { ToolCallGroupTrace, type ResolvedToolGroupStep } from "./ToolCallTrace"
 import { type TurnDuration, TurnDurationFooter } from "./TurnTimers"
 
 export const MessageRow = memo(function MessageRow({
@@ -20,6 +20,8 @@ export const MessageRow = memo(function MessageRow({
   toolResultMap,
   liveToolsById,
   isStickyUser = false,
+  omitToolCalls = false,
+  omitThinking = false,
   turnDuration,
   turnProfile,
   turnPaused = true,
@@ -28,6 +30,8 @@ export const MessageRow = memo(function MessageRow({
   toolResultMap: Map<string, { content: string; is_error: boolean }>
   liveToolsById?: Map<string, LiveToolCall>
   isStickyUser?: boolean
+  omitToolCalls?: boolean
+  omitThinking?: boolean
   turnDuration?: TurnDuration
   turnProfile?: Pick<ProfileRecord, "slug" | "avatar">
   turnPaused?: boolean
@@ -42,15 +46,17 @@ export const MessageRow = memo(function MessageRow({
   }
 
   const isUser = message.role === "user"
-  const thinking = message.parts
-    .filter((p) => p.type === "thinking")
-    .map((p) => p.text)
-    .join("\n")
+  const thinking = omitThinking
+    ? ""
+    : message.parts
+        .filter((p) => p.type === "thinking")
+        .map((p) => p.text)
+        .join("\n")
   const text = message.parts
     .filter((p) => p.type === "text")
     .map((p) => p.text)
     .join("\n")
-  const toolCalls = message.parts.filter((p) => p.type === "tool_call")
+  const toolCalls = omitToolCalls ? [] : message.parts.filter((p) => p.type === "tool_call")
   const attachmentParts = message.parts.filter(
     (p): p is Extract<typeof p, { type: "attachment" | "image_url" }> =>
       p.type === "attachment" || p.type === "image_url",
@@ -103,21 +109,22 @@ export const MessageRow = memo(function MessageRow({
       <Message align="start">
         <MessageContent>
           {thinking && <ReasoningTrace text={thinking} />}
-          {toolCalls.map((tc) => {
-            const res = toolResultMap.get(tc.id)
-            const live = res ? undefined : liveToolsById?.get(tc.id)
-            const status = res ? (res.is_error ? "error" : "done") : (live?.status ?? "running")
-            const output = res ? res.content : live?.output
-            return (
-              <ToolCallTrace
-                key={tc.id}
-                name={tc.name}
-                args={tc.arguments}
-                output={output}
-                status={status}
-              />
-            )
-          })}
+          {toolCalls.length > 0 && (
+            <ToolCallGroupTrace
+              steps={toolCalls.map<ResolvedToolGroupStep>((tc) => {
+                const res = toolResultMap.get(tc.id)
+                const live = res ? undefined : liveToolsById?.get(tc.id)
+                return {
+                  kind: "tool_call",
+                  id: tc.id,
+                  name: tc.name,
+                  args: tc.arguments,
+                  output: res ? res.content : live?.output,
+                  status: res ? (res.is_error ? "error" : "done") : (live?.status ?? "running"),
+                }
+              })}
+            />
+          )}
           {text && (
             <Bubble variant="ghost">
               <BubbleContent className="w-full">

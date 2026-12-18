@@ -209,4 +209,112 @@ struct ToolMetadataTests {
     )
     #expect(formatToolBody(arguments: .object([:]), output: "hello") == "Output:\nhello")
   }
+
+  @Test("Groups sequential tool-calling assistant turns and merges live uncommitted tools")
+  func groupsSequentialToolCallsInTimeline() {
+    let messages = [
+      makeMessage(id: "m1", role: .user, parts: [.text("plan routine")]),
+      makeMessage(
+        id: "m2",
+        role: .assistant,
+        parts: [
+          .thinking("checking workouts"),
+          .toolCall(
+            id: "tc_1",
+            name: "read_file",
+            arguments: .object(["path": .string("training/november-workouts.csv")])
+          )
+        ]
+      ),
+      makeMessage(
+        id: "m3",
+        role: .tool,
+        parts: [.toolResult(toolCallId: "tc_1", content: "csv", isError: false)]
+      ),
+      makeMessage(
+        id: "m4",
+        role: .assistant,
+        parts: [
+          .toolCall(id: "tc_2", name: "mcp__google_calendar__list", arguments: .object([:]))
+        ]
+      ),
+      makeMessage(
+        id: "m5",
+        role: .tool,
+        parts: [.toolResult(toolCallId: "tc_2", content: "events", isError: false)]
+      ),
+      makeMessage(id: "m6", role: .assistant, parts: [.text("Here is your plan.")])
+    ]
+
+    let result = buildChatTimeline(messages: messages)
+    #expect(result.items.count == 3)
+    #expect(result.items[0].id == "m1")
+    #expect(result.items[1].id == "tool-group-tc_1")
+    #expect(result.items[2].id == "m6")
+    if case .toolGroup(_, let steps, let toolCount, let lastMessageId) = result.items[1] {
+      #expect(toolCount == 2)
+      #expect(lastMessageId == "m4")
+      #expect(steps.count == 3)
+    } else {
+      Issue.record("Expected toolGroup at index 1")
+    }
+  }
+
+  @Test("Appends live uncommitted tools to open trailing tool group")
+  func appendsLiveToolsToTrailingGroup() {
+    let messages = [
+      makeMessage(
+        id: "m1",
+        role: .assistant,
+        parts: [.toolCall(id: "tc_1", name: "read_file", arguments: .object([:]))]
+      )
+    ]
+    let live = [
+      LiveToolCall(
+        id: "tc_2",
+        name: "web_search",
+        arguments: .object(["query": .string("running plan")]),
+        output: "",
+        status: .running
+      )
+    ]
+
+    let result = buildChatTimeline(
+      messages: messages,
+      liveUncommittedTools: live,
+      includeLiveTools: true
+    )
+    #expect(result.consumedLiveTools == true)
+    #expect(result.items.count == 1)
+    if case .toolGroup(let id, _, let toolCount, _) = result.items[0] {
+      #expect(id == "tool-group-tc_1")
+      #expect(toolCount == 2)
+    } else {
+      Issue.record("Expected merged toolGroup")
+    }
+  }
+
+  @Test("Summarizes tool groups and splits tool display parts")
+  func summarizesToolGroupsAndDisplayParts() {
+    #expect(
+      summarizeToolGroupNames(["read_file", "mcp__gcal__list", "mcp__gcal__schedule"])
+        == "Read a file and made 2 tool calls"
+    )
+    #expect(summarizeToolGroupNames(["read_file", "read_file"]) == "Read 2 files")
+    #expect(summarizeToolGroupNames(["mcp__a__x", "mcp__b__y"]) == "Used 2 tools")
+    #expect(summarizeToolGroupNames(["read_file", "write_file", "terminal"]) == "Used 3 tools")
+
+    let readParts = toolDisplayParts(
+      name: "read_file",
+      arguments: .object(["path": .string("training/november-workouts.csv")])
+    )
+    #expect(readParts == ToolDisplayParts(action: "Read file", detail: "training/november-workouts.csv"))
+
+    let mcpParts = toolDisplayParts(
+      name: "mcp__google_calendar__list_events",
+      arguments: .object(["range": .string("next week")])
+    )
+    #expect(mcpParts.action == "Google calendar")
+    #expect(mcpParts.detail == "list events · next week")
+  }
 }

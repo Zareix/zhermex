@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ZhermexCore
 
 struct DraftAttachment: Identifiable, Equatable {
@@ -37,7 +38,8 @@ struct ChatComposerView: View {
   let isRunning: Bool
   let isSending: Bool
   let canSend: Bool
-  let onTapAttach: () -> Void
+  let visionBlocked: Bool
+  let onSelectAttachment: (AttachmentPickerAction) -> Void
   let onTapModel: () -> Void
   let onRemoveAttachment: (String) -> Void
   let onPreviewAttachment: (DraftAttachment) -> Void
@@ -72,11 +74,40 @@ struct ChatComposerView: View {
           .padding(.vertical, 2)
 
         HStack(spacing: 8) {
-          Button(action: onTapAttach) {
+          Menu {
+            Button {
+              onSelectAttachment(.files)
+            } label: {
+              Label("Choose Files", systemImage: "folder")
+            }
+
+            Button {
+              onSelectAttachment(.photoLibrary)
+            } label: {
+              Label("Photo Library", systemImage: "photo.on.rectangle")
+            }
+            .disabled(visionBlocked)
+
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+              Button {
+                onSelectAttachment(.camera)
+              } label: {
+                Label("Take Photo", systemImage: "camera")
+              }
+              .disabled(visionBlocked)
+            }
+
+            Button {
+              onSelectAttachment(.pasteClipboard)
+            } label: {
+              Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+            }
+          } label: {
             Image(systemName: "plus")
               .font(.subheadline.weight(.semibold))
               .frame(width: 30, height: 30)
           }
+          .menuOrder(.fixed)
           .buttonStyle(.glass)
           .buttonBorderShape(.circle)
           .accessibilityLabel("Add attachment")

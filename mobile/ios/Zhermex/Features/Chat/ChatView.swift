@@ -1,3 +1,4 @@
+import BotAvatarsKit
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -18,7 +19,6 @@ struct ChatView: View {
   @State private var showSessionActions = false
   @State private var showModelPicker = false
   @State private var showSendChoice = false
-  @State private var showAttachmentPicker = false
   @State private var showPhotosPicker = false
   @State private var selectedPhotoItems: [PhotosPickerItem] = []
   @State private var showFileImporter = false
@@ -28,6 +28,7 @@ struct ChatView: View {
   @State private var isFollowingBottom = true
   @State private var isNearBottom = true
   @State private var isUserScrolling = false
+  @State private var viewportWidth: CGFloat = 0
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
@@ -60,7 +61,6 @@ struct ChatView: View {
           streamText: controller.streamStore.text,
           activeError: controller.error ?? controller.streamStore.error,
           durationLabel: cronOutputMessage.flatMap { controller.durationLabels[$0.id] },
-          profile: auth.activeProfile,
           onPreviewAttachment: { item in
             previewAttachment = item
           },
@@ -73,10 +73,28 @@ struct ChatView: View {
       }
     }
     .background(palette.background.ignoresSafeArea())
-    .navigationTitle(isSimplifiedCron ? "" : navTitle)
+    .background(InteractivePopGestureEnabler())
+    .onGeometryChange(for: CGFloat.self) {
+      $0.size.width
+    } action: {
+      viewportWidth = $0
+    }
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
+    .navigationBarBackButtonHidden(true)
     .toolbar(.hidden, for: .tabBar)
     .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        let trailingReserve: CGFloat = (isCron ? 144 : 92) + (controller.sessionId == nil ? -48 : 0)
+        let headerWidth = viewportWidth > 0 ? max(160, viewportWidth - trailingReserve) : nil
+        headerIdentityView(
+          title: isSimplifiedCron ? cleanCronTitle(controller.session?.title ?? navTitle) : navTitle,
+          palette: palette
+        )
+        .frame(width: headerWidth, alignment: .leading)
+      }
+      .sharedBackgroundVisibility(.hidden)
+
       if isCron {
         ToolbarItem(placement: .topBarTrailing) {
           Button {
@@ -99,7 +117,7 @@ struct ChatView: View {
           Button {
             showSessionActions = true
           } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
           }
           .accessibilityLabel("Session options")
         }
@@ -163,24 +181,6 @@ struct ChatView: View {
         }
       }
     }
-    .sheet(isPresented: $showAttachmentPicker) {
-      AttachmentPickerSheet(
-        supportsVision: controller.supportsVision,
-        hasVisionFallback: controller.hasVisionFallback,
-        hasClipboardContent: controller.hasClipboardAttachmentContent()
-      ) { action in
-        switch action {
-        case .photoLibrary:
-          showPhotosPicker = true
-        case .camera:
-          showCamera = true
-        case .files:
-          showFileImporter = true
-        case .pasteClipboard:
-          controller.pasteFromClipboard()
-        }
-      }
-    }
     .photosPicker(
       isPresented: $showPhotosPicker,
       selection: $selectedPhotoItems,
@@ -218,6 +218,41 @@ struct ChatView: View {
   }
 
   // MARK: - Subviews
+
+  @ViewBuilder
+  private func headerIdentityView(title: String, palette: ZhermexPalette) -> some View {
+    let profileName = auth.activeProfile?.displayName ?? "Zhermex"
+    let avatarState: BotAvatarState =
+      (controller.isRunActive || controller.streamStore.isRunning || controller.isSending)
+      ? .working
+      : .default
+
+    HStack(spacing: 10) {
+      ZhermexBotAvatar(
+        profile: auth.activeProfile,
+        size: 30,
+        state: avatarState,
+        paused: false
+      )
+
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(palette.text)
+          .lineLimit(1)
+          .truncationMode(.tail)
+        Text(profileName)
+          .font(.caption)
+          .foregroundStyle(palette.textMuted)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(title), \(profileName)")
+  }
 
   @ViewBuilder
   private func greetingView(palette: ZhermexPalette) -> some View {
@@ -262,7 +297,20 @@ struct ChatView: View {
             }
           }
 
-          if controller.messages.isEmpty && !controller.showLiveAssistant {
+          let uncommittedLiveTools = filterUncommittedLiveToolCalls(
+            controller.streamStore.toolCalls,
+            committedToolCallIds: controller.committedToolCallIds
+          )
+          let timeline = buildChatTimeline(
+            messages: controller.messages,
+            liveUncommittedTools: uncommittedLiveTools,
+            liveThinking: controller.streamStore.hasThinking && controller.streamStore.thinkingDone
+              ? controller.streamStore.fullThinkingText
+              : "",
+            includeLiveTools: controller.showLiveAssistant && controller.streamStore.text.isEmpty
+          )
+
+          if timeline.items.isEmpty && !controller.showLiveAssistant {
             VStack(spacing: 6) {
               Text(
                 controller.sessionId != nil
@@ -276,19 +324,38 @@ struct ChatView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 48)
           } else {
-            let lastAssistantId = controller.messages.last(where: { $0.role == .assistant })?.id
-            ForEach(controller.messages) { msg in
-              ChatMessageRow(
-                message: msg,
-                toolResults: controller.toolResults,
-                streamStore: controller.streamStore,
-                profile: auth.activeProfile,
-                isLatestAssistant: msg.id == lastAssistantId && !controller.streamStore.isRunning,
-                durationLabel: controller.durationLabels[msg.id],
-                onPreviewAttachment: { item in
-                  previewAttachment = item
+            ForEach(timeline.items) { item in
+              switch item {
+              case .message(_, let msg, let omitToolCalls, let omitThinking):
+                ChatMessageRow(
+                  message: msg,
+                  toolResults: controller.toolResults,
+                  streamStore: controller.streamStore,
+                  durationLabel: controller.durationLabels[msg.id],
+                  omitToolCalls: omitToolCalls,
+                  omitThinking: omitThinking,
+                  onPreviewAttachment: { previewItem in
+                    previewAttachment = previewItem
+                  }
+                )
+              case .toolGroup(_, let steps, _, let lastMessageId):
+                VStack(alignment: .leading, spacing: 6) {
+                  ToolCallGroupView(
+                    steps: steps,
+                    toolResults: controller.toolResults,
+                    streamStore: controller.streamStore
+                  )
+                  if let lastMessageId,
+                    let durationLabel = controller.durationLabels[lastMessageId],
+                    !durationLabel.isEmpty
+                  {
+                    Text(durationLabel)
+                      .font(.caption.monospacedDigit())
+                      .foregroundStyle(palette.textMuted)
+                      .padding(.top, 2)
+                  }
                 }
-              )
+              }
             }
           }
 
@@ -296,7 +363,8 @@ struct ChatView: View {
             ChatLiveTurnView(
               store: controller.streamStore,
               committedToolCallIds: controller.committedToolCallIds,
-              profile: auth.activeProfile
+              skipUncommittedTools: timeline.consumedLiveTools,
+              skipThinking: timeline.consumedLiveThinking
             )
           }
 
@@ -323,6 +391,7 @@ struct ChatView: View {
       }
       .defaultScrollAnchor(.bottom)
       .scrollDismissesKeyboard(.interactively)
+      .scrollEdgeEffectStyle(.soft, for: .top)
       .onScrollPhaseChange { _, newPhase in
         let userActive = newPhase == .interacting || newPhase == .decelerating
         isUserScrolling = userActive
@@ -468,9 +537,21 @@ struct ChatView: View {
         isRunning: controller.isRunActive,
         isSending: controller.isSending,
         canSend: controller.canSend,
-        onTapAttach: {
-          dismissKeyboard()
-          showAttachmentPicker = true
+        visionBlocked: controller.supportsVision == false && !controller.hasVisionFallback,
+        onSelectAttachment: { action in
+          switch action {
+          case .photoLibrary:
+            dismissKeyboard()
+            showPhotosPicker = true
+          case .camera:
+            dismissKeyboard()
+            showCamera = true
+          case .files:
+            dismissKeyboard()
+            showFileImporter = true
+          case .pasteClipboard:
+            controller.pasteFromClipboard()
+          }
         },
         onTapModel: {
           dismissKeyboard()
@@ -1345,6 +1426,85 @@ private struct SecretPromptCard: View {
       onResolved(request.requestId)
     } catch {
       errorMessage = formatNetworkError(error)
+    }
+  }
+}
+
+// MARK: - Interactive Swipe-Back Enabler
+
+/// Re-enables UIKit's interactive pop gestures when SwiftUI hides the navigation back button.
+private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
+  func makeCoordinator() -> Coordinator {
+    Coordinator()
+  }
+
+  func makeUIViewController(context: Context) -> EnablerViewController {
+    let controller = EnablerViewController()
+    controller.coordinator = context.coordinator
+    return controller
+  }
+
+  func updateUIViewController(_ uiViewController: EnablerViewController, context: Context) {
+    uiViewController.attachIfNeeded()
+  }
+
+  static func dismantleUIViewController(_ uiViewController: EnablerViewController, coordinator: Coordinator) {
+    coordinator.restore()
+  }
+
+  final class EnablerViewController: UIViewController {
+    weak var coordinator: Coordinator?
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      attachIfNeeded()
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+      super.didMove(toParent: parent)
+      attachIfNeeded()
+    }
+
+    func attachIfNeeded() {
+      guard let nav = navigationController else { return }
+      coordinator?.attach(to: nav)
+    }
+  }
+
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    private weak var navigationController: UINavigationController?
+    private weak var originalEdgeDelegate: (any UIGestureRecognizerDelegate)?
+    private weak var originalContentDelegate: (any UIGestureRecognizerDelegate)?
+
+    func attach(to nav: UINavigationController) {
+      if navigationController !== nav {
+        restore()
+        navigationController = nav
+        originalEdgeDelegate = nav.interactivePopGestureRecognizer?.delegate
+        originalContentDelegate = nav.interactiveContentPopGestureRecognizer?.delegate
+      }
+      nav.interactivePopGestureRecognizer?.isEnabled = true
+      nav.interactivePopGestureRecognizer?.delegate = self
+      nav.interactiveContentPopGestureRecognizer?.isEnabled = true
+      nav.interactiveContentPopGestureRecognizer?.delegate = self
+    }
+
+    func restore() {
+      guard let nav = navigationController else { return }
+      if nav.interactivePopGestureRecognizer?.delegate === self {
+        nav.interactivePopGestureRecognizer?.delegate = originalEdgeDelegate
+      }
+      if nav.interactiveContentPopGestureRecognizer?.delegate === self {
+        nav.interactiveContentPopGestureRecognizer?.delegate = originalContentDelegate
+      }
+      navigationController = nil
+      originalEdgeDelegate = nil
+      originalContentDelegate = nil
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard let nav = navigationController else { return false }
+      return nav.viewControllers.count > 1
     }
   }
 }

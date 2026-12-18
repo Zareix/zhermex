@@ -1,20 +1,22 @@
-import BotAvatarsKit
 import SwiftUI
 import ZhermexCore
 
 struct ChatLiveTurnView: View {
   let store: SessionStreamStore
   let committedToolCallIds: Set<String>
-  let profile: ProfileRecord?
+  var skipUncommittedTools = false
+  var skipThinking = false
 
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
-    let uncommittedTools = filterUncommittedLiveToolCalls(
+    let allUncommittedTools = filterUncommittedLiveToolCalls(
       store.toolCalls,
       committedToolCallIds: committedToolCallIds
     )
+    let uncommittedTools = skipUncommittedTools ? [] : allUncommittedTools
+    let showThinking = !skipThinking && store.hasThinking
     let isThinkingActive = store.isRunning && !store.thinkingDone
     let thinkingSubtitle: String? =
       (store.thinkingExpanded || store.thinkingDone) && store.thinkingChars > 0
@@ -22,7 +24,7 @@ struct ChatLiveTurnView: View {
       : nil
 
     VStack(alignment: .leading, spacing: 8) {
-      if store.hasThinking {
+      if showThinking {
         CollapsibleBlock(
           title: isThinkingActive ? "Thinking…" : "Thought",
           subtitle: thinkingSubtitle,
@@ -48,13 +50,19 @@ struct ChatLiveTurnView: View {
         }
       }
 
-      ForEach(uncommittedTools) { tool in
-        LiveToolCallRow(store: store, tool: tool)
+      if !uncommittedTools.isEmpty {
+        ToolCallGroupView(
+          steps: uncommittedTools.map {
+            .toolCall(id: $0.id, name: $0.name, arguments: $0.arguments, live: $0)
+          },
+          toolResults: [:],
+          streamStore: store
+        )
       }
 
       if !store.text.isEmpty {
         MarkdownContentView(markdown: store.text, streaming: store.isRunning)
-      } else if store.isRunning && !store.hasThinking && uncommittedTools.isEmpty {
+      } else if store.isRunning && !store.hasThinking && allUncommittedTools.isEmpty {
         HStack(spacing: 8) {
           ZhermexThinkingOrb(stateName: "thinking", size: 16)
           Text(store.activeModel.map { "Running (\($0))…" } ?? "Thinking…")
@@ -65,13 +73,10 @@ struct ChatLiveTurnView: View {
       }
 
       if store.isRunning, let rawStart = store.runStartedAt, let startedAt = parseISODate(rawStart) {
-        HStack(spacing: 5) {
-          ZhermexBotAvatar(profile: profile, size: 14, state: .working)
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            Text(formatElapsedSince(startedAt: startedAt, now: context.date))
-              .font(.caption.monospacedDigit())
-              .foregroundStyle(palette.textMuted)
-          }
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          Text(formatElapsedSince(startedAt: startedAt, now: context.date))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(palette.textMuted)
         }
         .padding(.top, 2)
       }
@@ -84,49 +89,5 @@ struct ChatLiveTurnView: View {
       return date
     }
     return try? Date(raw, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: false))
-  }
-}
-
-private struct LiveToolCallRow: View {
-  let store: SessionStreamStore
-  let tool: LiveToolCall
-
-  @Environment(\.colorScheme) private var colorScheme
-
-  var body: some View {
-    let palette = ZhermexPalette.forScheme(colorScheme)
-    let statusColor: Color =
-      switch tool.status {
-      case .error: palette.error
-      case .done: palette.success
-      case .running, .pending: palette.warning
-      }
-
-    CollapsibleBlock(
-      title: summarizeToolCall(name: tool.name, arguments: tool.arguments),
-      subtitle: tool.status.rawValue,
-      statusColor: statusColor,
-      isExpanded: Binding(
-        get: { store.isToolExpanded(tool.id) },
-        set: { store.setToolExpanded(tool.id, expanded: $0) }
-      )
-    ) {
-      if tool.status == .running {
-        ZhermexThinkingOrb(stateName: orbStateForTool(tool.name), size: 16)
-      } else {
-        ToolIconView(
-          toolName: tool.name,
-          color: tool.status == .error ? palette.error : palette.textMuted
-        )
-      }
-    } content: {
-      ScrollView(.horizontal, showsIndicators: true) {
-        Text(formatToolBody(arguments: tool.arguments, output: tool.output))
-          .font(.caption.monospaced())
-          .foregroundStyle(palette.text)
-          .textSelection(.enabled)
-          .frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }
   }
 }

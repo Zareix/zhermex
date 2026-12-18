@@ -1,4 +1,3 @@
-import BotAvatarsKit
 import SwiftUI
 import UIKit
 import ZhermexCore
@@ -12,7 +11,6 @@ struct CronResultView: View {
   let streamText: String
   let activeError: String?
   let durationLabel: String?
-  let profile: ProfileRecord?
   let onPreviewAttachment: (AttachmentPreviewItem) -> Void
   let onSwitchToThread: () -> Void
 
@@ -68,6 +66,7 @@ struct CronResultView: View {
       .padding(.top, 12)
       .padding(.bottom, 40)
     }
+    .scrollEdgeEffectStyle(.soft, for: .top)
     .sheet(isPresented: $showSelectText) {
       SelectTextSheet(text: text)
     }
@@ -217,17 +216,9 @@ struct CronResultView: View {
   private func footerSection(text: String, palette: ZhermexPalette) -> some View {
     HStack(spacing: 12) {
       if let durationLabel, !durationLabel.isEmpty, !isRunning {
-        HStack(spacing: 4) {
-          ZhermexBotAvatar(
-            profile: profile,
-            size: 14,
-            state: .default,
-            paused: true
-          )
-          Text(durationLabel)
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(palette.textMuted)
-        }
+        Text(durationLabel)
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(palette.textMuted)
       }
 
       if !text.isEmpty {

@@ -7,7 +7,7 @@ import {
 } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { Fragment, useEffect, useMemo, useRef, useState, useCallback } from "react"
+import { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import { ThinkingOrb } from "thinking-orbs"
 
 import { CompactionCheckpoint } from "@/components/chat/CompactionCheckpoint"
@@ -18,8 +18,8 @@ import { QueuedMessages } from "@/components/chat/QueuedMessages"
 import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
 import { SecretPromptBar } from "@/components/chat/SecretPromptCard"
 import { SessionInfoButton } from "@/components/chat/SessionInfoButton"
-import { ToolCallTrace } from "@/components/chat/ToolCallTrace"
-import { type TurnDuration, LiveTurnTimer } from "@/components/chat/TurnTimers"
+import { ToolCallGroupTrace, type ResolvedToolGroupStep } from "@/components/chat/ToolCallTrace"
+import { type TurnDuration, LiveTurnTimer, TurnDurationFooter } from "@/components/chat/TurnTimers"
 import { useDraftAttachments } from "@/components/chat/useDraftAttachments"
 import { UserMessageRail } from "@/components/chat/UserMessageRail"
 import { MarkdownMessage } from "@/components/MarkdownMessage"
@@ -28,7 +28,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription } from "@/components/ui/empty"
-import { Message, MessageContent } from "@/components/ui/message"
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -49,6 +49,7 @@ import {
   selectCronOutputMessage,
 } from "@/lib/cron-view"
 import { type LiveToolCall, useSessionStream } from "@/lib/stream"
+import { buildChatTimeline } from "@/lib/tool-groups"
 import { useProfiles } from "@/lib/useProfiles"
 
 function SessionChatInner({ sessionId }: { sessionId: string }) {
@@ -468,6 +469,33 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
     [detailQuery.data, configQuery.data, sessionModel],
   )
 
+  // A failed run (provider error, tool cap, …) is persisted in `runs` (column
+  // `runs.error` + `run_failed` event), so the banner survives reloads; offer
+  // retry (re-send the last user prompt as-is) or resume actions.
+  const failedRun = !isRunning && runs?.at(-1)?.status === "failed" ? runs.at(-1) : null
+  const timeline = useMemo(
+    () =>
+      buildChatTimeline({
+        messages,
+        compactionsAfterMessage,
+        liveUncommittedTools,
+        liveThinking: stream.thinking,
+        includeLiveTools: isRunning && !liveTurnRendered && !failedRun && !stream.text,
+      }),
+    [
+      messages,
+      compactionsAfterMessage,
+      liveUncommittedTools,
+      stream.thinking,
+      stream.text,
+      isRunning,
+      liveTurnRendered,
+      failedRun,
+    ],
+  )
+  const remainingLiveTools = timeline.consumedLiveTools ? [] : liveUncommittedTools
+  const remainingLiveThinking = timeline.consumedLiveThinking ? "" : stream.thinking
+
   if (detailQuery.isLoading) {
     return (
       <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-4 p-4 md:p-6">
@@ -495,10 +523,6 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
   // composer alert stays for send/steer failures only, to avoid duplicates.
   const displayError = sendError
 
-  // A failed run (provider error, tool cap, …) is persisted in `runs` (column
-  // `runs.error` + `run_failed` event), so the banner survives reloads; offer
-  // retry (re-send the last user prompt as-is) or resume actions.
-  const failedRun = !isRunning && runs?.at(-1)?.status === "failed" ? runs.at(-1) : null
   const session = detailQuery.data.session
   const cronSession = isCronSession(session)
   const cronViewMode: CronViewMode = !cronSession
@@ -568,40 +592,88 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
           <MessageScroller className="min-h-0 flex-1">
             <MessageScrollerViewport aria-label="Chat messages" className="px-4 md:px-6">
               <MessageScrollerContent className="mx-auto w-full max-w-3xl py-4 pb-8">
-                {messages.length === 0 && !isRunning ? (
+                {timeline.items.length === 0 && !isRunning ? (
                   <Empty className="border-0 py-12">
                     <EmptyDescription>Send a message to start this conversation.</EmptyDescription>
                   </Empty>
                 ) : (
-                  messages.map((msg) => {
-                    const checkpoints = compactionsAfterMessage.get(msg.id)
+                  timeline.items.map((item) => {
+                    if (item.kind === "compaction") {
+                      return (
+                        <CompactionCheckpoint
+                          key={item.id}
+                          compaction={item.compaction}
+                          summary={
+                            item.compaction.id === latestCompactionId
+                              ? detailQuery.data.session.summary
+                              : null
+                          }
+                        />
+                      )
+                    }
+
+                    if (item.kind === "tool_group") {
+                      const resolvedSteps: ResolvedToolGroupStep[] = item.steps.map((step) => {
+                        if (step.kind === "thinking") {
+                          return step
+                        }
+                        const res = toolResultMap.get(step.id)
+                        const live = res ? undefined : (step.live ?? liveToolsById.get(step.id))
+                        return {
+                          kind: "tool_call",
+                          id: step.id,
+                          name: step.name,
+                          args: step.arguments,
+                          output: res ? res.content : live?.output,
+                          status: res
+                            ? res.is_error
+                              ? "error"
+                              : "done"
+                            : (live?.status ?? "running"),
+                        }
+                      })
+                      const groupDuration = item.lastMessageId
+                        ? turnDurationByMessageId.get(item.lastMessageId)
+                        : undefined
+                      return (
+                        <MessageScrollerItem key={item.id} messageId={item.id}>
+                          <Message align="start">
+                            <MessageContent>
+                              <ToolCallGroupTrace steps={resolvedSteps} />
+                              {groupDuration && (
+                                <MessageFooter className="gap-1 tabular-nums">
+                                  <TurnDurationFooter
+                                    duration={groupDuration}
+                                    profile={turnProfile}
+                                    paused={item.lastMessageId !== lastAssistantMessageId}
+                                  />
+                                </MessageFooter>
+                              )}
+                            </MessageContent>
+                          </Message>
+                        </MessageScrollerItem>
+                      )
+                    }
+
+                    const msg = item.message
                     const hasPendingToolCall =
+                      !item.omitToolCalls &&
                       liveToolsById.size > 0 &&
                       msg.role === "assistant" &&
                       msg.parts.some((p) => p.type === "tool_call" && !toolResultMap.has(p.id))
                     return (
-                      <Fragment key={msg.id}>
-                        <MessageRow
-                          message={msg}
-                          toolResultMap={toolResultMap}
-                          liveToolsById={hasPendingToolCall ? liveToolsById : undefined}
-                          isStickyUser={msg.id === lastUserMessageId}
-                          turnDuration={turnDurationByMessageId.get(msg.id)}
-                          turnProfile={turnProfile}
-                          turnPaused={msg.id !== lastAssistantMessageId}
-                        />
-                        {checkpoints?.map((compaction) => (
-                          <CompactionCheckpoint
-                            key={compaction.id}
-                            compaction={compaction}
-                            summary={
-                              compaction.id === latestCompactionId
-                                ? detailQuery.data.session.summary
-                                : null
-                            }
-                          />
-                        ))}
-                      </Fragment>
+                      <MessageRow
+                        key={msg.id}
+                        message={msg}
+                        toolResultMap={toolResultMap}
+                        liveToolsById={hasPendingToolCall ? liveToolsById : undefined}
+                        isStickyUser={msg.id === lastUserMessageId}
+                        omitToolCalls={item.omitToolCalls}
+                        omitThinking={item.omitThinking}
+                        turnDuration={turnDurationByMessageId.get(msg.id)}
+                        turnProfile={turnProfile}
+                        turnPaused={msg.id !== lastAssistantMessageId}
+                      />
                     )
                   })
                 )}
@@ -649,16 +721,21 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                   >
                     <Message align="start">
                       <MessageContent>
-                        {stream.thinking && <ReasoningTrace text={stream.thinking} streaming />}
-                        {liveUncommittedTools.map((tc) => (
-                          <ToolCallTrace
-                            key={tc.id}
-                            name={tc.name}
-                            args={tc.arguments}
-                            output={tc.output}
-                            status={tc.status}
+                        {remainingLiveThinking && (
+                          <ReasoningTrace text={remainingLiveThinking} streaming />
+                        )}
+                        {remainingLiveTools.length > 0 && (
+                          <ToolCallGroupTrace
+                            steps={remainingLiveTools.map<ResolvedToolGroupStep>((tc) => ({
+                              kind: "tool_call",
+                              id: tc.id,
+                              name: tc.name,
+                              args: tc.arguments,
+                              output: tc.output,
+                              status: tc.status,
+                            }))}
                           />
-                        ))}
+                        )}
                         {!stream.thinking && !stream.text && liveUncommittedTools.length === 0 && (
                           <Trace>
                             <TraceLine status="running">

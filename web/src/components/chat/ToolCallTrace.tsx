@@ -2,6 +2,7 @@ import {
   BellIcon,
   BookOpenIcon,
   BrainIcon,
+  CheckCircleIcon,
   ClockIcon,
   CodeIcon,
   EyeIcon,
@@ -13,21 +14,25 @@ import {
   MagnifyingGlassIcon,
   PlugsConnectedIcon,
   TerminalIcon,
+  WarningCircleIcon,
   WrenchIcon,
 } from "@phosphor-icons/react"
 import { useMemo } from "react"
 import { ThinkingOrb, type OrbState } from "thinking-orbs"
 
+import { ReasoningTraceItem } from "@/components/chat/ReasoningTrace"
 import { HighlightedCodeBlock } from "@/components/MarkdownMessage"
 import {
   Trace,
   TraceCollapsible,
   TraceCollapsibleContent,
   TraceCollapsibleTrigger,
+  TraceDescription,
   TraceIcon,
   TraceLine,
   TraceTitle,
 } from "@/components/ui/trace"
+import { summarizeToolGroupNames } from "@/lib/tool-groups"
 
 function toolIconFor(name: string) {
   switch (name) {
@@ -169,7 +174,24 @@ function summarizeToolCall(name: string, args: unknown): string {
   }
 }
 
-export function ToolCallTrace({
+export type ToolCallStatus = "running" | "done" | "error"
+
+export type ResolvedToolGroupStep =
+  | {
+      kind: "thinking"
+      id: string
+      text: string
+    }
+  | {
+      kind: "tool_call"
+      id: string
+      name: string
+      args: unknown
+      output?: string
+      status?: ToolCallStatus
+    }
+
+export function ToolCallTraceItem({
   name,
   args,
   output,
@@ -178,7 +200,7 @@ export function ToolCallTrace({
   name: string
   args: unknown
   output?: string
-  status?: "running" | "done" | "error"
+  status?: ToolCallStatus
 }) {
   const formattedArgs = useMemo(() => {
     try {
@@ -191,39 +213,153 @@ export function ToolCallTrace({
   const traceStatus = status === "running" ? "running" : status === "error" ? "error" : undefined
 
   return (
+    <TraceCollapsible defaultOpen={false}>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={traceStatus}>
+          <TraceIcon>
+            {status === "running" ? (
+              <ThinkingOrb state={orbStateFor(name)} size={20} />
+            ) : (
+              toolIconFor(name)
+            )}
+          </TraceIcon>
+          <TraceTitle>{summarizeToolCall(name, args)}</TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="space-y-2">
+        <HighlightedCodeBlock
+          code={formattedArgs}
+          language="json"
+          title={`${name} · input`}
+          wrap
+          contentClassName="max-h-48"
+        />
+        {output !== undefined && output.length > 0 && (
+          <HighlightedCodeBlock
+            code={output}
+            language="ansi"
+            title={status === "error" ? "error" : "output"}
+            variant={status === "error" ? "destructive" : "default"}
+            wrap
+            isIncomplete={status === "running"}
+            contentClassName="max-h-64"
+          />
+        )}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
+}
+
+export function ToolCallTrace({
+  name,
+  args,
+  output,
+  status,
+}: {
+  name: string
+  args: unknown
+  output?: string
+  status?: ToolCallStatus
+}) {
+  return (
+    <Trace>
+      <ToolCallTraceItem name={name} args={args} output={output} status={status} />
+    </Trace>
+  )
+}
+
+/**
+ * Chain-of-thought style collapsible group built on shadcn/ui's `Trace` primitives.
+ * Single-tool groups render flat without a redundant wrapper; 2+ tools fold under
+ * a single collapsed-by-default summary line.
+ */
+export function ToolCallGroupTrace({ steps }: { steps: ResolvedToolGroupStep[] }) {
+  const toolSteps = useMemo(
+    () =>
+      steps.filter(
+        (s): s is Extract<ResolvedToolGroupStep, { kind: "tool_call" }> => s.kind === "tool_call",
+      ),
+    [steps],
+  )
+
+  if (toolSteps.length <= 1) {
+    return (
+      <Trace>
+        {steps.map((step) =>
+          step.kind === "thinking" ? (
+            <ReasoningTraceItem key={step.id} text={step.text} />
+          ) : (
+            <ToolCallTraceItem
+              key={step.id}
+              name={step.name}
+              args={step.args}
+              output={step.output}
+              status={step.status}
+            />
+          ),
+        )}
+      </Trace>
+    )
+  }
+
+  const runningTools = toolSteps.filter((t) => t.status === "running")
+  const errorCount = toolSteps.filter((t) => t.status === "error").length
+  const completedCount = toolSteps.length - runningTools.length
+  const isRunning = runningTools.length > 0
+  const activeTool = runningTools.at(-1)
+
+  const groupStatus: "running" | "error" | undefined = isRunning
+    ? "running"
+    : errorCount > 0
+      ? "error"
+      : undefined
+
+  const title = isRunning
+    ? runningTools.length === 1 && activeTool
+      ? summarizeToolCall(activeTool.name, activeTool.args)
+      : `Running ${runningTools.length} tools`
+    : summarizeToolGroupNames(toolSteps.map((t) => t.name))
+
+  const description = isRunning
+    ? `${completedCount}/${toolSteps.length} tools`
+    : errorCount > 0
+      ? `${errorCount} failed`
+      : undefined
+
+  return (
     <Trace>
       <TraceCollapsible defaultOpen={false}>
         <TraceCollapsibleTrigger>
-          <TraceLine status={traceStatus}>
+          <TraceLine status={groupStatus}>
             <TraceIcon>
-              {status === "running" ? (
-                <ThinkingOrb state={orbStateFor(name)} size={20} />
+              {isRunning && activeTool ? (
+                <ThinkingOrb state={orbStateFor(activeTool.name)} size={20} />
+              ) : errorCount > 0 ? (
+                <WarningCircleIcon />
               ) : (
-                toolIconFor(name)
+                <CheckCircleIcon />
               )}
             </TraceIcon>
-            <TraceTitle>{summarizeToolCall(name, args)}</TraceTitle>
+            <TraceTitle>{title}</TraceTitle>
+            {description && <TraceDescription>{description}</TraceDescription>}
           </TraceLine>
         </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent className="space-y-2">
-          <HighlightedCodeBlock
-            code={formattedArgs}
-            language="json"
-            title={`${name} · input`}
-            wrap
-            contentClassName="max-h-48"
-          />
-          {output !== undefined && output.length > 0 && (
-            <HighlightedCodeBlock
-              code={output}
-              language="ansi"
-              title={status === "error" ? "error" : "output"}
-              variant={status === "error" ? "destructive" : "default"}
-              wrap
-              isIncomplete={status === "running"}
-              contentClassName="max-h-64"
-            />
-          )}
+        <TraceCollapsibleContent keepMounted>
+          <Trace>
+            {steps.map((step) =>
+              step.kind === "thinking" ? (
+                <ReasoningTraceItem key={step.id} text={step.text} />
+              ) : (
+                <ToolCallTraceItem
+                  key={step.id}
+                  name={step.name}
+                  args={step.args}
+                  output={step.output}
+                  status={step.status}
+                />
+              ),
+            )}
+          </Trace>
         </TraceCollapsibleContent>
       </TraceCollapsible>
     </Trace>

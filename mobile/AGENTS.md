@@ -8,7 +8,7 @@ Native iOS 26+ SwiftUI client written in Swift 6 (`SWIFT_DEFAULT_ACTOR_ISOLATION
 - `ThinkingOrbsKit` & `BotAvatarsKit` — Remote SwiftPM products from `https://github.com/Jakubantalik/Libraries.dev` (branch `main`).
 - `ios/Zhermex.xcodeproj` — Xcode project using `PBXFileSystemSynchronizedRootGroup` on `ios/Zhermex/` (any `.swift` file added under `ios/Zhermex/` is picked up automatically).
 - `ios/Zhermex/App/` — `@main ZhermexApp`, `AuthStore`, `AppRouter`, `Theme` (Stone Light/Dark/System palette).
-- `ios/Zhermex/Components/` — Shared SwiftUI components (`MarkdownContentView`, `SelectTextSheet`, `MermaidDiagramView`, `MathContentView`, `HtmlAttachmentView`, `CollapsibleBlock`, `GlassButton`, `ZhermexBotAvatar`, `ZhermexThinkingOrb`, `RemoteAttachmentImage`, `ToolIconView`).
+- `ios/Zhermex/Components/` — Shared SwiftUI components (`MarkdownContentView`, `SelectTextSheet`, `MermaidDiagramView`, `MathContentView`, `HtmlAttachmentView`, `CollapsibleBlock`, `ToolCallGroupView`, `GlassButton`, `ZhermexBotAvatar`, `ZhermexThinkingOrb`, `RemoteAttachmentImage`, `ToolIconView`).
 - `ios/Zhermex/Resources/` — Offline self-contained HTML renderers (`mermaid-renderer.html` powered by `pele`, `math-renderer.html` powered by `katex` with inlined `.woff2` fonts), regenerated from workspace `node_modules` via `bun mobile/scripts/build-renderers.mjs`.
 - `ios/Zhermex/Features/` — `Auth/`, `Chat/`, `Crons/`, `Settings/` views & sheets.
 - `ios/Zhermex/Intents/` — Siri Shortcuts / App Intents (`AskZhermexIntent`, `OpenNewChatIntent`, `OpenSessionIntent`).
