@@ -110,22 +110,30 @@ private struct RunTimerView: View {
 }
 
 private func phaseLabel(_ state: RunActivityAttributes.ContentState) -> String {
-  switch state.phase {
+  phaseLabel(phase: state.phase, activeTool: state.activeTool, finalState: state.finalState)
+}
+
+private func phaseLabel(
+  phase: RunActivityPhase,
+  activeTool: String? = nil,
+  finalState: String? = nil
+) -> String {
+  switch phase {
   case .thinking:
     return "Thinking…"
   case .tool:
-    if let tool = state.activeTool, !tool.isEmpty {
-      return tool
+    if let activeTool, !activeTool.isEmpty {
+      return activeTool
     }
     return "Using tools…"
   case .streaming:
     return "Writing response…"
   case .completed:
-    return state.finalState ?? "Completed"
+    return finalState ?? "Completed"
   case .failed:
-    return state.finalState ?? "Failed"
+    return finalState ?? "Failed"
   case .cancelled:
-    return state.finalState ?? "Cancelled"
+    return finalState ?? "Cancelled"
   }
 }
 
