@@ -117,9 +117,9 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | Événement | Niveau | Champs spécifiques |
 | --- | --- | --- |
 | `config.patched` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `scope` (`global` \| `profile`), `changed_keys` (liste triée de chemins de clés séparés par `,`), `backup_path`, `actor` (`api` \| `tool`) |
-| `skill.created` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`) |
-| `skill.updated` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`) |
-| `skill.deleted` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`) |
+| `skill.created` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`), `source` (`proactive` \| `requested`), `size_bytes` |
+| `skill.updated` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`), `source` (`proactive` \| `requested`), `size_bytes` |
+| `skill.deleted` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`), `source` (`proactive` \| `requested`), `size_bytes` |
 | `memory.updated` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `target` (`memory` \| `user` \| `soul`), `chars`, `actor` (`api` \| `tool`) |
 
 ### Stockage & Maintenance SQLite

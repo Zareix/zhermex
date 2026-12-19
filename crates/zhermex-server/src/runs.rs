@@ -2778,6 +2778,7 @@ fn is_serial_tool(name: &str) -> bool {
             | "session_manage"
             | "request_secret"
             | "secret_manage"
+            | "skill_manage"
     )
 }
 

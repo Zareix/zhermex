@@ -140,7 +140,7 @@ $ZHERMEX_HOME/
         ├── SOUL.md              # Personnalite & directives permanentes
         ├── MEMORY.md            # Memoire long terme curate par l'agent (injectee)
         ├── USER.md              # Preferences & contexte utilisateur (injectee)
-        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/, catégories en sous-dossiers)
+        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/, catégories en sous-dossiers, backups dans .backups/)
         ├── uploads/             # Pièces jointes chat isolées par profil (UUIDv7, nettoyées à la suppression de session)
         ├── workspace/           # CWD par defaut pour terminal et execute_code
         ├── state.db             # SQLite (WAL + FTS5): sessions, messages, attachments, runs, events, crons
@@ -308,7 +308,7 @@ pub trait Notifier: Send + Sync {
 | **Mémoire** | `memory_read` | Lecture de `MEMORY.md`, `USER.md` ou `SOUL.md`. |
 | | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères. |
 | **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |
-| | `skill_manage` | Création, édition, patch ou suppression d'un skill + rafraîchissement index. |
+| | `skill_manage` | Création/patch autorisés proactivement (max 3/run, frontmatter + taille validés, secrets refusés, backup avant écrasement, `create` refusé sur slug existant), suppression avec confirmation + rafraîchissement index. |
 | **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`. |
 | **Sessions** | `session_search` | Recherche FTS5 dans les anciennes sessions du profil. |
 | | `session_read` | Lecture des messages d'une session passée. |

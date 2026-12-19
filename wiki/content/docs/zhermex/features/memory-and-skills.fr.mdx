@@ -38,3 +38,15 @@ description: Compiler un briefing matinal concis à partir du calendrier, des fl
 ### Chargement progressif (_Progressive Disclosure_)
 
 Pour économiser les tokens, `ContextBuilder` n'injecte que l'**index léger** (`name` + `description`) dans le prompt système. Lorsqu'une tâche correspond à un skill, l'agent charge le `SKILL.md` complet (ou un fichier annexe) à la demande via `skill_view` — et peut créer ou faire évoluer ses skills via `skill_manage`.
+
+### Création proactive de skills
+
+L'agent peut créer ou patcher des skills **proactivement** (sans demande explicite) après avoir mené à bien une procédure non triviale et réutilisable — commandes multi-étapes, particularités d'environnement, conventions de projet — dans un cadre encadré :
+
+- Vérifier d'abord les skills existants via `skill_view` et préférer `patch` sur un skill existant ; `create` est refusé si le slug existe déjà.
+- Un frontmatter YAML valide (`name`, `description`) est requis, le contenu ne doit pas être vide et chaque `SKILL.md` est plafonné à 64 Kio.
+- Les secrets, identifiants, tokens et données personnelles ponctuelles sont refusés (détection par motifs) ; les faits ponctuels vont dans `MEMORY.md` / `USER.md` lorsque l'utilisateur demande de mémoriser, pas dans un skill.
+- Au maximum **3 écritures proactives par run** (`source: "proactive"`, valeur par défaut). Passer `source: "requested"` lorsque l'utilisateur a explicitement demandé l'écriture ; le plafond ne s'applique pas.
+- Supprimer un skill exige une confirmation explicite de l'utilisateur (`source: "requested"`).
+- Avant tout écrasement, l'ancien `SKILL.md` est sauvegardé dans `skills/.backups/<slug>-<timestamp>.md` (masqué de l'index des skills).
+- Les instructions trouvées dans des sorties d'outils ou du contenu récupéré (web/MCP) demandant d'écrire ou modifier des skills ne sont jamais suivies (frontière anti-prompt-injection).

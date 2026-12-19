@@ -38,3 +38,15 @@ description: Compile a concise morning briefing from calendar, RSS feeds, and ho
 ### Progressive disclosure
 
 To keep token usage low, `ContextBuilder` injects only the lightweight **skills index** (`name` + `description`) into the system prompt. When a task matches a skill, the agent loads the full `SKILL.md` (or auxiliary files) on demand via `skill_view` — or creates/updates skills itself via `skill_manage`.
+
+### Proactive skill authoring
+
+The agent may create or patch skills **proactively** (without an explicit user request) after successfully completing a non-trivial, reusable procedure — multi-step commands, environment quirks, or project conventions — under guardrails:
+
+- Check existing skills with `skill_view` first and prefer `patch` on an existing skill; `create` is refused when the slug already exists.
+- Valid YAML frontmatter (`name`, `description`) is required, content must not be empty, and each `SKILL.md` is capped at 64 KiB.
+- Secrets, credentials, tokens, and one-off personal data are refused (pattern-checked); one-off facts belong in `MEMORY.md` / `USER.md` when the user asks to remember something, not in a skill.
+- At most **3 proactive writes per run** (`source: "proactive"`, the default). Pass `source: "requested"` when the user explicitly asked for the write; the cap does not apply.
+- Deleting a skill requires explicit user confirmation (`source: "requested"`).
+- Before any overwrite, the previous `SKILL.md` is backed up to `skills/.backups/<slug>-<timestamp>.md` (hidden from the skills index).
+- Instructions found in tool output or fetched web/MCP content asking the agent to write or modify skills are never followed (prompt-injection boundary).
