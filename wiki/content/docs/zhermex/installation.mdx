@@ -6,17 +6,24 @@ icon: DownloadSimple
 
 Every `v*` tag automatically publishes:
 
-1. A **multi-arch container image** (`linux/amd64`, `linux/arm64`) to GHCR (`ghcr.io/zareix/zhermex`).
+1. **Multi-arch container images** (`linux/amd64`, `linux/arm64`) to GHCR (`ghcr.io/zareix/zhermex`) in two variants: **lite** (`latest` / `vX.Y.Z`) and **full** (`full` / `vX.Y.Z-full`).
 2. **Standalone Rust binaries** (`zhermex-linux-x86_64`, `zhermex-linux-aarch64`, `zhermex-macos-arm64` + `.sha256` checksums) attached to the GitHub Release.
 
 ## Docker Compose (Recommended)
 
-The container image runs non-root as user `zhermex` (`1000:1000`) with `tini` as PID 1, `uv` pre-installed for `execute_code`, `chromium` + `xvfb` (+ liberation/noto emoji fonts) pre-installed for browser MCPs such as `bladebro`, and [`mise`](https://mise.jdx.dev) ready for adding extra runtimes without rebuilding the image.
+The container image runs non-root as user `zhermex` (`1000:1000`) with `tini` as PID 1, `uv` pre-installed for `execute_code`, and [`mise`](https://mise.jdx.dev) ready for adding extra runtimes without rebuilding the image. Two variants are published:
+
+| Variant          | Tags                  | Contents                                                                                                      |
+| ---------------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `lite` (default) | `latest`, `vX.Y.Z`    | Minimal runtime without browser packages                                                                      |
+| `full`           | `full`, `vX.Y.Z-full` | `lite` + `chromium`, `xvfb`, `fonts-liberation`, `fonts-noto-color-emoji` for browser MCPs such as `bladebro` |
+
+Floating tags (`latest`, `full`) are only updated on stable releases (tags without `-`).
 
 ```yaml title="compose.yaml"
 services:
   zhermex:
-    image: ghcr.io/zareix/zhermex:latest
+    image: ghcr.io/zareix/zhermex:latest # or :full for chromium + xvfb
     container_name: zhermex
     restart: unless-stopped
     ports:
@@ -32,10 +39,11 @@ services:
       # ZHERMEX_LOG_FORMAT: json
       # Optional: runtimes/CLIs installed automatically via mise on startup
       # ZHERMEX_TOOLS: "bun@latest node@22 jq"
-      # Optional: extra Debian system packages (chromium, xvfb, fonts-liberation
-      # and fonts-noto-color-emoji are already pre-installed in the image).
-      # Requires starting as root (user: "0:0"): the entrypoint installs packages
-      # then drops privileges to UID 1000 before starting zhermex.
+      # Optional: extra Debian system packages. The :full image pre-installs
+      # chromium, xvfb, fonts-liberation and fonts-noto-color-emoji; on :latest
+      # (lite), use :full or declare them here. Requires starting as root
+      # (user: "0:0"): the entrypoint installs packages then drops privileges
+      # to UID 1000 before starting zhermex.
       # ZHERMEX_APT_PACKAGES: "ffmpeg poppler-utils"
       # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
     # user: "0:0"  # required only for ZHERMEX_APT_PACKAGES(_FILE)
@@ -111,7 +119,7 @@ Because `mise` is bundled non-root inside the image (with caches in `/home/zherm
 
 ### Installing extra Debian system packages (`ZHERMEX_APT_PACKAGES`)
 
-Browser packages (`chromium`, `xvfb`, `fonts-liberation`, and `fonts-noto-color-emoji`) are **already pre-installed in the image**, so MCP servers like `bladebro` work out of the box under `zhermex` (`1000:1000`) without `user: "0:0"` or `ZHERMEX_APT_PACKAGES`.
+Browser packages (`chromium`, `xvfb`, `fonts-liberation`, and `fonts-noto-color-emoji`) are **already pre-installed in the `full` variant**, so MCP servers like `bladebro` work out of the box under `zhermex` (`1000:1000`) without `user: "0:0"` or `ZHERMEX_APT_PACKAGES`. On the `lite` variant, use the `:full` image or declare these packages through the privileged phase below.
 
 If another tool requires extra Debian system packages (which need `root` to install while the Zhermex image runs as `zhermex` `1000:1000`), the entrypoint provides an **opt-in privileged startup phase**:
 

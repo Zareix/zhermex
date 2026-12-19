@@ -8,7 +8,7 @@ on:
 
 jobs:
   docker:
-    name: Docker
+    name: Docker (lite)
     if: github.event_name == 'push'
     permissions:
       contents: read
@@ -17,6 +17,24 @@ jobs:
     uses: zareix/gh-actions/.github/workflows/docker.yml@main
     with:
       tag: ${{ github.ref_name }}
+      target: runner-lite
+      digest-prefix: digests-lite
+      push-image: true
+
+  docker-full:
+    name: Docker (full)
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: zareix/gh-actions/.github/workflows/docker.yml@main
+    with:
+      tag: ${{ github.ref_name }}
+      target: runner-full
+      tag-suffix: "-full"
+      floating-tag: full
+      digest-prefix: digests-full
       push-image: true
 
   binaries:
@@ -231,6 +249,7 @@ jobs:
     if: github.event_name == 'push'
     needs:
       - docker
+      - docker-full
       - package-assets
     permissions:
       contents: write

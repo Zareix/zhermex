@@ -36,6 +36,8 @@ docker compose up -d
 
 Open `http://localhost:8787` to create the initial admin account (or pass `ZHERMEX_ADMIN_USER` and `ZHERMEX_ADMIN_PASSWORD` in `.env`).
 
+Two image variants are published to GHCR: `ghcr.io/zareix/zhermex:latest` (also `:vX.Y.Z`) is the lightweight **lite** image, while `ghcr.io/zareix/zhermex:full` (also `:vX.Y.Z-full`) adds `chromium`, `xvfb`, `fonts-liberation` and `fonts-noto-color-emoji` for browser MCPs such as `bladebro`.
+
 ### Standalone binary
 
 Prebuilt binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) are attached to every [GitHub Release](https://github.com/Zareix/zhermex/releases):

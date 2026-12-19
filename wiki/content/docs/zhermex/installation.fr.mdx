@@ -6,17 +6,24 @@ icon: DownloadSimple
 
 Sur chaque tag `v*`, la CI publie automatiquement :
 
-1. Une **image conteneur multi-arch** (`linux/amd64`, `linux/arm64`) sur GHCR (`ghcr.io/zareix/zhermex`).
+1. Des **images conteneur multi-arch** (`linux/amd64`, `linux/arm64`) sur GHCR (`ghcr.io/zareix/zhermex`) en deux variantes : **lite** (`latest` / `vX.Y.Z`) et **full** (`full` / `vX.Y.Z-full`).
 2. Des **binaires Rust autonomes** (`zhermex-linux-x86_64`, `zhermex-linux-aarch64`, `zhermex-macos-arm64` + `.sha256`) attachés à la GitHub Release.
 
 ## Docker Compose (Recommandé)
 
-L'image tourne sous l'utilisateur non-root `zhermex` (`1000:1000`) avec `tini` en PID 1, `uv` pré-installé pour `execute_code`, `chromium` + `xvfb` (+ polices Liberation et Noto Emoji) pré-installés pour les MCP navigateur comme `bladebro`, et [`mise`](https://mise.jdx.dev) intégré pour ajouter des runtimes sans rebuilder l'image.
+L'image tourne sous l'utilisateur non-root `zhermex` (`1000:1000`) avec `tini` en PID 1, `uv` pré-installé pour `execute_code`, et [`mise`](https://mise.jdx.dev) intégré pour ajouter des runtimes sans rebuilder l'image. Deux variantes sont publiées :
+
+| Variante        | Tags                  | Contenu                                                                                                            |
+| --------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `lite` (défaut) | `latest`, `vX.Y.Z`    | Runtime minimal sans navigateur système                                                                            |
+| `full`          | `full`, `vX.Y.Z-full` | `lite` + `chromium`, `xvfb`, `fonts-liberation`, `fonts-noto-color-emoji` pour les MCP navigateur comme `bladebro` |
+
+Les tags mobiles (`latest`, `full`) ne sont mis à jour que sur les releases stables (tags sans `-`).
 
 ```yaml title="compose.yaml"
 services:
   zhermex:
-    image: ghcr.io/zareix/zhermex:latest
+    image: ghcr.io/zareix/zhermex:latest # ou :full pour chromium + xvfb
     container_name: zhermex
     restart: unless-stopped
     ports:
@@ -32,10 +39,11 @@ services:
       # ZHERMEX_LOG_FORMAT: json
       # Optionnel : outils installés automatiquement via mise au démarrage
       # ZHERMEX_TOOLS: "bun@latest node@22 jq"
-      # Optionnel : paquets Debian système supplémentaires (chromium, xvfb,
-      # fonts-liberation et fonts-noto-color-emoji sont déjà pré-installés).
-      # Nécessite de démarrer en root (user: "0:0") : l'entrypoint installe
-      # les paquets puis abandonne les privilèges vers l'UID 1000.
+      # Optionnel : paquets Debian système supplémentaires. L'image :full
+      # pré-installe chromium, xvfb, fonts-liberation et fonts-noto-color-emoji ;
+      # sur :latest (lite), utiliser :full ou les déclarer ici. Nécessite de
+      # démarrer en root (user: "0:0") : l'entrypoint installe les paquets puis
+      # abandonne les privilèges vers l'UID 1000.
       # ZHERMEX_APT_PACKAGES: "ffmpeg poppler-utils"
       # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
     # user: "0:0"  # requis uniquement pour ZHERMEX_APT_PACKAGES(_FILE)
@@ -111,7 +119,7 @@ Grâce à `mise` intégré en non-root (caches dans `/home/zhermex/.local`, hors
 
 ### Installer des paquets système Debian supplémentaires (`ZHERMEX_APT_PACKAGES`)
 
-Les paquets navigateur (`chromium`, `xvfb`, `fonts-liberation` et `fonts-noto-color-emoji`) sont **déjà pré-installés dans l'image** : les serveurs MCP comme `bladebro` fonctionnent donc directement sous `zhermex` (`1000:1000`) sans `user: "0:0"` ni `ZHERMEX_APT_PACKAGES`.
+Les paquets navigateur (`chromium`, `xvfb`, `fonts-liberation` et `fonts-noto-color-emoji`) sont **déjà pré-installés dans la variante `full`** : les serveurs MCP comme `bladebro` fonctionnent donc directement sous `zhermex` (`1000:1000`) sans `user: "0:0"` ni `ZHERMEX_APT_PACKAGES`. Sur la variante `lite`, utilisez l'image `:full` ou déclarez ces paquets via la phase privilégiée ci-dessous.
 
 Si un autre outil nécessite des paquets Debian supplémentaires (qui requièrent `root` alors que l'image tourne sous `zhermex` `1000:1000`), l'entrypoint propose une **phase privilégiée opt-in au démarrage** :
 
