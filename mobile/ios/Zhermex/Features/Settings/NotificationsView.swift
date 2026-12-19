@@ -6,6 +6,7 @@ import ZhermexCore
 struct NotificationsView: View {
   @Environment(AuthStore.self) private var auth
   @Environment(PushNotificationManager.self) private var pushManager
+  @Environment(LiveActivityManager.self) private var liveActivities
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openURL) private var openURL
 
@@ -23,6 +24,7 @@ struct NotificationsView: View {
 
     List {
       apnsSection(palette: palette)
+      liveActivitiesSection
 
       if isLoading && config == nil {
         Section {
@@ -229,6 +231,28 @@ struct NotificationsView: View {
       Text("iOS Push Notifications (APNs)")
     } footer: {
       Text("Configure an `apns` notifier in config.yaml with your Apple .p8 key to send native pushes.")
+    }
+  }
+
+  private var liveActivitiesSection: some View {
+    Section {
+      Toggle(
+        "Enable Live Activities",
+        isOn: Binding(
+          get: { liveActivities.isEnabled },
+          set: { newValue in
+            Task {
+              await liveActivities.setEnabled(newValue)
+            }
+          }
+        )
+      )
+    } header: {
+      Text("Live Activities")
+    } footer: {
+      Text(
+        "Show active agent runs on the Lock Screen and Dynamic Island with live phase, tool and elapsed time."
+      )
     }
   }
 

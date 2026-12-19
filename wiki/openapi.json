@@ -1062,6 +1062,65 @@
         }
       }
     },
+    "/api/v1/runs/{id}/live-activity": {
+      "post": {
+        "tags": [],
+        "operationId": "register_run_live_activity",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Active run ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterLiveActivityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveActivityRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs/{id}/secrets/{request_id}": {
       "post": {
         "tags": [],
@@ -3236,6 +3295,25 @@
           }
         }
       },
+      "LiveActivityRegistrationResponse": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "session_id",
+          "registered"
+        ],
+        "properties": {
+          "registered": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        }
+      },
       "LogFormat": {
         "type": "string",
         "enum": [
@@ -4373,6 +4451,20 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "RegisterLiveActivityRequest": {
+        "type": "object",
+        "required": [
+          "activity_push_token"
+        ],
+        "properties": {
+          "activity_push_token": {
+            "type": "string"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/ApnsEnvironment"
           }
         }
       },

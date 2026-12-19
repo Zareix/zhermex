@@ -89,6 +89,7 @@ sequenceDiagram
 - **Événements typés** : `run.started`, `thinking.delta`, `text.delta`, `tool.started`, `tool.output`, `tool.finished`, `message.committed`, `run.completed`, `run.failed`, `run.cancelled`.
 - **Coalescing intelligent** : les deltas haute fréquence (`text.delta`, `thinking.delta`, `tool.output`) sont diffusés immédiatement en mémoire sur le `broadcast` et flushés par lots courts (~100 ms ou avant chaque transition d'état) dans `run_events` pour ménager SQLite tout en assurant une reprise propre.
 - **Multi-clients simultané** : la webapp et l'app iOS peuvent observer le même run en direct.
+- **Live Activities iOS** : l'app iOS enregistre son `activity_push_token` via `POST /api/v1/runs/{id}/live-activity` ; `RunManager` pousse les transitions clés (`thinking`, `tool_started`, `streaming`) via APNs (`apns-push-type: liveactivity`, topic `<bundle_id>.push-type.liveactivity`) sans jamais envoyer de push par delta texte, puis envoie un `end` avec `dismissal-date` sur `run.completed` / `run.failed` / `run.cancelled`. L'app effectue aussi les mises à jour locales au premier plan.
 
 ---
 

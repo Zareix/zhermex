@@ -10,10 +10,39 @@
 		B85AAA02305B23CA002C8DF6 /* ZhermexCore in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA01305B23CA002C8DF6 /* ZhermexCore */; };
 		B85AAA04305B23CA002C8DF6 /* ThinkingOrbsKit in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA03305B23CA002C8DF6 /* ThinkingOrbsKit */; };
 		B85AAA06305B23CA002C8DF6 /* BotAvatarsKit in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA05305B23CA002C8DF6 /* BotAvatarsKit */; };
+		B85AAA26305B3000002C8DF6 /* RunActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B85AAA24305B3000002C8DF6 /* RunActivityAttributes.swift */; };
+		B85AAA27305B3000002C8DF6 /* RunActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B85AAA24305B3000002C8DF6 /* RunActivityAttributes.swift */; };
+		B85AAA28305B3000002C8DF6 /* ZhermexWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B85AAA21305B3000002C8DF6 /* ZhermexWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B85AAA30305B3000002C8DF6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B85AA9E0305B1D50002C8DF6 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B85AAA20305B3000002C8DF6;
+			remoteInfo = ZhermexWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B85AAA2F305B3000002C8DF6 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B85AAA28305B3000002C8DF6 /* ZhermexWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		B85AA9E8305B1D50002C8DF6 /* Zhermex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Zhermex.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B85AAA21305B3000002C8DF6 /* ZhermexWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ZhermexWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B85AAA24305B3000002C8DF6 /* RunActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunActivityAttributes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -24,6 +53,13 @@
 			);
 			target = B85AA9E7305B1D50002C8DF6 /* Zhermex */;
 		};
+		B85AAA23305B3000002C8DF6 /* Exceptions for "ZhermexWidgets" folder in "ZhermexWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = B85AAA20305B3000002C8DF6 /* ZhermexWidgets */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -33,6 +69,14 @@
 				B85AA9FA305B1D52002C8DF6 /* Exceptions for "Zhermex" folder in "Zhermex" target */,
 			);
 			path = Zhermex;
+			sourceTree = "<group>";
+		};
+		B85AAA22305B3000002C8DF6 /* ZhermexWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				B85AAA23305B3000002C8DF6 /* Exceptions for "ZhermexWidgets" folder in "ZhermexWidgets" target */,
+			);
+			path = ZhermexWidgets;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -46,21 +90,37 @@
 				B85AAA06305B23CA002C8DF6 /* BotAvatarsKit in Frameworks */,
 			);
 		};
+		B85AAA29305B3000002C8DF6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		B85AA9DF305B1D50002C8DF6 = {
 			isa = PBXGroup;
 			children = (
+				B85AAA25305B3000002C8DF6 /* Shared */,
 				B85AA9EA305B1D50002C8DF6 /* Zhermex */,
+				B85AAA22305B3000002C8DF6 /* ZhermexWidgets */,
 				B85AA9E9305B1D50002C8DF6 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		B85AAA25305B3000002C8DF6 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				B85AAA24305B3000002C8DF6 /* RunActivityAttributes.swift */,
+			);
+			path = Shared;
 			sourceTree = "<group>";
 		};
 		B85AA9E9305B1D50002C8DF6 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				B85AA9E8305B1D50002C8DF6 /* Zhermex.app */,
+				B85AAA21305B3000002C8DF6 /* ZhermexWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -75,8 +135,12 @@
 				B85AA9E4305B1D50002C8DF6 /* Sources */,
 				B85AA9E5305B1D50002C8DF6 /* Frameworks */,
 				B85AA9E6305B1D50002C8DF6 /* Resources */,
+				B85AAA2F305B3000002C8DF6 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
+			);
+			dependencies = (
+				B85AAA31305B3000002C8DF6 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				B85AA9EA305B1D50002C8DF6 /* Zhermex */,
@@ -91,6 +155,24 @@
 			productReference = B85AA9E8305B1D50002C8DF6 /* Zhermex.app */;
 			productType = "com.apple.product-type.application";
 		};
+		B85AAA20305B3000002C8DF6 /* ZhermexWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B85AAA2E305B3000002C8DF6 /* Build configuration list for PBXNativeTarget "ZhermexWidgets" */;
+			buildPhases = (
+				B85AAA2B305B3000002C8DF6 /* Sources */,
+				B85AAA29305B3000002C8DF6 /* Frameworks */,
+				B85AAA2A305B3000002C8DF6 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				B85AAA22305B3000002C8DF6 /* ZhermexWidgets */,
+			);
+			name = ZhermexWidgets;
+			productName = ZhermexWidgets;
+			productReference = B85AAA21305B3000002C8DF6 /* ZhermexWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -102,6 +184,9 @@
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					B85AA9E7305B1D50002C8DF6 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					B85AAA20305B3000002C8DF6 = {
 						CreatedOnToolsVersion = 27.0;
 					};
 				};
@@ -125,6 +210,7 @@
 			projectRoot = "";
 			targets = (
 				B85AA9E7305B1D50002C8DF6 /* Zhermex */,
+				B85AAA20305B3000002C8DF6 /* ZhermexWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -135,15 +221,35 @@
 			files = (
 			);
 		};
+		B85AAA2A305B3000002C8DF6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		B85AA9E4305B1D50002C8DF6 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
+				B85AAA26305B3000002C8DF6 /* RunActivityAttributes.swift in Sources */,
+			);
+		};
+		B85AAA2B305B3000002C8DF6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				B85AAA27305B3000002C8DF6 /* RunActivityAttributes.swift in Sources */,
 			);
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B85AAA31305B3000002C8DF6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B85AAA20305B3000002C8DF6 /* ZhermexWidgets */;
+			targetProxy = B85AAA30305B3000002C8DF6 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		B85AA9FC305B1D52002C8DF6 /* Debug configuration for PBXNativeTarget "Zhermex" */ = {
@@ -202,6 +308,64 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.raphaelgc.zhermex;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B85AAA2C305B3000002C8DF6 /* Debug configuration for PBXNativeTarget "ZhermexWidgets" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = KC74NH6SS8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ZhermexWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Zhermex;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.14.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.raphaelgc.zhermex.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B85AAA2D305B3000002C8DF6 /* Release configuration for PBXNativeTarget "ZhermexWidgets" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = KC74NH6SS8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ZhermexWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Zhermex;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.14.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.raphaelgc.zhermex.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -347,6 +511,14 @@
 			buildConfigurations = (
 				B85AA9FC305B1D52002C8DF6 /* Debug configuration for PBXNativeTarget "Zhermex" */,
 				B85AA9FD305B1D52002C8DF6 /* Release configuration for PBXNativeTarget "Zhermex" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		B85AAA2E305B3000002C8DF6 /* Build configuration list for PBXNativeTarget "ZhermexWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B85AAA2C305B3000002C8DF6 /* Debug configuration for PBXNativeTarget "ZhermexWidgets" */,
+				B85AAA2D305B3000002C8DF6 /* Release configuration for PBXNativeTarget "ZhermexWidgets" */,
 			);
 			defaultConfigurationName = Release;
 		};

@@ -1114,6 +1114,18 @@ public struct ApnsDevicesResponse: Codable, Sendable, Equatable {
   public let devices: [ApnsDeviceRecord]
 }
 
+public struct LiveActivityRegistrationResponse: Codable, Sendable, Equatable {
+  public let runId: String
+  public let sessionId: String
+  public let registered: Bool
+
+  enum CodingKeys: String, CodingKey {
+    case registered
+    case runId = "run_id"
+    case sessionId = "session_id"
+  }
+}
+
 public enum CronKind: String, Codable, Sendable, Equatable, CaseIterable {
   case prompt
   case script

@@ -128,7 +128,7 @@ jobs:
         run: command -v swiftlint >/dev/null || brew install swiftlint
       - name: Check Swift formatting & lint
         run: |
-          SWIFT_DIRS=(mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Zhermex)
+          SWIFT_DIRS=(mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Shared mobile/ios/Zhermex mobile/ios/ZhermexWidgets)
           unformatted=()
           while IFS= read -r -d '' file; do
             if ! diff -q "$file" <(swift format format --configuration mobile/.swift-format "$file") >/dev/null; then

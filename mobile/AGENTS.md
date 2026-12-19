@@ -12,6 +12,9 @@ Native iOS 26+ SwiftUI client written in Swift 6 (`SWIFT_DEFAULT_ACTOR_ISOLATION
 - `ios/Zhermex/Resources/` — Offline self-contained HTML renderers (`mermaid-renderer.html` powered by `pele`, `math-renderer.html` powered by `katex` with inlined `.woff2` fonts), regenerated from workspace `node_modules` via `bun mobile/scripts/build-renderers.mjs`.
 - `ios/Zhermex/Features/` — `Auth/`, `Chat/`, `Crons/`, `Settings/` views & sheets.
 - `ios/Zhermex/Intents/` — Siri Shortcuts / App Intents (`AskZhermexIntent`, `OpenNewChatIntent`, `OpenSessionIntent`).
+- `ios/Zhermex/App/LiveActivityManager.swift` — Live Activities ActivityKit (run start/update/end, push token registration, foreground local updates, APNs background relay).
+- `ios/ZhermexWidgets/` — Widget Extension target `com.raphaelgc.zhermex.widgets` (Lock Screen + Dynamic Island Live Activity views).
+- `ios/Shared/RunActivityAttributes.swift` — `ActivityAttributes` + `ContentState` shared between the app and widget targets.
 
 ## Commands
 

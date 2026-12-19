@@ -1,7 +1,9 @@
 included:
   - Packages/ZhermexCore/Sources
   - Packages/ZhermexCore/Tests
+  - ios/Shared
   - ios/Zhermex
+  - ios/ZhermexWidgets
 
 excluded:
   - ios/.build

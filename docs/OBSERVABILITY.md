@@ -144,6 +144,10 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | --- | --- | --- |
 | `notification.sent` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `notifier`, `notifier_kind` (`webhook`), `trigger` (`long_run` \| `cron` \| `test` \| `tool`), `status`, `duration_ms` |
 | `notification.failed` | `warn` | mêmes champs + `error_class`, `error` (`status = 0` si erreur réseau/config) |
+| `apns.device_registered` / `apns.device_deleted` / `apns.device_pruned` | `info` | `request_id?`, `user_id`, `profile`, `device_id`, `environment`, `status`, `reason` |
+| `apns.live_activity_registered` | `info` | `request_id`, `user_id`, `profile`, `run_id`, `session_id`, `environment` |
+| `apns.live_activity_sent` | `info` | `run_id`, `session_id`, `profile`, `push_event` (`update` \| `end`), `phase`, `step_count` |
+| `apns.live_activity_unregistered` / `apns.live_activity_failed` | `warn` | `run_id`, `session_id`, `profile`, `push_event?`, `phase?`, `status?`, `reason?`, `error?` |
 
 ### MCP & Providers LLM
 

@@ -464,6 +464,19 @@ public final class ZhermexAPIClient: Sendable {
     )
   }
 
+  @discardableResult
+  public func registerLiveActivityToken(
+    runId: String,
+    token: String,
+    environment: ApnsEnvironment
+  ) async throws -> LiveActivityRegistrationResponse {
+    try await request(
+      path: "/runs/\(encodePathSegment(runId))/live-activity",
+      method: "POST",
+      body: RegisterLiveActivityRequest(activityPushToken: token, environment: environment)
+    )
+  }
+
   public func getMemory(target: MemoryTarget) async throws -> MemoryResponse {
     try await request(path: "/memory/\(target.rawValue)")
   }
@@ -946,6 +959,16 @@ private struct RegisterApnsDeviceRequest: Encodable {
     case environment, label
     case deviceToken = "device_token"
     case pushToStartToken = "push_to_start_token"
+  }
+}
+
+private struct RegisterLiveActivityRequest: Encodable {
+  let activityPushToken: String
+  let environment: ApnsEnvironment
+
+  enum CodingKeys: String, CodingKey {
+    case environment
+    case activityPushToken = "activity_push_token"
   }
 }
 

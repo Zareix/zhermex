@@ -42,6 +42,7 @@ use zhermex_storage::{
     SessionCompactionRecord, SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat,
     UpdateCronInput, UsageTotals, UserRecord, UserRole,
 };
+use zhermex_tools::apns::normalize_live_activity_token;
 use zhermex_tools::config::redact_global_config;
 use zhermex_tools::mcp::{McpServerStatus, McpToolInfo};
 use zhermex_tools::memory::MarkdownMemoryStore;
@@ -107,6 +108,7 @@ use crate::telemetry::RequestId;
         compact_session,
         stream_session,
         cancel_run,
+        register_run_live_activity,
         submit_run_secret,
         list_secrets,
         put_secret,
@@ -192,6 +194,8 @@ use crate::telemetry::RequestId;
         QueuedMessageRecord,
         CompactSessionResponse,
         CancelRunResponse,
+        RegisterLiveActivityRequest,
+        LiveActivityRegistrationResponse,
         SubmitRunSecretRequest,
         SubmitRunSecretResponse,
         PendingSecretRequest,
@@ -287,6 +291,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/sessions/{id}/stream", get(stream_session))
         .route("/events", get(stream_activities))
         .route("/runs/{id}/cancel", post(cancel_run))
+        .route("/runs/{id}/live-activity", post(register_run_live_activity))
         .route("/runs/{id}/secrets/{request_id}", post(submit_run_secret))
         .route("/secrets", get(list_secrets))
         .route(
@@ -1900,6 +1905,96 @@ async fn cancel_run(
         .await
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("run '{id}' not found"))))?;
     Ok(Json(CancelRunResponse { cancelled }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RegisterLiveActivityRequest {
+    pub activity_push_token: String,
+    #[serde(default)]
+    pub environment: ApnsEnvironment,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LiveActivityRegistrationResponse {
+    pub run_id: String,
+    pub session_id: String,
+    pub registered: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/runs/{id}/live-activity",
+    params(("id" = String, Path, description = "Active run ID")),
+    request_body = RegisterLiveActivityRequest,
+    responses(
+        (status = 200, body = LiveActivityRegistrationResponse),
+        (status = 400, body = ErrorBody),
+        (status = 404, body = ErrorBody)
+    )
+)]
+async fn register_run_live_activity(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(run_id): Path<String>,
+    Json(req): Json<RegisterLiveActivityRequest>,
+) -> Result<Json<LiveActivityRegistrationResponse>, ApiError> {
+    let token = normalize_live_activity_token(&req.activity_push_token)?;
+    let profile_slug = auth.active_profile.slug.clone();
+    let session_id = state
+        .run_manager
+        .active_run_session(&profile_slug, &run_id)
+        .await
+        .ok_or_else(|| {
+            ApiError(ZhermexError::NotFound(format!(
+                "active run '{run_id}' not found"
+            )))
+        })?;
+    let store = state.profile_store(&profile_slug).await?;
+    let run = store
+        .get_run(&run_id)?
+        .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("run '{run_id}' not found"))))?;
+    let session = store.get_session(&session_id)?.ok_or_else(|| {
+        ApiError(ZhermexError::NotFound(format!(
+            "session '{session_id}' not found"
+        )))
+    })?;
+    let started_at = run
+        .started_at
+        .parse::<chrono::DateTime<Utc>>()
+        .map(|d| d.timestamp() as f64)
+        .unwrap_or_else(|_| Utc::now().timestamp() as f64);
+    let registered = state
+        .run_manager
+        .register_live_activity(
+            &profile_slug,
+            &session_id,
+            &run_id,
+            &session.title,
+            started_at,
+            token,
+            req.environment,
+        )
+        .await;
+    if !registered {
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "active run '{run_id}' not found"
+        ))));
+    }
+    tracing::info!(
+        event = "apns.live_activity_registered",
+        request_id = %request_id_of(&auth),
+        user_id = %auth.user.id,
+        profile = %profile_slug,
+        run_id = %run_id,
+        session_id = %session_id,
+        environment = %req.environment.as_str(),
+        "apns.live_activity_registered"
+    );
+    Ok(Json(LiveActivityRegistrationResponse {
+        run_id,
+        session_id,
+        registered: true,
+    }))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

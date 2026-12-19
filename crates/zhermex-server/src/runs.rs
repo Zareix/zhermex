@@ -11,7 +11,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use zhermex_core::config::{ProfileConfig, SecretsProviderKind, UploadsConfig};
+use zhermex_core::config::{
+    GlobalConfig, NotifierKind, ProfileConfig, SecretsProviderKind, UploadsConfig,
+};
 use zhermex_core::context::ContextBuilder;
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::profile::ProfileLayout;
@@ -22,7 +24,11 @@ use zhermex_core::traits::{
 };
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{
-    MessageRecord, ProfileStore, RunRecord, SessionCompactionRecord, SessionRecord,
+    ApnsEnvironment, MessageRecord, ProfileStore, RunRecord, SessionCompactionRecord, SessionRecord,
+};
+use zhermex_tools::apns::{
+    LiveActivityPhase, LiveActivityPushEvent, ResolvedApnsConfig, RunActivityAttributes,
+    RunActivityContentState, build_live_activity_payload, send_live_activity_push,
 };
 use zhermex_tools::build_builtin_registry;
 use zhermex_tools::secrets::{
@@ -48,6 +54,9 @@ const MAX_TOOL_ITERATIONS: usize = 50;
 const COMPACTION_KEEP_RECENT_MESSAGES: usize = 6;
 const AUTO_TITLE_TIMEOUT: Duration = Duration::from_secs(20);
 const AUTO_TITLE_MAX_CHARS: usize = 60;
+const LIVE_ACTIVITY_DISMISSAL_DELAY_SECS: i64 = 300;
+const LIVE_ACTIVITY_MAX_TITLE_CHARS: usize = 80;
+const LIVE_ACTIVITY_MAX_TOOL_CHARS: usize = 64;
 
 type SessionKey = (String, String); // (profile_slug, session_id)
 type SecretBrokerMap = HashMap<String, (String, Arc<RunSecretBroker>)>;
@@ -126,6 +135,36 @@ pub struct SessionActivity {
     pub activity: Option<RunActivity>,
 }
 
+#[derive(Clone)]
+struct LiveActivityDeps {
+    config: Arc<RwLock<GlobalConfig>>,
+}
+
+#[derive(Clone)]
+struct LiveActivityRunState {
+    run_id: String,
+    profile_slug: String,
+    session_id: String,
+    token: String,
+    environment: ApnsEnvironment,
+    attributes: RunActivityAttributes,
+    content: RunActivityContentState,
+}
+
+impl LiveActivityRunState {
+    fn terminal(&mut self, phase: LiveActivityPhase, final_state: &str, now: f64) {
+        self.content.phase = phase;
+        self.content.active_tool = None;
+        self.content.completed_at = Some(now);
+        self.content.final_state = Some(final_state.to_string());
+    }
+}
+
+enum LiveActivityDispatch {
+    Update(LiveActivityRunState),
+    End(LiveActivityRunState),
+}
+
 #[derive(Clone, Default)]
 pub struct RunManager {
     channels: Arc<RwLock<HashMap<SessionKey, broadcast::Sender<SessionEvent>>>>,
@@ -144,11 +183,265 @@ pub struct RunManager {
     // Run-scoped secret brokers keyed by run_id -> (profile_slug, broker).
     // Wiped immediately when a run finishes, fails, or is cancelled.
     secret_brokers: Arc<RwLock<SecretBrokerMap>>,
+    live_activity_deps: Option<LiveActivityDeps>,
+    // Live Activity push tokens registered for active runs, keyed by run_id.
+    live_activities: Arc<RwLock<HashMap<String, LiveActivityRunState>>>,
 }
 
 impl RunManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_live_activity_config(mut self, config: Arc<RwLock<GlobalConfig>>) -> Self {
+        self.live_activity_deps = Some(LiveActivityDeps { config });
+        self
+    }
+
+    pub async fn active_run_session(&self, profile_slug: &str, run_id: &str) -> Option<String> {
+        self.active_sessions
+            .read()
+            .await
+            .iter()
+            .find(|((profile, _), id)| profile == profile_slug && id.as_str() == run_id)
+            .map(|((_, session_id), _)| session_id.clone())
+    }
+
+    /// Associates an ActivityKit push token with an active run of `profile_slug`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_live_activity(
+        &self,
+        profile_slug: &str,
+        session_id: &str,
+        run_id: &str,
+        session_title: &str,
+        started_at: f64,
+        token: String,
+        environment: ApnsEnvironment,
+    ) -> bool {
+        let key = (profile_slug.to_string(), session_id.to_string());
+        if self
+            .active_sessions
+            .read()
+            .await
+            .get(&key)
+            .map(String::as_str)
+            != Some(run_id)
+        {
+            return false;
+        }
+        let initial_phase = match self.activities.read().await.get(&key) {
+            Some(RunActivity::Responding) => LiveActivityPhase::Streaming,
+            Some(RunActivity::Working | RunActivity::Searching) => LiveActivityPhase::Tool,
+            _ => LiveActivityPhase::Thinking,
+        };
+        let session_title: String = session_title
+            .chars()
+            .take(LIVE_ACTIVITY_MAX_TITLE_CHARS)
+            .collect();
+        let state = LiveActivityRunState {
+            run_id: run_id.to_string(),
+            profile_slug: profile_slug.to_string(),
+            session_id: session_id.to_string(),
+            token,
+            environment,
+            attributes: RunActivityAttributes {
+                session_id: session_id.to_string(),
+                profile_slug: profile_slug.to_string(),
+                session_title,
+                started_at,
+            },
+            content: RunActivityContentState {
+                phase: initial_phase,
+                active_tool: None,
+                step_count: 0,
+                completed_at: None,
+                final_state: None,
+            },
+        };
+        self.live_activities
+            .write()
+            .await
+            .insert(run_id.to_string(), state);
+        true
+    }
+
+    /// Sends a throttled Live Activity update on key run transitions only
+    /// (thinking/tool/streaming and terminal states, never per text delta).
+    pub async fn notify_live_activity_event(&self, run_id: &str, kind: &RunEventKind) {
+        let Some(deps) = self.live_activity_deps.clone() else {
+            return;
+        };
+        let dispatch = {
+            let mut states = self.live_activities.write().await;
+            let Some(state) = states.get_mut(run_id) else {
+                return;
+            };
+            match kind {
+                RunEventKind::ThinkingDelta { .. } => {
+                    if state.content.phase == LiveActivityPhase::Thinking {
+                        None
+                    } else {
+                        state.content.phase = LiveActivityPhase::Thinking;
+                        state.content.active_tool = None;
+                        Some(LiveActivityDispatch::Update(state.clone()))
+                    }
+                }
+                RunEventKind::TextDelta { .. } => {
+                    if state.content.phase == LiveActivityPhase::Streaming {
+                        None
+                    } else {
+                        state.content.phase = LiveActivityPhase::Streaming;
+                        state.content.active_tool = None;
+                        Some(LiveActivityDispatch::Update(state.clone()))
+                    }
+                }
+                RunEventKind::ToolStarted { name, .. } => {
+                    state.content.phase = LiveActivityPhase::Tool;
+                    state.content.active_tool =
+                        Some(name.chars().take(LIVE_ACTIVITY_MAX_TOOL_CHARS).collect());
+                    state.content.step_count = state.content.step_count.saturating_add(1);
+                    Some(LiveActivityDispatch::Update(state.clone()))
+                }
+                RunEventKind::RunCompleted { .. } => {
+                    let mut state = states.remove(run_id).expect("state checked above");
+                    state.terminal(
+                        LiveActivityPhase::Completed,
+                        "Completed",
+                        Utc::now().timestamp() as f64,
+                    );
+                    Some(LiveActivityDispatch::End(state))
+                }
+                RunEventKind::RunFailed { .. } => {
+                    let mut state = states.remove(run_id).expect("state checked above");
+                    state.terminal(
+                        LiveActivityPhase::Failed,
+                        "Failed",
+                        Utc::now().timestamp() as f64,
+                    );
+                    Some(LiveActivityDispatch::End(state))
+                }
+                RunEventKind::RunCancelled => {
+                    let mut state = states.remove(run_id).expect("state checked above");
+                    state.terminal(
+                        LiveActivityPhase::Cancelled,
+                        "Cancelled",
+                        Utc::now().timestamp() as f64,
+                    );
+                    Some(LiveActivityDispatch::End(state))
+                }
+                _ => None,
+            }
+        };
+        if let Some(dispatch) = dispatch {
+            self.dispatch_live_activity_push(deps, dispatch);
+        }
+    }
+
+    /// Guarantees an end push when a run settles without emitting a terminal event.
+    pub async fn finish_live_activity(&self, run_id: &str, terminal_status: &str) {
+        let Some(deps) = self.live_activity_deps.clone() else {
+            return;
+        };
+        let Some(mut state) = self.live_activities.write().await.remove(run_id) else {
+            return;
+        };
+        let (phase, label) = match terminal_status {
+            "cancelled" => (LiveActivityPhase::Cancelled, "Cancelled"),
+            "failed" => (LiveActivityPhase::Failed, "Failed"),
+            _ => (LiveActivityPhase::Completed, "Completed"),
+        };
+        state.terminal(phase, label, Utc::now().timestamp() as f64);
+        self.dispatch_live_activity_push(deps, LiveActivityDispatch::End(state));
+    }
+
+    fn dispatch_live_activity_push(&self, deps: LiveActivityDeps, dispatch: LiveActivityDispatch) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let (state, event) = match dispatch {
+                LiveActivityDispatch::Update(state) => (state, LiveActivityPushEvent::Update),
+                LiveActivityDispatch::End(state) => (state, LiveActivityPushEvent::End),
+            };
+            let apns_cfg = {
+                let cfg = deps.config.read().await;
+                cfg.notifiers.values().find_map(|notifier| {
+                    (notifier.kind == NotifierKind::Apns)
+                        .then(|| notifier.apns.clone())
+                        .flatten()
+                })
+            };
+            let Some(apns_cfg) = apns_cfg else {
+                tracing::debug!(
+                    run_id = %state.run_id,
+                    "live activity push skipped: no APNs notifier configured"
+                );
+                return;
+            };
+            let resolved = match ResolvedApnsConfig::resolve(&apns_cfg) {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    tracing::warn!(
+                        event = "apns.live_activity_failed",
+                        run_id = %state.run_id,
+                        session_id = %state.session_id,
+                        profile = %state.profile_slug,
+                        push_event = event.as_str(),
+                        error = %err,
+                        "apns.live_activity_failed"
+                    );
+                    return;
+                }
+            };
+            let timestamp = Utc::now().timestamp();
+            let dismissal_date = (event == LiveActivityPushEvent::End)
+                .then_some(timestamp + LIVE_ACTIVITY_DISMISSAL_DELAY_SECS);
+            let payload = build_live_activity_payload(
+                event,
+                Some(&state.attributes),
+                &state.content,
+                timestamp,
+                dismissal_date,
+            );
+            let base_url = resolved.base_url_for(state.environment);
+            match send_live_activity_push(&resolved, base_url, &state.token, &payload).await {
+                Ok(zhermex_tools::apns::ApnsSendOutcome::Sent) => {
+                    tracing::info!(
+                        event = "apns.live_activity_sent",
+                        run_id = %state.run_id,
+                        session_id = %state.session_id,
+                        profile = %state.profile_slug,
+                        push_event = event.as_str(),
+                        phase = ?state.content.phase,
+                        step_count = state.content.step_count,
+                        "apns.live_activity_sent"
+                    );
+                }
+                Ok(zhermex_tools::apns::ApnsSendOutcome::Unregistered { status, reason }) => {
+                    manager.live_activities.write().await.remove(&state.run_id);
+                    tracing::warn!(
+                        event = "apns.live_activity_unregistered",
+                        run_id = %state.run_id,
+                        session_id = %state.session_id,
+                        profile = %state.profile_slug,
+                        status,
+                        reason = %reason,
+                        "apns.live_activity_unregistered"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event = "apns.live_activity_failed",
+                        run_id = %state.run_id,
+                        session_id = %state.session_id,
+                        profile = %state.profile_slug,
+                        push_event = event.as_str(),
+                        phase = ?state.content.phase,
+                        error = %err,
+                        "apns.live_activity_failed"
+                    );
+                }
+            }
+        });
     }
 
     pub async fn subscribe(
@@ -977,6 +1270,12 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                 .await;
                 // Always wipe the run-scoped secret broker as soon as execution settles.
                 manager.wipe_secret_broker(&run_id).await;
+                manager
+                    .finish_live_activity(
+                        &run_id,
+                        outcome.as_ref().ok().map(|s| s.status).unwrap_or("failed"),
+                    )
+                    .await;
                 secret_broker.wipe();
 
                 let duration_ms = started_at.elapsed().as_millis() as u64;
@@ -2989,6 +3288,9 @@ pub(crate) async fn emit_event(
     }
     let tx = manager.sender(profile_slug, session_id).await;
     let _ = tx.send(event.clone());
+    manager
+        .notify_live_activity_event(run_id, &event.kind)
+        .await;
     Ok(event)
 }
 
@@ -4262,6 +4564,100 @@ mod tests {
             None
         );
         assert_eq!(find_auto_compaction_split(&records), Some(3));
+    }
+
+    #[tokio::test]
+    async fn live_activity_updates_only_on_phase_transitions_and_counts_tools() {
+        let config = Arc::new(RwLock::new(GlobalConfig::default()));
+        let manager = RunManager::new().with_live_activity_config(config);
+        let state = LiveActivityRunState {
+            run_id: "run_1".to_string(),
+            profile_slug: "default".to_string(),
+            session_id: "sess_1".to_string(),
+            token: "0123456789abcdef0123456789abcdef".to_string(),
+            environment: ApnsEnvironment::Sandbox,
+            attributes: RunActivityAttributes {
+                session_id: "sess_1".to_string(),
+                profile_slug: "default".to_string(),
+                session_title: "Test".to_string(),
+                started_at: 1.0,
+            },
+            content: RunActivityContentState {
+                phase: LiveActivityPhase::Thinking,
+                active_tool: None,
+                step_count: 0,
+                completed_at: None,
+                final_state: None,
+            },
+        };
+        manager
+            .live_activities
+            .write()
+            .await
+            .insert("run_1".to_string(), state);
+
+        // Repeated thinking/text deltas keep the same phase and step count.
+        manager
+            .notify_live_activity_event(
+                "run_1",
+                &RunEventKind::ThinkingDelta {
+                    delta: "a".to_string(),
+                },
+            )
+            .await;
+        manager
+            .notify_live_activity_event(
+                "run_1",
+                &RunEventKind::TextDelta {
+                    delta: "b".to_string(),
+                },
+            )
+            .await;
+        {
+            let states = manager.live_activities.read().await;
+            let current = states.get("run_1").unwrap();
+            assert_eq!(current.content.phase, LiveActivityPhase::Streaming);
+            assert_eq!(current.content.step_count, 0);
+        }
+
+        for name in ["read_file", "write_file"] {
+            manager
+                .notify_live_activity_event(
+                    "run_1",
+                    &RunEventKind::ToolStarted {
+                        tool_call_id: format!("call_{name}"),
+                        name: name.to_string(),
+                        arguments: serde_json::json!({}),
+                    },
+                )
+                .await;
+            let states = manager.live_activities.read().await;
+            let current = states.get("run_1").unwrap();
+            assert_eq!(current.content.phase, LiveActivityPhase::Tool);
+            assert_eq!(current.content.active_tool.as_deref(), Some(name));
+        }
+        assert_eq!(
+            manager
+                .live_activities
+                .read()
+                .await
+                .get("run_1")
+                .unwrap()
+                .content
+                .step_count,
+            2
+        );
+
+        manager
+            .notify_live_activity_event(
+                "run_1",
+                &RunEventKind::RunCompleted {
+                    usage: None,
+                    duration_ms: Some(10),
+                },
+            )
+            .await;
+        assert!(manager.live_activities.read().await.is_empty());
     }
 }
 

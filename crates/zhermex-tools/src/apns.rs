@@ -8,7 +8,7 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zhermex_core::config::{ApnsConfig, interpolate_env};
@@ -315,6 +315,109 @@ fn truncate_utf8_with_ellipsis(input: &str, max_bytes: usize) -> String {
     format!("{prefix}…")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveActivityPhase {
+    Thinking,
+    Tool,
+    Streaming,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Static attributes of a run Live Activity, shared with the iOS widget extension.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunActivityAttributes {
+    pub session_id: String,
+    pub profile_slug: String,
+    pub session_title: String,
+    pub started_at: f64,
+}
+
+/// Dynamic content state pushed to a run Live Activity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunActivityContentState {
+    pub phase: LiveActivityPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    pub step_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_state: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveActivityPushEvent {
+    Start,
+    Update,
+    End,
+}
+
+impl LiveActivityPushEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Update => "update",
+            Self::End => "end",
+        }
+    }
+}
+
+/// Topic required by APNs for Live Activity pushes (`<bundle_id>.push-type.liveactivity`).
+pub fn live_activity_topic(bundle_id: &str) -> String {
+    format!("{}.push-type.liveactivity", bundle_id.trim())
+}
+
+/// Validates and normalizes an ActivityKit push token sent by the iOS app.
+pub fn normalize_live_activity_token(raw: &str) -> Result<String> {
+    let normalized: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.len() < 32
+        || normalized.len() > 512
+        || !normalized.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(ZhermexError::Validation(
+            "activity_push_token must be a 32-512 character hex string".to_string(),
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Builds an APNs Live Activity payload (`start`, `update` or `end`).
+pub fn build_live_activity_payload(
+    event: LiveActivityPushEvent,
+    attributes: Option<&RunActivityAttributes>,
+    state: &RunActivityContentState,
+    timestamp: i64,
+    dismissal_date: Option<i64>,
+) -> Value {
+    let mut aps = json!({
+        "timestamp": timestamp,
+        "event": event.as_str(),
+        "content-state": state,
+    });
+    if event == LiveActivityPushEvent::Start
+        && let Some(attributes) = attributes
+    {
+        aps["attributes-type"] = json!("RunActivityAttributes");
+        aps["attributes"] = serde_json::to_value(attributes).unwrap_or(Value::Null);
+    }
+    if event == LiveActivityPushEvent::End
+        && let Some(dismissal_date) = dismissal_date
+    {
+        aps["dismissal-date"] = json!(dismissal_date);
+    }
+    json!({ "aps": aps })
+}
+
 /// Sends a single APNs HTTP/2 push request. Reusable for both alert pushes and Live Activities.
 pub async fn send_push_raw(
     resolved: &ResolvedApnsConfig,
@@ -384,6 +487,25 @@ pub async fn send_push_raw(
     Err(ZhermexError::Tool(format!(
         "APNs returned HTTP {status_code}: {reason}"
     )))
+}
+
+/// Sends a Live Activity push (`apns-push-type: liveactivity`) to one activity push token.
+pub async fn send_live_activity_push(
+    resolved: &ResolvedApnsConfig,
+    base_url: &str,
+    activity_push_token: &str,
+    payload: &Value,
+) -> Result<ApnsSendOutcome> {
+    let topic = live_activity_topic(&resolved.bundle_id);
+    send_push_raw(
+        resolved,
+        base_url,
+        activity_push_token,
+        ApnsPushType::LiveActivity,
+        Some(&topic),
+        payload,
+    )
+    .await
 }
 
 /// Sends an alert notification to all iOS devices registered by `user_id`.
@@ -638,5 +760,140 @@ mod tests {
         let remaining = store.list_apns_devices_for_user(&user.id).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].device_token, good_token);
+    }
+
+    #[test]
+    fn live_activity_payloads_encode_events_attributes_and_dismissal_date() {
+        assert_eq!(
+            live_activity_topic("com.raphaelgc.zhermex"),
+            "com.raphaelgc.zhermex.push-type.liveactivity"
+        );
+        assert!(normalize_live_activity_token(" not-hex ").is_err());
+        assert_eq!(
+            normalize_live_activity_token("ABCDEF0123456789ABCDEF0123456789").unwrap(),
+            "abcdef0123456789abcdef0123456789"
+        );
+
+        let attributes = RunActivityAttributes {
+            session_id: "sess_1".to_string(),
+            profile_slug: "default".to_string(),
+            session_title: "Build report".to_string(),
+            started_at: 1_700_000_000.0,
+        };
+        let thinking = RunActivityContentState {
+            phase: LiveActivityPhase::Thinking,
+            active_tool: None,
+            step_count: 0,
+            completed_at: None,
+            final_state: None,
+        };
+
+        let start = build_live_activity_payload(
+            LiveActivityPushEvent::Start,
+            Some(&attributes),
+            &thinking,
+            1_700_000_001,
+            None,
+        );
+        assert_eq!(start["aps"]["event"], "start");
+        assert_eq!(start["aps"]["attributes-type"], "RunActivityAttributes");
+        assert_eq!(start["aps"]["attributes"]["sessionId"], "sess_1");
+        assert_eq!(start["aps"]["attributes"]["startedAt"], 1_700_000_000.0);
+        assert_eq!(start["aps"]["content-state"]["phase"], "thinking");
+
+        let tool = RunActivityContentState {
+            phase: LiveActivityPhase::Tool,
+            active_tool: Some("write_file".to_string()),
+            step_count: 2,
+            completed_at: None,
+            final_state: None,
+        };
+        let update = build_live_activity_payload(
+            LiveActivityPushEvent::Update,
+            Some(&attributes),
+            &tool,
+            1_700_000_002,
+            None,
+        );
+        assert_eq!(update["aps"]["event"], "update");
+        assert_eq!(update["aps"]["content-state"]["activeTool"], "write_file");
+        assert_eq!(update["aps"]["content-state"]["stepCount"], 2);
+        assert!(update["aps"].get("attributes").is_none());
+        assert!(update["aps"].get("dismissal-date").is_none());
+
+        let completed = RunActivityContentState {
+            phase: LiveActivityPhase::Completed,
+            active_tool: None,
+            step_count: 2,
+            completed_at: Some(1_700_000_003.0),
+            final_state: Some("Completed".to_string()),
+        };
+        let end = build_live_activity_payload(
+            LiveActivityPushEvent::End,
+            Some(&attributes),
+            &completed,
+            1_700_000_003,
+            Some(1_700_000_303),
+        );
+        assert_eq!(end["aps"]["event"], "end");
+        assert_eq!(end["aps"]["dismissal-date"], 1_700_000_303);
+        assert_eq!(end["aps"]["content-state"]["phase"], "completed");
+        assert_eq!(end["aps"]["content-state"]["finalState"], "Completed");
+    }
+
+    #[tokio::test]
+    async fn send_live_activity_push_uses_liveactivity_type_and_topic() {
+        let (pem, _) = generate_test_p8_pem();
+        let resolver = ResolvedApnsConfig::resolve(&ApnsConfig {
+            team_id: "KC74NH6SS8".to_string(),
+            key_id: "KEY1234567".to_string(),
+            bundle_id: "com.raphaelgc.zhermex".to_string(),
+            private_key: pem,
+            sandbox: Some(true),
+        })
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            req
+        });
+
+        let token = "0123456789abcdef0123456789abcdef";
+        let state = RunActivityContentState {
+            phase: LiveActivityPhase::Streaming,
+            active_tool: None,
+            step_count: 1,
+            completed_at: None,
+            final_state: None,
+        };
+        let payload = build_live_activity_payload(
+            LiveActivityPushEvent::Update,
+            None,
+            &state,
+            1_700_000_010,
+            None,
+        );
+        let outcome =
+            send_live_activity_push(&resolver, &format!("http://{addr}"), token, &payload)
+                .await
+                .unwrap();
+        assert_eq!(outcome, ApnsSendOutcome::Sent);
+
+        let req = server.await.unwrap();
+        let lower = req.to_ascii_lowercase();
+        assert!(req.starts_with(&format!("POST /3/device/{token} HTTP/1.1")));
+        assert!(lower.contains("apns-push-type: liveactivity"));
+        assert!(lower.contains("apns-topic: com.raphaelgc.zhermex.push-type.liveactivity"));
+        assert!(lower.contains("apns-priority: 10"));
+        assert!(req.contains("\"event\":\"update\""));
+        assert!(req.contains("\"phase\":\"streaming\""));
     }
 }

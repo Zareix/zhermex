@@ -122,6 +122,7 @@ final class AuthStore {
   }
 
   func logout() async {
+    await LiveActivityManager.shared.endAll()
     await PushNotificationManager.shared.unregisterBeforeLogout()
     do {
       try await api.logout()
