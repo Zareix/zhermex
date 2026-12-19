@@ -1,7 +1,7 @@
 import ActivityKit
 import Foundation
 
-public enum RunActivityPhase: String, Codable, Sendable, Hashable {
+nonisolated public enum RunActivityPhase: String, Codable, Sendable, Hashable {
   case thinking
   case tool
   case streaming
@@ -19,8 +19,8 @@ public enum RunActivityPhase: String, Codable, Sendable, Hashable {
   }
 }
 
-public struct RunActivityAttributes: ActivityAttributes {
-  public struct ContentState: Codable, Hashable, Sendable {
+nonisolated public struct RunActivityAttributes: ActivityAttributes {
+  nonisolated public struct ContentState: Codable, Hashable, Sendable {
     public var phase: RunActivityPhase
     public var activeTool: String?
     public var stepCount: Int
