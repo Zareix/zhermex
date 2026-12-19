@@ -3,6 +3,14 @@ import Foundation
 import Observation
 import ZhermexCore
 
+private final class ActivityHandle: @unchecked Sendable {
+  let activity: Activity<RunActivityAttributes>
+
+  init(_ activity: Activity<RunActivityAttributes>) {
+    self.activity = activity
+  }
+}
+
 @Observable
 final class LiveActivityManager {
   static let shared = LiveActivityManager()
@@ -11,7 +19,7 @@ final class LiveActivityManager {
 
   private let api: ZhermexAPIClient
   private let settings: SettingsStore
-  private var activities: [String: Activity<RunActivityAttributes>] = [:]
+  private var activities: [String: ActivityHandle] = [:]
   private var states: [String: RunActivityAttributes.ContentState] = [:]
   private var tokenTasks: [String: Task<Void, Never>] = [:]
 
@@ -39,7 +47,7 @@ final class LiveActivityManager {
   ) -> Activity<RunActivityAttributes>? {
     guard isEnabled else { return nil }
     if let existing = activities[runId] {
-      return existing
+      return existing.activity
     }
     guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
 
@@ -56,7 +64,7 @@ final class LiveActivityManager {
         content: ActivityContent(state: initial, staleDate: nil),
         pushType: .token
       )
-      activities[runId] = activity
+      activities[runId] = ActivityHandle(activity)
       states[runId] = initial
       observePushToken(activity: activity, runId: runId)
       return activity
@@ -120,18 +128,34 @@ final class LiveActivityManager {
     let current = activities.map { ($0.value, states[$0.key] ?? terminal) }
     activities.removeAll()
     states.removeAll()
-    for (activity, state) in current {
-      await activity.end(
-        ActivityContent(state: state, staleDate: nil),
-        dismissalPolicy: .immediate
-      )
+    for (handle, state) in current {
+      await Self.endActivity(handle, state: state, dismissalPolicy: .immediate)
     }
     for activity in Activity<RunActivityAttributes>.activities {
-      await activity.end(
-        ActivityContent(state: terminal, staleDate: nil),
+      await Self.endActivity(
+        ActivityHandle(activity),
+        state: terminal,
         dismissalPolicy: .immediate
       )
     }
+  }
+
+  private nonisolated static func updateActivity(
+    _ handle: ActivityHandle,
+    state: RunActivityAttributes.ContentState
+  ) async {
+    await handle.activity.update(ActivityContent(state: state, staleDate: nil))
+  }
+
+  private nonisolated static func endActivity(
+    _ handle: ActivityHandle,
+    state: RunActivityAttributes.ContentState,
+    dismissalPolicy: ActivityUIDismissalPolicy
+  ) async {
+    await handle.activity.end(
+      ActivityContent(state: state, staleDate: nil),
+      dismissalPolicy: dismissalPolicy
+    )
   }
 
   private func update(
@@ -140,7 +164,7 @@ final class LiveActivityManager {
     activeTool: String? = nil,
     incrementSteps: Bool = false
   ) async {
-    guard let activity = activities[runId] else { return }
+    guard let handle = activities[runId] else { return }
     var next = states[runId] ?? RunActivityAttributes.ContentState(phase: .thinking)
     if incrementSteps {
       next.stepCount += 1
@@ -152,7 +176,7 @@ final class LiveActivityManager {
       next.activeTool = nil
     }
     states[runId] = next
-    await activity.update(ActivityContent(state: next, staleDate: nil))
+    await Self.updateActivity(handle, state: next)
   }
 
   private func end(
@@ -161,7 +185,7 @@ final class LiveActivityManager {
     finalState: String
   ) async {
     tokenTasks.removeValue(forKey: runId)?.cancel()
-    guard let activity = activities.removeValue(forKey: runId) else {
+    guard let handle = activities.removeValue(forKey: runId) else {
       states.removeValue(forKey: runId)
       return
     }
@@ -170,8 +194,9 @@ final class LiveActivityManager {
     next.activeTool = nil
     next.completedAt = Date().timeIntervalSince1970
     next.finalState = finalState
-    await activity.end(
-      ActivityContent(state: next, staleDate: nil),
+    await Self.endActivity(
+      handle,
+      state: next,
       dismissalPolicy: .after(Date().addingTimeInterval(300))
     )
   }
@@ -181,7 +206,7 @@ final class LiveActivityManager {
     phase: RunActivityPhase,
     finalState: String
   ) async {
-    let runIds = activities.filter { $0.value.attributes.sessionId == sessionId }.map(\.key)
+    let runIds = activities.filter { $0.value.activity.attributes.sessionId == sessionId }.map(\.key)
     for runId in runIds {
       await end(runId: runId, phase: phase, finalState: finalState)
     }
