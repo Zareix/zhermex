@@ -102,7 +102,7 @@ private struct RunTimerView: View {
 
   var body: some View {
     if state.phase.isTerminal {
-      Text(state.finalState ?? phaseLabel(state.phase))
+      Text(state.finalState ?? phaseLabel(phase: state.phase))
     } else {
       Text(Date(timeIntervalSince1970: attributes.startedAt), style: .timer)
     }
