@@ -34,21 +34,17 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     cp /app/target/release/zhermex /usr/local/bin/zhermex
 
 
-# ---- Stage 3: minimal runtime ----
-FROM debian:bookworm-slim AS runner
+# ---- Stage 3: minimal runtime (lite) ----
+FROM debian:bookworm-slim AS runner-lite
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
-      chromium \
       curl \
-      fonts-liberation \
-      fonts-noto-color-emoji \
       git \
       libatomic1 \
       python3 \
       tini \
       unzip \
-      xvfb \
       xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
@@ -85,3 +81,22 @@ USER 1000:1000
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve", "--bind", "0.0.0.0:8787"]
+
+
+# ---- Stage 4: full runtime (lite + headless browser deps) ----
+FROM runner-lite AS runner-full
+
+USER root
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      chromium \
+      fonts-liberation \
+      fonts-noto-color-emoji \
+      xvfb \
+    && rm -rf /var/lib/apt/lists/*
+
+USER 1000:1000
+
+
+# ---- Default build target: lite ----
+FROM runner-lite AS runner

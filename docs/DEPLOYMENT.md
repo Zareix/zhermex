@@ -1,7 +1,7 @@
 # Guide de Déploiement Zhermex
 
 Sur chaque tag `v*`, `.github/workflows/release.yml` (appuyé sur les workflows réutilisables `zareix/gh-actions`) publie automatiquement :
-1. **L'image conteneur multi-arch** (`linux/amd64`, `linux/arm64`) sur **GHCR** (`ghcr.io/zareix/zhermex`).
+1. **Les images conteneur multi-arch** (`linux/amd64`, `linux/arm64`) sur **GHCR** (`ghcr.io/zareix/zhermex`), en deux variantes : **lite** (tags `latest` / `vX.Y.Z`) et **full** (tags `full` / `vX.Y.Z-full`).
 2. **Les binaires Rust autonomes** (`zhermex-linux-x86_64.tar.gz`, `zhermex-linux-aarch64.tar.gz`, `zhermex-macos-arm64.tar.gz` + `.sha256`) et les installateurs **Desktop** (macOS signé/notarisé, Windows, Linux) attachés à la **GitHub Release**.
 3. **L'application iOS sur TestFlight** (`ios-testflight` sur `xcode-27` : archive Release + Cloud Signing via `mobile/ios/ExportOptions.plist` et les secrets App Store Connect `APPLE_API_KEY_*`, sans bloquer la GitHub Release).
 
@@ -9,7 +9,16 @@ Sur chaque tag `v*`, `.github/workflows/release.yml` (appuyé sur les workflows 
 
 ## 1. Déploiement Docker / Compose (recommandé)
 
-Un `Dockerfile` multi-stage (avec `uv` pré-installé pour `execute_code`) et un `compose.yaml` sont fournis à la racine du dépôt.
+Un `Dockerfile` multi-stage (cibles `runner-lite` et `runner-full`, avec `uv` pré-installé pour `execute_code`) et un `compose.yaml` sont fournis à la racine du dépôt.
+
+### Variantes d'image
+
+| Variante | Tags | Contenu |
+| --- | --- | --- |
+| `lite` (défaut) | `latest`, `vX.Y.Z` | `debian:bookworm-slim` + outils de base, `mise` et `uv` — sans navigateur système |
+| `full` | `full`, `vX.Y.Z-full` | `lite` + `chromium`, `xvfb`, `fonts-liberation`, `fonts-noto-color-emoji` (compatible `USER 1000:1000`) |
+
+Les tags mobiles (`latest`, `full`) ne sont mis à jour que sur les releases stables (hors pré-release contenant `-`).
 
 ### Démarrage rapide
 
@@ -36,7 +45,7 @@ docker compose up -d
 - **MCP externes (ex: DonSeTch / Bladebro)** :
   - Soit en mode HTTP Streamable (`donsetch mcp --http --port 8765`) dans un service sidecar Compose sur le même réseau Docker (`http://donsetch:8765/mcp`).
   - Soit en montant un binaire local en lecture seule dans `/usr/local/bin/`.
-  - **Bladebro** dispose déjà de `chromium`, `xvfb`, `fonts-liberation` et `fonts-noto-color-emoji` pré-installés dans l'image (compatible `USER 1000:1000` sans `user: "0:0"`, avec `CHROME_PATH=/usr/bin/chromium` si requis par la config MCP).
+  - **Bladebro** nécessite la variante **full** (`ghcr.io/zareix/zhermex:full` / `:vX.Y.Z-full`), qui pré-installe `chromium`, `xvfb`, `fonts-liberation` et `fonts-noto-color-emoji` (compatible `USER 1000:1000` sans `user: "0:0"`, avec `CHROME_PATH=/usr/bin/chromium` si requis par la config MCP). Sur la variante `lite`, utiliser `:full` ou installer les paquets via `ZHERMEX_APT_PACKAGES`.
 
 ### Installer des runtimes & outils supplémentaires (`mise.toml` / `ZHERMEX_TOOLS`)
 
@@ -81,7 +90,7 @@ Trois façons cumulables d'ajouter des outils (ex: `bun`, `node@22`, `jq`, `ripg
 
 ### Installer des paquets système Debian supplémentaires (`ZHERMEX_APT_PACKAGES`)
 
-Les paquets nécessaires au navigateur système (`chromium`, `xvfb`, `fonts-liberation`, `fonts-noto-color-emoji`) sont **déjà pré-installés dans l'image** — `bladebro` fonctionne donc directement sous `zhermex` (`1000:1000`) sans `user: "0:0"` ni `ZHERMEX_APT_PACKAGES`.
+Les paquets nécessaires au navigateur système (`chromium`, `xvfb`, `fonts-liberation`, `fonts-noto-color-emoji`) sont **déjà pré-installés dans la variante `full`** — `bladebro` fonctionne donc directement sous `zhermex` (`1000:1000`) sans `user: "0:0"` ni `ZHERMEX_APT_PACKAGES`. Sur la variante `lite`, utiliser l'image `:full` ou déclarer ces paquets via la phase privilégiée ci-dessous.
 
 Si un autre outil ou MCP réclame des paquets Debian supplémentaires (qui ne s'installent pas sans root), l'entrypoint propose une **phase privilégiée opt-in** :
 

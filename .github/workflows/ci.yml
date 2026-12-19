@@ -155,12 +155,17 @@ jobs:
             build
 
   docker:
-    name: Docker build
+    name: Docker build (${{ matrix.target }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [runner-lite, runner-full]
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
           context: .
+          target: ${{ matrix.target }}
           push: false

@@ -1,9 +1,11 @@
 services:
   zhermex:
+    # :latest = variante lite ; :full (ou :vX.Y.Z-full) = variante avec chromium + xvfb
     image: ghcr.io/zareix/zhermex:latest
     build:
       context: .
       dockerfile: Dockerfile
+      # target: runner-full  # décommenter pour builder la variante full localement
     container_name: zhermex
     restart: unless-stopped
     ports:
@@ -20,10 +22,12 @@ services:
       # Optionnel : outils/MCP installés et maintenus à jour au démarrage via mise
       # (persistés dans /data/mise ; supporte les backends github:, npm:, etc.)
       # ZHERMEX_TOOLS: "bun@latest node@22 github:dondai44423/bladebro@latest npm:@karakeep/mcp@latest"
-      # Optionnel : paquets Debian système supplémentaires (chromium, xvfb,
-      # fonts-liberation et fonts-noto-color-emoji sont déjà pré-installés).
-      # Nécessite de démarrer le conteneur en root (user: "0:0") : l'entrypoint
-      # installe les paquets puis abandonne les privilèges vers l'UID 1000.
+      # Optionnel : paquets Debian système supplémentaires.
+      # La variante :full pré-installe chromium, xvfb, fonts-liberation et
+      # fonts-noto-color-emoji ; sur :latest (lite), utiliser :full ou
+      # ZHERMEX_APT_PACKAGES. Nécessite de démarrer le conteneur en root
+      # (user: "0:0") : l'entrypoint installe les paquets puis abandonne les
+      # privilèges vers l'UID 1000.
       # ZHERMEX_APT_PACKAGES: "ffmpeg poppler-utils"
       # ZHERMEX_APT_PACKAGES_FILE: /data/apt-packages.txt
     # user: "0:0"  # requis uniquement pour ZHERMEX_APT_PACKAGES(_FILE)
