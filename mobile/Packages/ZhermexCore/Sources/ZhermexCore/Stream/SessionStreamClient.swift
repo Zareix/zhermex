@@ -9,6 +9,7 @@ public struct SessionStreamConfig: Sendable {
   public let onSeqAdvanced: @Sendable (Int) -> Void
   public let onUnauthorized: @Sendable () -> Void
   public let onApplyResult: @MainActor @Sendable (SessionEventApplyResult) -> Void
+  public let onEvent: @MainActor @Sendable (SessionEvent) -> Void
   public let urlSession: URLSession
 
   public init(
@@ -19,6 +20,7 @@ public struct SessionStreamConfig: Sendable {
     onSeqAdvanced: @escaping @Sendable (Int) -> Void = { _ in },
     onUnauthorized: @escaping @Sendable () -> Void = {},
     onApplyResult: @escaping @MainActor @Sendable (SessionEventApplyResult) -> Void = { _ in },
+    onEvent: @escaping @MainActor @Sendable (SessionEvent) -> Void = { _ in },
     urlSession: URLSession = .shared
   ) {
     self.baseUrl = baseUrl
@@ -28,6 +30,7 @@ public struct SessionStreamConfig: Sendable {
     self.onSeqAdvanced = onSeqAdvanced
     self.onUnauthorized = onUnauthorized
     self.onApplyResult = onApplyResult
+    self.onEvent = onEvent
     self.urlSession = urlSession
   }
 }
@@ -229,6 +232,7 @@ public final class SessionStreamClient {
     if applied.hasEffects {
       config.onApplyResult(applied)
     }
+    config.onEvent(event)
   }
 
   private func queueSeqPersist(_ seq: Int) {

@@ -899,6 +899,15 @@ final class ChatSessionController {
       streamStore.syncFromActiveRun(detail.activeRun)
       streamStore.syncPendingSecrets(detail.pendingSecrets ?? [])
       streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
+      if let activeRun = detail.activeRun, activeRun.finishedAt == nil {
+        LiveActivityManager.shared.startRun(
+          runId: activeRun.id,
+          sessionId: id,
+          sessionTitle: detail.session.title,
+          profileSlug: SettingsStore.shared.getProfileSlug() ?? "",
+          startedAt: parseISO8601Date(activeRun.startedAt) ?? Date()
+        )
+      }
       error = nil
 
       ensureStreamConnected(sessionId: id, afterSeq: detail.latestSeq)
@@ -954,6 +963,19 @@ final class ChatSessionController {
       },
       onApplyResult: { [weak self] result in
         self?.handleStreamEffects(result, for: id)
+      },
+      onEvent: { [weak self] event in
+        guard let self else { return }
+        let title = self.session?.title ?? self.resolvedTitle(fallback: "Chat")
+        let profileSlug = SettingsStore.shared.getProfileSlug() ?? ""
+        Task {
+          await LiveActivityManager.shared.handle(
+            event: event,
+            sessionId: id,
+            sessionTitle: title,
+            profileSlug: profileSlug
+          )
+        }
       }
     )
 
@@ -1070,9 +1092,17 @@ final class ChatSessionController {
           sessionId: targetSessionId,
           content: .parts(parts)
         )
-        let nowIso = Date().ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        let now = Date()
+        let nowIso = now.ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
         streamStore.seedActiveRun(sent.runId, startedAt: nowIso)
         streamClient?.setTrackedRunId(sent.runId)
+        LiveActivityManager.shared.startRun(
+          runId: sent.runId,
+          sessionId: targetSessionId,
+          sessionTitle: session?.title ?? "Chat",
+          profileSlug: SettingsStore.shared.getProfileSlug() ?? "",
+          startedAt: now
+        )
         router?.notifySessionsChanged()
       }
 
@@ -1143,6 +1173,13 @@ final class ChatSessionController {
     } catch {
       self.error = formatNetworkError(error)
     }
+  }
+
+  private func parseISO8601Date(_ raw: String) -> Date? {
+    if let date = try? Date(raw, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) {
+      return date
+    }
+    return try? Date(raw, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: false))
   }
 
   func applyLocalTitleUpdate(_ title: String) {

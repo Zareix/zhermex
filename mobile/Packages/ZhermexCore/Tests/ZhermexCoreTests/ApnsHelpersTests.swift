@@ -55,4 +55,35 @@ struct ApnsHelpersTests {
     #expect(decoded.devices[0].label == "iPhone 16")
     #expect(decoded.devices[0].deviceToken == "0123456789abcdef0123456789abcdef")
   }
+
+  @Test("Decodes LiveActivityRegistrationResponse from server JSON")
+  func decodesLiveActivityRegistrationResponse() throws {
+    let json = """
+      {
+        "run_id": "run_42",
+        "session_id": "sess_42",
+        "registered": true
+      }
+      """
+    let decoded = try JSONDecoder().decode(
+      LiveActivityRegistrationResponse.self,
+      from: Data(json.utf8)
+    )
+    #expect(decoded.runId == "run_42")
+    #expect(decoded.sessionId == "sess_42")
+    #expect(decoded.registered == true)
+  }
+
+  @Test("Live Activities preference defaults to enabled and persists toggles")
+  func liveActivitiesPreferencePersistence() throws {
+    let suite = "zhermex.tests.liveActivities.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = SettingsStore(defaults: defaults, syncKeychain: false)
+    #expect(store.isLiveActivitiesEnabled() == true)
+    store.setLiveActivitiesEnabled(false)
+    #expect(store.isLiveActivitiesEnabled() == false)
+    store.setLiveActivitiesEnabled(true)
+    #expect(store.isLiveActivitiesEnabled() == true)
+  }
 }

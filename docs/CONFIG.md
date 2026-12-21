@@ -64,6 +64,8 @@ notifiers:
       bundle_id: "com.raphaelgc.zhermex"
       private_key: "${APNS_PRIVATE_KEY}" # contenu PEM du .p8 (supporte \n) ou chemin fichier .p8
       # sandbox: true # optionnel ; par défaut utilise l'environnement déclaré par chaque iPhone
+      # Les Live Activities réutilisent ce notifier APNs avec le topic `<bundle_id>.push-type.liveactivity`.
+      # Aucune clé dédiée n'est requise : l'app iOS enregistre le token d'activité par run.
   bark:
     kind: webhook
     method: POST

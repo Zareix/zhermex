@@ -27,6 +27,8 @@
 	<string>Select photos to attach to your Zhermex conversations.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images from your Zhermex conversations to your photo library.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

@@ -1,3 +1,4 @@
+@preconcurrency import ActivityKit
 import Foundation
 import Observation
 import UIKit
@@ -10,6 +11,7 @@ final class PushNotificationManager {
 
   private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
   private(set) var deviceToken: String?
+  private(set) var pushToStartToken: String?
   private(set) var registeredDevice: ApnsDeviceRecord?
   private(set) var registeredDevices: [ApnsDeviceRecord] = []
   private(set) var isEnabled: Bool
@@ -17,6 +19,7 @@ final class PushNotificationManager {
   private(set) var lastError: String?
 
   private var isAuthenticated = false
+  private var pushToStartTask: Task<Void, Never>?
   private let api: ZhermexAPIClient
   private let settings: SettingsStore
 
@@ -59,8 +62,24 @@ final class PushNotificationManager {
     await refreshRegisteredDevices()
     if isEnabled && isAuthorized {
       UIApplication.shared.registerForRemoteNotifications()
+      observePushToStartTokensIfNeeded()
       if let token = deviceToken {
         await uploadToken(token)
+      }
+    }
+  }
+
+  private func observePushToStartTokensIfNeeded() {
+    guard pushToStartTask == nil else { return }
+    pushToStartTask = Task { [weak self] in
+      for await tokenData in Activity<RunActivityAttributes>.pushToStartTokenUpdates {
+        if Task.isCancelled { break }
+        guard let self else { break }
+        let hex = ApnsHelpers.hexToken(from: tokenData)
+        self.pushToStartToken = hex
+        if self.isEnabled && self.isAuthenticated, let token = self.deviceToken {
+          await self.uploadToken(token)
+        }
       }
     }
   }
@@ -163,6 +182,7 @@ final class PushNotificationManager {
       let record = try await api.registerApnsDevice(
         deviceToken: token,
         environment: Self.currentApnsEnvironment,
+        pushToStartToken: pushToStartToken,
         label: label.isEmpty ? "iPhone" : label
       )
       registeredDevice = record

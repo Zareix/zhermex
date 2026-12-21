@@ -8,6 +8,7 @@ struct ZhermexApp: App {
   @State private var auth = AuthStore()
   @State private var router = AppRouter()
   private let pushManager = PushNotificationManager.shared
+  private let liveActivities = LiveActivityManager.shared
 
   var body: some Scene {
     WindowGroup {
@@ -15,6 +16,7 @@ struct ZhermexApp: App {
         .environment(auth)
         .environment(router)
         .environment(pushManager)
+        .environment(liveActivities)
         .preferredColorScheme(auth.appearanceMode.preferredColorScheme)
         .task {
           await auth.retryBoot()

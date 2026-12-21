@@ -2299,4 +2299,201 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
+
+    struct SlowRunProvider;
+
+    #[async_trait]
+    impl LlmProvider for SlowRunProvider {
+        async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+            if req.tools.is_empty() {
+                let events = vec![
+                    Ok(LlmEvent::TextDelta {
+                        delta: "Slow task".to_string(),
+                    }),
+                    Ok(LlmEvent::Done {
+                        finish_reason: Some("stop".to_string()),
+                    }),
+                ];
+                return Ok(Box::pin(futures::stream::iter(events)));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let events = vec![
+                Ok(LlmEvent::ThinkingDelta {
+                    delta: "Planning".to_string(),
+                }),
+                Ok(LlmEvent::TextDelta {
+                    delta: "Done".to_string(),
+                }),
+                Ok(LlmEvent::Done {
+                    finish_reason: Some("stop".to_string()),
+                }),
+            ];
+            Ok(Box::pin(futures::stream::iter(events)))
+        }
+    }
+
+    #[tokio::test]
+    async fn live_activity_token_registration_requires_active_run_and_profile_ownership() {
+        let dir = tempdir().unwrap();
+        let state = AppState::init(HomeLayout::from_root(dir.path()))
+            .unwrap()
+            .with_provider_override(Arc::new(SlowRunProvider));
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/profiles")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"slug":"other","display_name":"Other"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let session_id = session_json["id"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{session_id}/messages"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Slow task"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+        let sent_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let run_id = sent_json["run_id"].as_str().unwrap().to_string();
+
+        let activity_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        // Wrong profile cannot attach to the run.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/runs/{run_id}/live-activity"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("x-zhermex-profile", "other")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"activity_push_token":"{activity_token}","environment":"sandbox"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // Invalid token rejected.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/runs/{run_id}/live-activity"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"activity_push_token":"not-hex"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        // Active run of the active profile accepts the token.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/runs/{run_id}/live-activity"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"activity_push_token":"{activity_token}","environment":"sandbox"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let reg_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reg_json["registered"], true);
+        assert_eq!(reg_json["run_id"], run_id);
+        assert_eq!(reg_json["session_id"], session_id);
+
+        for _ in 0..60 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // Once the run settled, late token registration is rejected.
+        let res = app
+            .oneshot(
+                Request::post(format!("/api/v1/runs/{run_id}/live-activity"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"activity_push_token":"{activity_token}","environment":"sandbox"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
 }

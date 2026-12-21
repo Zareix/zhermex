@@ -63,14 +63,14 @@ clean:
 
 # Format Swift sources for mobile (Apple swift-format)
 mobile-fmt:
-    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE swift format format -i -p -r --configuration mobile/.swift-format mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Zhermex
+    env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE swift format format -i -p -r --configuration mobile/.swift-format mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Shared mobile/ios/Zhermex mobile/ios/ZhermexWidgets
 
 # Check Swift formatting (swift-format) and lint (swift-format lint + SwiftLint)
 mobile-check:
     #!/usr/bin/env bash
     set -euo pipefail
     CLEAN_ENV=(env -u SDKROOT -u DEVELOPER_DIR -u CC -u CXX -u LD -u NIX_LDFLAGS -u NIX_CFLAGS_COMPILE)
-    SWIFT_DIRS=(mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Zhermex)
+    SWIFT_DIRS=(mobile/Packages/ZhermexCore/Sources mobile/Packages/ZhermexCore/Tests mobile/ios/Shared mobile/ios/Zhermex mobile/ios/ZhermexWidgets)
     unformatted=()
     while IFS= read -r -d '' file; do
       if ! diff -q "$file" <("${CLEAN_ENV[@]}" swift format format --configuration mobile/.swift-format "$file") >/dev/null; then

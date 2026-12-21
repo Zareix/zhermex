@@ -117,7 +117,7 @@ La version de l'app porte `X.Y.Z` et doit rester synchrone partout. Le workflow 
 | `desktop/package.json` | `version` (source de `app.getVersion()` → check compat desktop/serveur) |
 | `Cargo.toml` | `[workspace.package]` `version` |
 | `Cargo.lock` | les 6 crates `zhermex-*` (via `cargo metadata` pour valider) |
-| `mobile/ios/Zhermex.xcodeproj/project.pbxproj` | `MARKETING_VERSION` (2 occurrences, Debug + Release). Ne pas toucher à `CURRENT_PROJECT_VERSION` (build number) sans demande |
+| `mobile/ios/Zhermex.xcodeproj/project.pbxproj` | `MARKETING_VERSION` (4 occurrences : Debug + Release pour `Zhermex` et `ZhermexWidgets`). Ne pas toucher à `CURRENT_PROJECT_VERSION` (build number) sans demande |
 
 Commit de bump séparé au format `chore(release): vX.Y.Z`, puis tag annoté `vX.Y.Z` et push de la branche + du tag (`git push origin vX.Y.Z`, jamais `--tags`).
 

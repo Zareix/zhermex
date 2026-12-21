@@ -18,6 +18,7 @@ public final class SettingsStore: @unchecked Sendable {
     static let sessionSeqs = "zhermex.sessionSeqs"
     static let apnsDeviceToken = "zhermex.apns.deviceToken"
     static let apnsPushEnabled = "zhermex.apns.pushEnabled"
+    static let liveActivitiesEnabled = "zhermex.liveActivities.enabled"
   }
 
   private let lock = NSLock()
@@ -201,6 +202,21 @@ public final class SettingsStore: @unchecked Sendable {
   public func setApnsPushEnabled(_ enabled: Bool) {
     lock.lock()
     defaults.set(enabled, forKey: Keys.apnsPushEnabled)
+    lock.unlock()
+  }
+
+  public func isLiveActivitiesEnabled() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if defaults.object(forKey: Keys.liveActivitiesEnabled) == nil {
+      return true
+    }
+    return defaults.bool(forKey: Keys.liveActivitiesEnabled)
+  }
+
+  public func setLiveActivitiesEnabled(_ enabled: Bool) {
+    lock.lock()
+    defaults.set(enabled, forKey: Keys.liveActivitiesEnabled)
     lock.unlock()
   }
 

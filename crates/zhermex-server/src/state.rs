@@ -40,15 +40,16 @@ pub struct AppState {
 
 impl AppState {
     pub fn init(home: HomeLayout) -> Result<Self> {
-        let config = home.ensure_initialized()?;
+        let config = Arc::new(RwLock::new(home.ensure_initialized()?));
         let global_store = GlobalStore::open(&home.global_db_path())?;
         let mcp_manager = McpClientManager::with_profiles_dir(home.profiles_dir());
+        let run_manager = RunManager::new().with_live_activity_config(config.clone());
 
         let state = Self {
             home,
-            config: Arc::new(RwLock::new(config)),
+            config,
             global_store,
-            run_manager: RunManager::new(),
+            run_manager,
             mcp_manager,
             cron_engine: CronEngine::new(),
             started_at: Instant::now(),

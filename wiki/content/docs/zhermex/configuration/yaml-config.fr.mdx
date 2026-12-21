@@ -57,6 +57,7 @@ notifiers:
       bundle_id: 'com.raphaelgc.zhermex'
       private_key: '${APNS_PRIVATE_KEY}' # contenu PEM .p8 (supporte \n) ou chemin fichier .p8
       # sandbox: true # override optionnel ; utilise sinon l'environnement déclaré par l'appareil
+      # Les Live Activities réutilisent ce notifier APNs (topic `<bundle_id>.push-type.liveactivity`).
   bark:
     kind: webhook
     method: POST
