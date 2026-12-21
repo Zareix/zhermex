@@ -98,6 +98,17 @@ struct ObservabilityView: View {
         .font(.caption)
         .foregroundStyle(palette.textMuted)
 
+        if let cacheRead = stats.totals.cacheReadTokens, cacheRead > 0 {
+          let hit = stats.totals.cacheHitRate.map { String(format: "%.1f%% hit", $0 * 100) }
+          let created = stats.totals.cacheCreationInputTokens ?? 0
+          Text(
+            "Cache: \(formatTokens(cacheRead)) read · \(formatTokens(created)) created"
+              + (hit.map { " · \($0)" } ?? "")
+          )
+          .font(.caption)
+          .foregroundStyle(palette.textMuted)
+        }
+
         Divider()
           .overlay(palette.border)
 
@@ -239,6 +250,12 @@ struct ObservabilityView: View {
             )
             .font(.caption)
             .foregroundStyle(palette.textMuted)
+            if let cacheRead = model.cacheReadTokens, cacheRead > 0 {
+              let hit = model.cacheHitRate.map { String(format: " (%.1f%%)", $0 * 100) } ?? ""
+              Text("Cache: \(formatTokens(cacheRead)) read\(hit)")
+                .font(.caption)
+                .foregroundStyle(palette.textMuted)
+            }
           }
           .padding(.vertical, 2)
         }

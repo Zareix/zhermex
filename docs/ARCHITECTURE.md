@@ -323,9 +323,10 @@ pub trait Notifier: Send + Sync {
 ## 9. Modèle SQLite (`state.db` par profil)
 
 - **`sessions`** : `id`, `title`, `created_at`, `updated_at`, `source` (`chat` | `cron`), `cron_id`, `model_override`, `archived`, `summary`.
+- **Prompt caching** : `ContextBuilder` isole le préfixe statique (SOUL, environnement, instructions médias, secrets) dans un premier message système et le contexte mutable (`<user_context>`, `<memory>`, `<available_skills>`, `<conversation_summary>`) dans un second ; `OpenAiCompatProvider` émet `prompt_cache_key` et/ou des breakpoints `cache_control: {"type": "ephemeral"}` (système stable, définitions d'outils, frontière de l'historique) selon `providers.<name>.prompt_caching` et la détection de l'endpoint.
 - **`messages`** : `id`, `session_id`, `run_id`, `role`, `content_json`, `token_usage_json`, `created_at`.
 - **`messages_fts`** *(FTS5)* : indexe `session_id`, `message_id`, `plain_text` via triggers sur `messages`.
-- **`runs`** : `id`, `session_id`, `status` (`queued` | `running` | `completed` | `failed` | `cancelled`), `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`, `ttft_ms`, `turns_count`.
+- **`runs`** : `id`, `session_id`, `status` (`queued` | `running` | `completed` | `failed` | `cancelled`), `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json` (inclut `cached_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), `ttft_ms`, `turns_count`.
 - **`run_events`** : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`.
 - **`attachments`** : `id`, `session_id`, `message_id`, `filename`, `mime_type`, `size_bytes`, `storage_name`, `sha256`, `created_at` (métadonnées des pièces jointes chat ; les octets résident dans `profiles/<slug>/uploads/<storage_name>` pour garder `messages`/`queued_messages` compacts).
 - **`tool_executions`** : `id`, `run_id`, `session_id`, `tool_call_id`, `tool_name`, `mcp_server`, `duration_ms`, `is_error`, `created_at` (agrégations latence & taux d'erreur pour `/api/v1/stats`).

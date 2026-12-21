@@ -11,7 +11,7 @@ use reqwest::header::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zhermex_core::config::{ProviderConfig, interpolate_env};
+use zhermex_core::config::{PromptCachingMode, ProviderConfig, interpolate_env};
 use zhermex_core::traits::{
     ChatMessage, ChatRequest, ContentPart, LlmEvent, LlmEventStream, LlmProvider, MessageRole,
     ProviderModelInfo, TokenUsage,
@@ -28,6 +28,8 @@ pub struct OpenAiCompatProvider {
     models_endpoint: String,
     api_key: String,
     default_headers: Vec<(String, String)>,
+    prompt_cache_key_enabled: bool,
+    cache_control_enabled: bool,
     /// /models cache: one fetch per 5 min across runs (compaction resolves
     /// its percent-based threshold from it on every tool iteration).
     models_cache: ModelsCache,
@@ -61,12 +63,22 @@ impl OpenAiCompatProvider {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
 
+        let prompt_cache_key_enabled =
+            resolve_caching_mode(cfg.prompt_caching.prompt_cache_key, || {
+                auto_prompt_cache_key_supported(base)
+            });
+        let cache_control_enabled = resolve_caching_mode(cfg.prompt_caching.cache_control, || {
+            auto_cache_control_supported(base)
+        });
+
         Ok(Self {
             client,
             endpoint,
             models_endpoint,
             api_key: cfg.resolved_api_key(),
             default_headers,
+            prompt_cache_key_enabled,
+            cache_control_enabled,
             models_cache: Arc::new(Mutex::new(None)),
         })
     }
@@ -230,6 +242,44 @@ impl OpenAiCompatProvider {
     }
 }
 
+fn resolve_caching_mode(mode: PromptCachingMode, auto: impl FnOnce() -> bool) -> bool {
+    match mode {
+        PromptCachingMode::Auto => auto(),
+        PromptCachingMode::Enabled => true,
+        PromptCachingMode::Disabled => false,
+    }
+}
+
+fn url_host(base_url: &str) -> String {
+    let trimmed = base_url.trim();
+    let rest = trimmed.split_once("://").map(|(_, r)| r).unwrap_or(trimmed);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// OpenAI-compatible endpoints known to accept the `prompt_cache_key` field.
+fn auto_prompt_cache_key_supported(base_url: &str) -> bool {
+    let host = url_host(base_url);
+    host.ends_with("openai.com")
+        || host.ends_with("openrouter.ai")
+        || host.ends_with("opencode.ai")
+        || host.ends_with("anthropic.com")
+}
+
+/// Anthropic/OpenRouter-compatible endpoints that accept explicit
+/// `cache_control: {"type": "ephemeral"}` breakpoints.
+fn auto_cache_control_supported(base_url: &str) -> bool {
+    let host = url_host(base_url);
+    host.ends_with("openrouter.ai") || host.ends_with("anthropic.com") || host.contains("anthropic")
+}
+
 /// Redacted endpoint label for logs: scheme + host[:port] only — strips
 /// userinfo, path and query so credentials embedded in URLs are never logged.
 fn endpoint_host(url: &str) -> String {
@@ -248,7 +298,13 @@ fn endpoint_host(url: &str) -> String {
 #[async_trait]
 impl LlmProvider for OpenAiCompatProvider {
     async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
-        let payload = build_openai_payload(&req);
+        let payload = build_openai_payload_with_options(
+            &req,
+            PromptCachingOptions {
+                prompt_cache_key: self.prompt_cache_key_enabled,
+                cache_control: self.cache_control_enabled,
+            },
+        );
         let headers = self.build_headers(req.session_id.as_deref(), true)?;
 
         tracing::debug!(
@@ -513,8 +569,79 @@ fn parse_models_payload(raw: &str) -> Result<Vec<ProviderModelInfo>> {
     Ok(models)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct PromptCachingOptions {
+    prompt_cache_key: bool,
+    cache_control: bool,
+}
+
+fn derive_prompt_cache_key(session_id: &str) -> Option<String> {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return None;
+    }
+    // OpenAI caps prompt_cache_key at 64 characters; UUIDv7 session ids fit
+    // comfortably with the prefix.
+    Some(format!("zhermex-{sid}").chars().take(64).collect())
+}
+
+fn attach_ephemeral_cache_control(msg: &mut Value) {
+    let Some(content) = msg.get_mut("content") else {
+        return;
+    };
+    match content {
+        Value::String(text) if !text.is_empty() => {
+            let text = std::mem::take(text);
+            *content = json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" },
+            }]);
+        }
+        Value::Array(parts) => {
+            let idx = parts
+                .iter()
+                .rposition(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+                .or_else(|| parts.len().checked_sub(1));
+            if let Some(idx) = idx
+                && let Some(block) = parts.get_mut(idx)
+                && block.is_object()
+            {
+                block["cache_control"] = json!({ "type": "ephemeral" });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_cache_control_breakpoints(messages: &mut [Value]) {
+    // Breakpoint 1: stable system prefix (first system block).
+    if let Some(system) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        attach_ephemeral_cache_control(system);
+    }
+    // Breakpoint 2: recent history boundary (last conversation message).
+    if let Some(last) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+    {
+        attach_ephemeral_cache_control(last);
+    }
+}
+
+#[cfg(test)]
 fn build_openai_payload(req: &ChatRequest) -> Value {
-    let messages: Vec<Value> = req.messages.iter().flat_map(serialize_message).collect();
+    build_openai_payload_with_options(req, PromptCachingOptions::default())
+}
+
+fn build_openai_payload_with_options(req: &ChatRequest, options: PromptCachingOptions) -> Value {
+    let mut messages: Vec<Value> = req.messages.iter().flat_map(serialize_message).collect();
+    if options.cache_control {
+        apply_cache_control_breakpoints(&mut messages);
+    }
 
     let mut body = json!({
         "model": req.model,
@@ -529,19 +656,31 @@ fn build_openai_payload(req: &ChatRequest) -> Value {
     if let Some(max_tokens) = req.max_tokens {
         body["max_tokens"] = json!(max_tokens);
     }
+    if options.prompt_cache_key
+        && let Some(key) = req.session_id.as_deref().and_then(derive_prompt_cache_key)
+    {
+        body["prompt_cache_key"] = json!(key);
+    }
     if !req.tools.is_empty() {
+        let last_idx = req.tools.len() - 1;
         let tools: Vec<Value> = req
             .tools
             .iter()
-            .map(|t| {
-                json!({
+            .enumerate()
+            .map(|(idx, t)| {
+                let mut tool = json!({
                     "type": "function",
                     "function": {
                         "name": t.name,
                         "description": t.description,
                         "parameters": t.parameters,
                     }
-                })
+                });
+                // Breakpoint 3: cache the tool definitions block.
+                if options.cache_control && idx == last_idx {
+                    tool["cache_control"] = json!({ "type": "ephemeral" });
+                }
+                tool
             })
             .collect();
         body["tools"] = json!(tools);
@@ -720,6 +859,18 @@ struct SseUsage {
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
     total_tokens: Option<u64>,
+    /// OpenAI: `prompt_tokens_details.cached_tokens`.
+    prompt_tokens_details: Option<SsePromptTokensDetails>,
+    /// Anthropic / OpenRouter.
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SsePromptTokensDetails {
+    cached_tokens: Option<u64>,
+    /// OpenRouter uses `cache_write_tokens` for Anthropic cache creation.
+    cache_write_tokens: Option<u64>,
 }
 
 /// Transient HTTP statuses worth retrying: timeout, rate limit and server errors.
@@ -867,10 +1018,25 @@ pub(crate) fn parse_sse_chunk(data: &str) -> Vec<Result<LlmEvent>> {
     }
 
     if let Some(usage) = chunk.usage {
+        let prompt_tokens = usage.prompt_tokens.unwrap_or(0);
+        let completion_tokens = usage.completion_tokens.unwrap_or(0);
+        let total_tokens = usage
+            .total_tokens
+            .unwrap_or(prompt_tokens.saturating_add(completion_tokens));
+        let details = usage.prompt_tokens_details.as_ref();
+        let cached_tokens = details.and_then(|d| d.cached_tokens).unwrap_or(0);
+        let cache_read_input_tokens = usage.cache_read_input_tokens.unwrap_or(0);
+        let cache_creation_input_tokens = usage
+            .cache_creation_input_tokens
+            .or_else(|| details.and_then(|d| d.cache_write_tokens))
+            .unwrap_or(0);
         events.push(Ok(LlmEvent::Usage(TokenUsage {
-            prompt_tokens: usage.prompt_tokens.unwrap_or(0),
-            completion_tokens: usage.completion_tokens.unwrap_or(0),
-            total_tokens: usage.total_tokens.unwrap_or(0),
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cached_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
         })));
     }
 
@@ -1210,6 +1376,7 @@ mod tests {
             base_url: "https://opencode.ai/zen/go/v1".to_string(),
             api_key: "test-key".to_string(),
             default_headers: BTreeMap::new(),
+            prompt_caching: Default::default(),
         })
         .unwrap();
 
@@ -1236,9 +1403,181 @@ mod tests {
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: "test-key".to_string(),
             default_headers: BTreeMap::new(),
+            prompt_caching: Default::default(),
         })
         .unwrap();
         let other_headers = other.build_headers(None, true).unwrap();
         assert!(other_headers.get("x-opencode-session").is_none());
+    }
+
+    #[test]
+    fn auto_detects_prompt_caching_support_per_endpoint() {
+        use zhermex_core::config::{PromptCachingConfig, ProviderKind};
+
+        let provider = |base_url: &str, prompt_caching: PromptCachingConfig| {
+            OpenAiCompatProvider::from_config(&ProviderConfig {
+                kind: ProviderKind::OpenAiCompat,
+                base_url: base_url.to_string(),
+                api_key: "test-key".to_string(),
+                default_headers: Default::default(),
+                prompt_caching,
+            })
+            .unwrap()
+        };
+
+        let openrouter = provider("https://openrouter.ai/api/v1", Default::default());
+        assert!(openrouter.prompt_cache_key_enabled);
+        assert!(openrouter.cache_control_enabled);
+
+        let openai = provider("https://api.openai.com/v1", Default::default());
+        assert!(openai.prompt_cache_key_enabled);
+        assert!(!openai.cache_control_enabled);
+
+        let local = provider("http://127.0.0.1:8080/v1", Default::default());
+        assert!(!local.prompt_cache_key_enabled);
+        assert!(!local.cache_control_enabled);
+
+        let forced = provider(
+            "http://127.0.0.1:8080/v1",
+            PromptCachingConfig {
+                prompt_cache_key: PromptCachingMode::Enabled,
+                cache_control: PromptCachingMode::Enabled,
+            },
+        );
+        assert!(forced.prompt_cache_key_enabled);
+        assert!(forced.cache_control_enabled);
+
+        let disabled = provider(
+            "https://openrouter.ai/api/v1",
+            PromptCachingConfig {
+                prompt_cache_key: PromptCachingMode::Disabled,
+                cache_control: PromptCachingMode::Disabled,
+            },
+        );
+        assert!(!disabled.prompt_cache_key_enabled);
+        assert!(!disabled.cache_control_enabled);
+    }
+
+    #[test]
+    fn serializes_cache_control_breakpoints_and_prompt_cache_key() {
+        let req = ChatRequest {
+            model: "anthropic/claude-sonnet-4".into(),
+            messages: vec![
+                ChatMessage {
+                    role: MessageRole::System,
+                    parts: vec![ContentPart::Text {
+                        text: "stable prefix".into(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::System,
+                    parts: vec![ContentPart::Text {
+                        text: "mutable memory".into(),
+                    }],
+                },
+                ChatMessage {
+                    role: MessageRole::User,
+                    parts: vec![ContentPart::Text {
+                        text: "hello".into(),
+                    }],
+                },
+            ],
+            tools: vec![
+                zhermex_core::traits::ToolDefinition {
+                    name: "a".into(),
+                    description: "first".into(),
+                    parameters: json!({"type": "object"}),
+                },
+                zhermex_core::traits::ToolDefinition {
+                    name: "b".into(),
+                    description: "last".into(),
+                    parameters: json!({"type": "object"}),
+                },
+            ],
+            temperature: None,
+            max_tokens: None,
+            session_id: Some("sess-123".into()),
+        };
+
+        let plain = build_openai_payload(&req);
+        assert!(plain.get("prompt_cache_key").is_none());
+        assert_eq!(plain["messages"][0]["content"], json!("stable prefix"));
+        assert!(plain["tools"][1].get("cache_control").is_none());
+
+        let cached = build_openai_payload_with_options(
+            &req,
+            PromptCachingOptions {
+                prompt_cache_key: true,
+                cache_control: true,
+            },
+        );
+        assert_eq!(cached["prompt_cache_key"], json!("zhermex-sess-123"));
+        // Stable system block gets a breakpoint; the mutable system block does not.
+        assert_eq!(
+            cached["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(cached["messages"][1]["content"], json!("mutable memory"));
+        // Recent history boundary.
+        assert_eq!(
+            cached["messages"][2]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        // Tool definitions: only the last one carries the breakpoint.
+        assert!(cached["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            cached["tools"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+
+        // Without a session id no cache key is emitted.
+        let mut no_sid = req.clone();
+        no_sid.session_id = None;
+        let cached = build_openai_payload_with_options(
+            &no_sid,
+            PromptCachingOptions {
+                prompt_cache_key: true,
+                cache_control: false,
+            },
+        );
+        assert!(cached.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn parses_cached_tokens_across_provider_formats() {
+        let openai = r#"{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_tokens_details":{"cached_tokens":800}}}"#;
+        let evs = parse_sse_chunk(openai);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::Usage(u) => {
+                assert_eq!(u.prompt_tokens, 1000);
+                assert_eq!(u.cached_tokens, 800);
+                assert_eq!(u.cache_read_input_tokens, 0);
+                assert_eq!(u.cache_creation_input_tokens, 0);
+                assert_eq!(u.cache_read_tokens(), 800);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let anthropic = r#"{"choices":[],"usage":{"prompt_tokens":200,"completion_tokens":30,"total_tokens":230,"cache_read_input_tokens":600,"cache_creation_input_tokens":150}}"#;
+        let evs = parse_sse_chunk(anthropic);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::Usage(u) => {
+                assert_eq!(u.cache_read_input_tokens, 600);
+                assert_eq!(u.cache_creation_input_tokens, 150);
+                assert_eq!(u.cache_read_tokens(), 600);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let openrouter = r#"{"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":300,"cache_write_tokens":120}}}"#;
+        let evs = parse_sse_chunk(openrouter);
+        match evs[0].as_ref().unwrap() {
+            LlmEvent::Usage(u) => {
+                assert_eq!(u.total_tokens, 520);
+                assert_eq!(u.cached_tokens, 300);
+                assert_eq!(u.cache_creation_input_tokens, 120);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

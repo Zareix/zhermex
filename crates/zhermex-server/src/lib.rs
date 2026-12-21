@@ -184,6 +184,7 @@ mod tests {
                     prompt_tokens: 10,
                     completion_tokens: 5,
                     total_tokens: 15,
+                    ..Default::default()
                 })),
                 Ok(LlmEvent::Done {
                     finish_reason: Some("stop".to_string()),
@@ -1225,14 +1226,22 @@ mod tests {
         // Both compaction and main turn must propagate session_id (required by e.g. OpenCode Go).
         assert_eq!(reqs[0].session_id.as_deref(), Some(session.id.as_str()));
         assert_eq!(reqs[1].session_id.as_deref(), Some(session.id.as_str()));
-        let final_sys = match &reqs[1].messages[0].parts[0] {
-            ContentPart::Text { text } => text.as_str(),
-            _ => "",
-        };
+        let final_sys = reqs[1]
+            .messages
+            .iter()
+            .filter(|m| matches!(m.role, zhermex_core::traits::MessageRole::System))
+            .flat_map(|m| m.parts.iter())
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(final_sys.contains("<conversation_summary>"));
         assert!(final_sys.contains("Rust agent named Zhermex"));
-        // 1 system + 6 recent kept messages (11 active - 5 compacted)
-        assert_eq!(reqs[1].messages.len(), 7);
+        // 2 system messages (stable prefix + mutable context) + 6 recent kept
+        // messages (11 active - 5 compacted).
+        assert_eq!(reqs[1].messages.len(), 8);
     }
 
     #[tokio::test]
@@ -1278,6 +1287,7 @@ mod tests {
                         prompt_tokens: 1_200,
                         completion_tokens: 20,
                         total_tokens: 1_220,
+                        ..Default::default()
                     })),
                     Ok(LlmEvent::Done {
                         finish_reason: Some("stop".to_string()),
@@ -1344,6 +1354,7 @@ mod tests {
                 prompt_tokens: 55_000,
                 completion_tokens: 30,
                 total_tokens: 55_030,
+                ..Default::default()
             });
             store
                 .insert_message(

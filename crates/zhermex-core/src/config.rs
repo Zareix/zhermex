@@ -187,6 +187,7 @@ impl Default for GlobalConfig {
                 base_url: "https://openrouter.ai/api/v1".to_string(),
                 api_key: "${OPENROUTER_API_KEY}".to_string(),
                 default_headers: BTreeMap::from([("X-Title".to_string(), "Zhermex".to_string())]),
+                prompt_caching: PromptCachingConfig::default(),
             },
         );
 
@@ -418,6 +419,29 @@ pub enum ProviderKind {
     OpenAiCompat,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptCachingMode {
+    /// Enable only on known compatible endpoints (safe default).
+    #[default]
+    Auto,
+    /// Always emit the caching fields (use on compatible gateways not auto-detected).
+    #[serde(alias = "always")]
+    Enabled,
+    /// Never emit the caching fields.
+    #[serde(alias = "off", alias = "never")]
+    Disabled,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct PromptCachingConfig {
+    /// `prompt_cache_key` request field (OpenAI-compatible providers).
+    pub prompt_cache_key: PromptCachingMode,
+    /// Anthropic/OpenRouter `cache_control: {"type": "ephemeral"}` breakpoints.
+    pub cache_control: PromptCachingMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProviderConfig {
     pub kind: ProviderKind,
@@ -426,6 +450,8 @@ pub struct ProviderConfig {
     pub api_key: String,
     #[serde(default)]
     pub default_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub prompt_caching: PromptCachingConfig,
 }
 
 impl ProviderConfig {
@@ -1345,5 +1371,49 @@ tools:
         assert_eq!(parsed.tools.secrets.mount, "kv");
         assert_eq!(parsed.tools.secrets.path_prefix, "zhermex/perso");
         assert_eq!(parsed.tools.secrets.namespace.as_deref(), Some("home"));
+    }
+
+    #[test]
+    fn parses_provider_prompt_caching_config_with_safe_auto_default() {
+        let legacy: GlobalConfig = serde_yaml_ng::from_str(
+            r#"
+providers:
+  local:
+    kind: openai_compat
+    base_url: "http://127.0.0.1:8080/v1"
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            legacy.providers["local"].prompt_caching.prompt_cache_key,
+            PromptCachingMode::Auto
+        );
+        assert_eq!(
+            legacy.providers["local"].prompt_caching.cache_control,
+            PromptCachingMode::Auto
+        );
+
+        let configured: GlobalConfig = serde_yaml_ng::from_str(
+            r#"
+providers:
+  gateway:
+    kind: openai_compat
+    base_url: "https://gateway.example.com/v1"
+    prompt_caching:
+      prompt_cache_key: enabled
+      cache_control: disabled
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            configured.providers["gateway"]
+                .prompt_caching
+                .prompt_cache_key,
+            PromptCachingMode::Enabled
+        );
+        assert_eq!(
+            configured.providers["gateway"].prompt_caching.cache_control,
+            PromptCachingMode::Disabled
+        );
     }
 }

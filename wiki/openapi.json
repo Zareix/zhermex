@@ -3018,6 +3018,33 @@
           "total_tokens"
         ],
         "properties": {
+          "cache_creation_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_hit_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cache_read_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "chat_runs": {
             "type": "integer",
             "format": "int64"
@@ -3119,7 +3146,11 @@
                 "default_headers": {
                   "X-Title": "Zhermex"
                 },
-                "kind": "openai_compat"
+                "kind": "openai_compat",
+                "prompt_caching": {
+                  "cache_control": "auto",
+                  "prompt_cache_key": "auto"
+                }
               }
             },
             "additionalProperties": {
@@ -3652,6 +3683,33 @@
             ],
             "format": "double"
           },
+          "cache_creation_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_hit_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cache_read_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "completion_tokens": {
             "type": "integer",
             "format": "int64",
@@ -4112,6 +4170,37 @@
           }
         }
       },
+      "PromptCachingConfig": {
+        "type": "object",
+        "properties": {
+          "cache_control": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PromptCachingMode",
+                "description": "Anthropic/OpenRouter `cache_control: {\"type\": \"ephemeral\"}` breakpoints."
+              }
+            ],
+            "default": "auto"
+          },
+          "prompt_cache_key": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PromptCachingMode",
+                "description": "`prompt_cache_key` request field (OpenAI-compatible providers)."
+              }
+            ],
+            "default": "auto"
+          }
+        }
+      },
+      "PromptCachingMode": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "enabled",
+          "disabled"
+        ]
+      },
       "ProviderConfig": {
         "type": "object",
         "required": [
@@ -4136,6 +4225,9 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
+          },
+          "prompt_caching": {
+            "$ref": "#/components/schemas/PromptCachingConfig"
           }
         }
       },
@@ -5618,6 +5710,33 @@
           "total_tokens"
         ],
         "properties": {
+          "cache_creation_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_hit_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cache_read_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "completion_tokens": {
             "type": "integer",
             "format": "int64",
@@ -5853,6 +5972,24 @@
           "total_tokens"
         ],
         "properties": {
+          "cache_creation_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Anthropic / OpenRouter `cache_creation_input_tokens`.",
+            "minimum": 0
+          },
+          "cache_read_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Anthropic / OpenRouter `cache_read_input_tokens`.",
+            "minimum": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "description": "OpenAI `prompt_tokens_details.cached_tokens`.",
+            "minimum": 0
+          },
           "completion_tokens": {
             "type": "integer",
             "format": "int64",
@@ -6212,6 +6349,33 @@
               "null"
             ],
             "format": "double"
+          },
+          "cache_creation_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_hit_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "cache_read_input_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           },
           "completion_tokens": {
             "type": "integer",

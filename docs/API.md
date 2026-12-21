@@ -59,7 +59,7 @@ export const zhermex = createClient<paths>({
 | :--- | :--- | :--- |
 | **Système** | `GET /health` | Statut et version du binaire (`{ status, version }`). |
 | | `GET /health/details` | Santé détaillée authentifiée : runs actifs, connectivité MCP, taille SQLite (`global.db` + `state.db`), prochains crons planifiés et état OTLP/logs. |
-| | `GET /stats` (alias `GET /usage`) | Analytique d'usage authentifiée par profil (`?days=30` ou `?from=...&to=...`) : tokens/jour, split Chat vs. Cron, ventilation par modèle (+ coût estimé si `model_pricing` configuré), latence & taux d'erreur des outils et serveurs MCP. |
+| | `GET /stats` (alias `GET /usage`) | Analytique d'usage authentifiée par profil (`?days=30` ou `?from=...&to=...`) : tokens/jour, split Chat vs. Cron, ventilation par modèle (+ coût estimé si `model_pricing` configuré), compteurs de cache (`cached_tokens`, `cache_read_tokens`, `cache_creation_input_tokens`, `cache_hit_rate`), latence & taux d'erreur des outils et serveurs MCP. |
 | | `GET /openapi.json` | Spécification OpenAPI 3.1 complète générée par `utoipa`. |
 | **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`. |
 | | `POST /auth/setup` | Création du premier compte admin + profil initial. |

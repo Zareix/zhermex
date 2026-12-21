@@ -103,6 +103,13 @@ export interface TokenUsage {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  /** OpenAI `prompt_tokens_details.cached_tokens`. Older servers omit it. */
+  cached_tokens?: number
+  /** Anthropic / OpenRouter `cache_read_input_tokens`. Older servers omit it. */
+  cache_read_input_tokens?: number
+  cache_read_tokens?: number
+  /** Anthropic / OpenRouter `cache_creation_input_tokens`. Older servers omit it. */
+  cache_creation_input_tokens?: number
 }
 
 export interface MessageRecord {
@@ -263,11 +270,19 @@ export interface ServerConfig {
   log_format: LogFormat
 }
 
+export type PromptCachingMode = "auto" | "enabled" | "disabled"
+
+export interface PromptCachingConfig {
+  prompt_cache_key?: PromptCachingMode
+  cache_control?: PromptCachingMode
+}
+
 export interface ProviderConfig {
   kind: "openai_compat"
   base_url: string
   api_key: string
   default_headers: Record<string, string>
+  prompt_caching?: PromptCachingConfig
 }
 
 export type NotifierKind = "webhook" | "apns"
@@ -381,6 +396,11 @@ export interface UsageTotals {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cached_tokens?: number
+  cache_read_input_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_hit_rate?: number | null
   avg_ttft_ms: number | null
   avg_duration_ms: number | null
   estimated_cost_usd: number | null
@@ -391,6 +411,11 @@ export interface SourceBucket {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cached_tokens?: number
+  cache_read_input_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_hit_rate?: number | null
   estimated_cost_usd: number | null
 }
 
@@ -407,6 +432,11 @@ export interface DailyUsagePoint {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cached_tokens?: number
+  cache_read_input_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_hit_rate?: number | null
   estimated_cost_usd: number | null
 }
 
@@ -416,6 +446,11 @@ export interface ModelUsageStat {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cached_tokens?: number
+  cache_read_input_tokens?: number
+  cache_read_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_hit_rate?: number | null
   avg_ttft_ms: number | null
   avg_duration_ms: number | null
   estimated_cost_usd: number | null

@@ -81,6 +81,33 @@ pub struct TokenUsage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    /// OpenAI `prompt_tokens_details.cached_tokens`.
+    #[serde(default)]
+    pub cached_tokens: u64,
+    /// Anthropic / OpenRouter `cache_read_input_tokens`.
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+    /// Anthropic / OpenRouter `cache_creation_input_tokens`.
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+}
+
+impl TokenUsage {
+    /// Normalized cache-read count across provider flavors. `cached_tokens` and
+    /// `cache_read_input_tokens` describe the same concept, so take the max to
+    /// avoid double-counting gateways that emit both.
+    pub fn cache_read_tokens(&self) -> u64 {
+        self.cached_tokens.max(self.cache_read_input_tokens)
+    }
+
+    pub fn accumulate(&mut self, other: &TokenUsage) {
+        self.prompt_tokens += other.prompt_tokens;
+        self.completion_tokens += other.completion_tokens;
+        self.total_tokens += other.total_tokens;
+        self.cached_tokens += other.cached_tokens;
+        self.cache_read_input_tokens += other.cache_read_input_tokens;
+        self.cache_creation_input_tokens += other.cache_creation_input_tokens;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

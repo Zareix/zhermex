@@ -8,13 +8,33 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { type ConfigResponse, type GlobalConfig, type ProviderConfig } from "@/lib/api"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
+  type ConfigResponse,
+  type GlobalConfig,
+  type PromptCachingMode,
+  type ProviderConfig,
+} from "@/lib/api"
+
+const CACHING_LABELS: Record<PromptCachingMode, string> = {
+  auto: "Auto",
+  enabled: "Enabled",
+  disabled: "Disabled",
+}
 
 interface ProviderRow {
   name: string
   base_url: string
   api_key: string
   default_headers: Record<string, string>
+  prompt_cache_key: PromptCachingMode
+  cache_control: PromptCachingMode
 }
 
 function globalToProviders(g: GlobalConfig): ProviderRow[] {
@@ -23,6 +43,8 @@ function globalToProviders(g: GlobalConfig): ProviderRow[] {
     base_url: cfg.base_url,
     api_key: cfg.api_key,
     default_headers: cfg.default_headers,
+    prompt_cache_key: cfg.prompt_caching?.prompt_cache_key ?? "auto",
+    cache_control: cfg.prompt_caching?.cache_control ?? "auto",
   }))
 }
 
@@ -36,6 +58,10 @@ function providersToRecord(rows: ProviderRow[]): Record<string, ProviderConfig> 
       base_url: p.base_url.trim(),
       api_key: p.api_key,
       default_headers: p.default_headers,
+      prompt_caching: {
+        prompt_cache_key: p.prompt_cache_key,
+        cache_control: p.cache_control,
+      },
     }
   }
   return providers
@@ -92,6 +118,8 @@ export function ProvidersSettingsSection({
                     base_url: "https://api.openai.com/v1",
                     api_key: "${OPENAI_API_KEY}",
                     default_headers: {},
+                    prompt_cache_key: "auto",
+                    cache_control: "auto",
                   })
                 }
               >
@@ -188,6 +216,63 @@ export function ProvidersSettingsSection({
                             </Field>
                           )}
                         </form.Field>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <form.Field name={`providers[${idx}].prompt_cache_key`}>
+                            {(sub) => (
+                              <Field>
+                                <FieldLabel>Prompt cache key</FieldLabel>
+                                <Select
+                                  value={sub.state.value}
+                                  items={CACHING_LABELS}
+                                  onValueChange={(val) => {
+                                    if (val === "auto" || val === "enabled" || val === "disabled") {
+                                      sub.handleChange(val)
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger className="w-full" size="sm">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="auto">Auto</SelectItem>
+                                    <SelectItem value="enabled">Enabled</SelectItem>
+                                    <SelectItem value="disabled">Disabled</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </Field>
+                            )}
+                          </form.Field>
+                          <form.Field name={`providers[${idx}].cache_control`}>
+                            {(sub) => (
+                              <Field>
+                                <FieldLabel>Cache breakpoints</FieldLabel>
+                                <Select
+                                  value={sub.state.value}
+                                  items={CACHING_LABELS}
+                                  onValueChange={(val) => {
+                                    if (val === "auto" || val === "enabled" || val === "disabled") {
+                                      sub.handleChange(val)
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger className="w-full" size="sm">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="auto">Auto</SelectItem>
+                                    <SelectItem value="enabled">Enabled</SelectItem>
+                                    <SelectItem value="disabled">Disabled</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </Field>
+                            )}
+                          </form.Field>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          Auto enables <code>prompt_cache_key</code> for OpenAI/OpenRouter/OpenCode
+                          and <code>cache_control</code> breakpoints for OpenRouter/Anthropic
+                          endpoints. Local endpoints stay untouched unless forced.
+                        </p>
                         {prov.name === "" && (
                           <p className="text-[11px] text-muted-foreground">
                             Give this provider a short slug name (e.g. <code>openrouter</code>).

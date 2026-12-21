@@ -100,6 +100,11 @@ public struct UsageTotals: Codable, Sendable, Equatable {
   public let promptTokens: Int
   public let completionTokens: Int
   public let totalTokens: Int
+  public let cachedTokens: Int?
+  public let cacheReadInputTokens: Int?
+  public let cacheReadTokens: Int?
+  public let cacheCreationInputTokens: Int?
+  public let cacheHitRate: Double?
   public let avgTtftMs: Double?
   public let avgDurationMs: Double?
   public let estimatedCostUsd: Double?
@@ -113,6 +118,11 @@ public struct UsageTotals: Codable, Sendable, Equatable {
     case promptTokens = "prompt_tokens"
     case completionTokens = "completion_tokens"
     case totalTokens = "total_tokens"
+    case cachedTokens = "cached_tokens"
+    case cacheReadInputTokens = "cache_read_input_tokens"
+    case cacheReadTokens = "cache_read_tokens"
+    case cacheCreationInputTokens = "cache_creation_input_tokens"
+    case cacheHitRate = "cache_hit_rate"
     case avgTtftMs = "avg_ttft_ms"
     case avgDurationMs = "avg_duration_ms"
     case estimatedCostUsd = "estimated_cost_usd"
@@ -124,6 +134,11 @@ public struct SourceBucket: Codable, Sendable, Equatable {
   public let promptTokens: Int
   public let completionTokens: Int
   public let totalTokens: Int
+  public let cachedTokens: Int?
+  public let cacheReadInputTokens: Int?
+  public let cacheReadTokens: Int?
+  public let cacheCreationInputTokens: Int?
+  public let cacheHitRate: Double?
   public let estimatedCostUsd: Double?
 
   enum CodingKeys: String, CodingKey {
@@ -131,6 +146,11 @@ public struct SourceBucket: Codable, Sendable, Equatable {
     case promptTokens = "prompt_tokens"
     case completionTokens = "completion_tokens"
     case totalTokens = "total_tokens"
+    case cachedTokens = "cached_tokens"
+    case cacheReadInputTokens = "cache_read_input_tokens"
+    case cacheReadTokens = "cache_read_tokens"
+    case cacheCreationInputTokens = "cache_creation_input_tokens"
+    case cacheHitRate = "cache_hit_rate"
     case estimatedCostUsd = "estimated_cost_usd"
   }
 }
@@ -149,6 +169,11 @@ public struct DailyUsagePoint: Codable, Sendable, Equatable, Identifiable {
   public let promptTokens: Int
   public let completionTokens: Int
   public let totalTokens: Int
+  public let cachedTokens: Int?
+  public let cacheReadInputTokens: Int?
+  public let cacheReadTokens: Int?
+  public let cacheCreationInputTokens: Int?
+  public let cacheHitRate: Double?
   public let estimatedCostUsd: Double?
 
   enum CodingKeys: String, CodingKey {
@@ -158,6 +183,11 @@ public struct DailyUsagePoint: Codable, Sendable, Equatable, Identifiable {
     case promptTokens = "prompt_tokens"
     case completionTokens = "completion_tokens"
     case totalTokens = "total_tokens"
+    case cachedTokens = "cached_tokens"
+    case cacheReadInputTokens = "cache_read_input_tokens"
+    case cacheReadTokens = "cache_read_tokens"
+    case cacheCreationInputTokens = "cache_creation_input_tokens"
+    case cacheHitRate = "cache_hit_rate"
     case estimatedCostUsd = "estimated_cost_usd"
   }
 }
@@ -169,6 +199,11 @@ public struct ModelUsageStat: Codable, Sendable, Equatable, Identifiable {
   public let promptTokens: Int
   public let completionTokens: Int
   public let totalTokens: Int
+  public let cachedTokens: Int?
+  public let cacheReadInputTokens: Int?
+  public let cacheReadTokens: Int?
+  public let cacheCreationInputTokens: Int?
+  public let cacheHitRate: Double?
   public let avgTtftMs: Double?
   public let avgDurationMs: Double?
   public let estimatedCostUsd: Double?
@@ -178,6 +213,11 @@ public struct ModelUsageStat: Codable, Sendable, Equatable, Identifiable {
     case promptTokens = "prompt_tokens"
     case completionTokens = "completion_tokens"
     case totalTokens = "total_tokens"
+    case cachedTokens = "cached_tokens"
+    case cacheReadInputTokens = "cache_read_input_tokens"
+    case cacheReadTokens = "cache_read_tokens"
+    case cacheCreationInputTokens = "cache_creation_input_tokens"
+    case cacheHitRate = "cache_hit_rate"
     case avgTtftMs = "avg_ttft_ms"
     case avgDurationMs = "avg_duration_ms"
     case estimatedCostUsd = "estimated_cost_usd"
@@ -692,17 +732,33 @@ public struct TokenUsage: Codable, Sendable, Equatable {
   public let promptTokens: Int
   public let completionTokens: Int
   public let totalTokens: Int
+  public let cachedTokens: Int?
+  public let cacheReadInputTokens: Int?
+  public let cacheCreationInputTokens: Int?
 
-  public init(promptTokens: Int, completionTokens: Int, totalTokens: Int) {
+  public init(
+    promptTokens: Int,
+    completionTokens: Int,
+    totalTokens: Int,
+    cachedTokens: Int? = nil,
+    cacheReadInputTokens: Int? = nil,
+    cacheCreationInputTokens: Int? = nil
+  ) {
     self.promptTokens = promptTokens
     self.completionTokens = completionTokens
     self.totalTokens = totalTokens
+    self.cachedTokens = cachedTokens
+    self.cacheReadInputTokens = cacheReadInputTokens
+    self.cacheCreationInputTokens = cacheCreationInputTokens
   }
 
   enum CodingKeys: String, CodingKey {
     case promptTokens = "prompt_tokens"
     case completionTokens = "completion_tokens"
     case totalTokens = "total_tokens"
+    case cachedTokens = "cached_tokens"
+    case cacheReadInputTokens = "cache_read_input_tokens"
+    case cacheCreationInputTokens = "cache_creation_input_tokens"
   }
 }
 

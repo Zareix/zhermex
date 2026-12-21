@@ -110,36 +110,15 @@ impl<'a> ContextBuilder<'a> {
         Self { layout, config }
     }
 
-    pub fn build_system_prompt(&self) -> Result<String> {
+    /// Stable prefix: SOUL, runtime environment, media instructions and secrets
+    /// guidance. Kept byte-identical across turns so prompt/KV caches hit even
+    /// when memory or skills change mid-session.
+    pub fn build_static_system_prompt(&self) -> String {
         let mut sections = Vec::new();
 
         let soul = read_trimmed(&self.layout.soul_path());
         if !soul.is_empty() {
             sections.push(soul);
-        }
-
-        let user_md = read_trimmed(&self.layout.user_path());
-        if !user_md.is_empty() {
-            sections.push(format!("<user_context>\n{user_md}\n</user_context>"));
-        }
-
-        let memory_md = read_trimmed(&self.layout.memory_path());
-        if !memory_md.is_empty() {
-            sections.push(format!("<memory>\n{memory_md}\n</memory>"));
-        }
-
-        let skills = discover_skills(&self.layout.skills_dir());
-        if !skills.is_empty() {
-            let mut list = String::from("<available_skills>\n");
-            for skill in skills {
-                if skill.description.is_empty() {
-                    list.push_str(&format!("- `{}`\n", skill.slug));
-                } else {
-                    list.push_str(&format!("- `{}`: {}\n", skill.slug, skill.description));
-                }
-            }
-            list.push_str("</available_skills>");
-            sections.push(list);
         }
 
         sections.push(format!(
@@ -169,7 +148,58 @@ Secret names have no imposed prefix (`ZHERMEX_*` is reserved exclusively for Zhe
         secrets_doc.push_str("\n</secrets>");
         sections.push(secrets_doc);
 
-        Ok(sections.join("\n\n"))
+        sections.join("\n\n")
+    }
+
+    /// Mutable context appended after the stable prefix: user context, memory,
+    /// skills index and the session summary. Changes here never invalidate the
+    /// cached static prefix.
+    pub fn build_dynamic_system_prompt(&self, session_summary: Option<&str>) -> String {
+        let mut sections = Vec::new();
+
+        let user_md = read_trimmed(&self.layout.user_path());
+        if !user_md.is_empty() {
+            sections.push(format!("<user_context>\n{user_md}\n</user_context>"));
+        }
+
+        let memory_md = read_trimmed(&self.layout.memory_path());
+        if !memory_md.is_empty() {
+            sections.push(format!("<memory>\n{memory_md}\n</memory>"));
+        }
+
+        let skills = discover_skills(&self.layout.skills_dir());
+        if !skills.is_empty() {
+            let mut list = String::from("<available_skills>\n");
+            for skill in skills {
+                if skill.description.is_empty() {
+                    list.push_str(&format!("- `{}`\n", skill.slug));
+                } else {
+                    list.push_str(&format!("- `{}`: {}\n", skill.slug, skill.description));
+                }
+            }
+            list.push_str("</available_skills>");
+            sections.push(list);
+        }
+
+        if let Some(summary) = session_summary.map(str::trim).filter(|s| !s.is_empty()) {
+            sections.push(format!(
+                "<conversation_summary>\nThe following is a compacted summary of earlier turns in this conversation:\n{summary}\n</conversation_summary>"
+            ));
+        }
+
+        sections.join("\n\n")
+    }
+
+    pub fn build_system_prompt(&self) -> Result<String> {
+        let static_prompt = self.build_static_system_prompt();
+        let dynamic_prompt = self.build_dynamic_system_prompt(None);
+        if dynamic_prompt.is_empty() {
+            Ok(static_prompt)
+        } else if static_prompt.is_empty() {
+            Ok(dynamic_prompt)
+        } else {
+            Ok(format!("{static_prompt}\n\n{dynamic_prompt}"))
+        }
     }
 
     pub fn build_messages(&self, history: Vec<ChatMessage>) -> Result<Vec<ChatMessage>> {
@@ -181,19 +211,25 @@ Secret names have no imposed prefix (`ZHERMEX_*` is reserved exclusively for Zhe
         session_summary: Option<&str>,
         history: Vec<ChatMessage>,
     ) -> Result<Vec<ChatMessage>> {
-        let mut system_prompt = self.build_system_prompt()?;
-        if let Some(summary) = session_summary.map(str::trim).filter(|s| !s.is_empty()) {
-            system_prompt.push_str(&format!(
-                "\n\n<conversation_summary>\nThe following is a compacted summary of earlier turns in this conversation:\n{summary}\n</conversation_summary>"
-            ));
+        let static_prompt = self.build_static_system_prompt();
+        let dynamic_prompt = self.build_dynamic_system_prompt(session_summary);
+        let mut messages = Vec::with_capacity(history.len() + 2);
+        if !static_prompt.is_empty() {
+            messages.push(ChatMessage {
+                role: MessageRole::System,
+                parts: vec![ContentPart::Text {
+                    text: static_prompt,
+                }],
+            });
         }
-        let mut messages = Vec::with_capacity(history.len() + 1);
-        messages.push(ChatMessage {
-            role: MessageRole::System,
-            parts: vec![ContentPart::Text {
-                text: system_prompt,
-            }],
-        });
+        if !dynamic_prompt.is_empty() {
+            messages.push(ChatMessage {
+                role: MessageRole::System,
+                parts: vec![ContentPart::Text {
+                    text: dynamic_prompt,
+                }],
+            });
+        }
         messages.extend(history);
         Ok(messages)
     }
@@ -271,6 +307,56 @@ mod tests {
         let first = builder.build_system_prompt().unwrap();
         let second = builder.build_system_prompt().unwrap();
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn static_system_prefix_is_stable_when_memory_and_skills_change() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        home.ensure_initialized().unwrap();
+        let profile = home.profile("default").unwrap();
+        let cfg = profile.ensure_initialized().unwrap();
+        let builder = ContextBuilder::new(&profile, &cfg);
+
+        let before = builder.build_messages(Vec::new()).unwrap();
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].role, MessageRole::System);
+        assert_eq!(before[1].role, MessageRole::System);
+        let static_prefix_before = match &before[0].parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+
+        std::fs::write(
+            profile.memory_path(),
+            "# Memory\n\nRemember the new project codename.",
+        )
+        .unwrap();
+        let skill_dir = profile.skills_dir().join("new-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: new-skill\ndescription: Added mid-session\n---\n# Steps",
+        )
+        .unwrap();
+
+        let after = builder
+            .build_messages_with_summary(Some("earlier summary"), Vec::new())
+            .unwrap();
+        let static_prefix_after = match &after[0].parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+        assert_eq!(static_prefix_before, static_prefix_after);
+        // Memory, skills and summary live in the trailing mutable block only.
+        let dynamic_after = match &after[1].parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+        assert!(dynamic_after.contains("Remember the new project codename."));
+        assert!(dynamic_after.contains("new-skill"));
+        assert!(dynamic_after.contains("<conversation_summary>"));
+        assert!(!static_prefix_after.contains("Remember the new project codename."));
     }
 
     #[test]

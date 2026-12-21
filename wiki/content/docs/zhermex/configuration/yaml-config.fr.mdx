@@ -35,6 +35,9 @@ providers:
     api_key: '${OPENCODE_GO_API_KEY}'
     default_headers:
       x-opencode-session: '${SESSION_ID}'
+    prompt_caching: # auto (défaut) | enabled | disabled
+      prompt_cache_key: auto # champ prompt_cache_key (OpenAI/OpenRouter/OpenCode)
+      cache_control: auto # breakpoints cache_control éphémères (OpenRouter/Anthropic)
 
   openrouter:
     kind: openai_compat
@@ -70,6 +73,10 @@ notifiers:
         "url": {{url | json}}{% endif %}
       }
 ```
+
+### Prompt caching
+
+Chaque provider accepte `prompt_caching.prompt_cache_key` et `prompt_caching.cache_control` (`auto` | `enabled` | `disabled`). En `auto`, `prompt_cache_key` n'est émis que pour les endpoints OpenAI/OpenRouter/OpenCode/Anthropic connus et les breakpoints `cache_control: { "type": "ephemeral" }` uniquement pour les endpoints OpenRouter/Anthropic compatibles ; les endpoints locaux ou stricts ne reçoivent aucun champ inconnu sauf en `enabled`.
 
 ## Fichier profil `profile.yaml`
 
