@@ -781,7 +781,7 @@ final class ChatSessionController {
     for msg in messages {
       ids.insert(msg.id)
       for part in msg.parts {
-        if case .thinking(_) = part {
+        if case .thinking = part {
           ids.insert("thinking-\(msg.id)")
         } else if case .toolCall(let id, _, _) = part {
           ids.insert(id)
