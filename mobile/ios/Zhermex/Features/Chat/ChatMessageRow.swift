@@ -9,6 +9,7 @@ struct ChatMessageRow: View {
   let durationLabel: String?
   var omitToolCalls = false
   var omitThinking = false
+  var animateEntry = false
   let onPreviewAttachment: (AttachmentPreviewItem) -> Void
 
   @Environment(\.colorScheme) private var colorScheme
@@ -27,6 +28,7 @@ struct ChatMessageRow: View {
         EmptyView()
       }
     }
+    .chatEntryAnimation(isNew: animateEntry)
     .sheet(isPresented: $showSelectText) {
       SelectTextSheet(text: joinedTextParts())
     }

@@ -334,6 +334,7 @@ struct ChatView: View {
                   durationLabel: controller.durationLabels[msg.id],
                   omitToolCalls: omitToolCalls,
                   omitThinking: omitThinking,
+                  animateEntry: controller.messageAnimationIds.contains(msg.id),
                   onPreviewAttachment: { previewItem in
                     previewAttachment = previewItem
                   }
@@ -355,6 +356,9 @@ struct ChatView: View {
                       .padding(.top, 2)
                   }
                 }
+                .chatEntryAnimation(
+                  isNew: steps.contains { controller.messageAnimationIds.contains($0.id) }
+                )
               }
             }
           }
@@ -366,6 +370,7 @@ struct ChatView: View {
               skipUncommittedTools: timeline.consumedLiveTools,
               skipThinking: timeline.consumedLiveThinking
             )
+            .chatEntryAnimation(isNew: true)
           }
 
           if let activeError = controller.error ?? controller.streamStore.error, !activeError.isEmpty {
@@ -693,6 +698,7 @@ final class ChatSessionController {
   var error: String?
   var scrollTrigger = 0
   var forceScrollTrigger = 0
+  var messageAnimationIds: Set<String> = []
 
   let streamStore = SessionStreamStore()
   private var streamClient: SessionStreamClient?
@@ -761,6 +767,30 @@ final class ChatSessionController {
     )
   }
 
+  private func markEntryAnimation(_ ids: Set<String>) {
+    guard !ids.isEmpty else { return }
+    messageAnimationIds.formUnion(ids)
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(700))
+      self?.messageAnimationIds.subtract(ids)
+    }
+  }
+
+  private func entryAnimationIds(for messages: [MessageRecord]) -> Set<String> {
+    var ids: Set<String> = []
+    for msg in messages {
+      ids.insert(msg.id)
+      for part in msg.parts {
+        if case .thinking(_) = part {
+          ids.insert("thinking-\(msg.id)")
+        } else if case .toolCall(let id, _, _) = part {
+          ids.insert(id)
+        }
+      }
+    }
+    return ids
+  }
+
   func resolvedTitle(fallback: String) -> String {
     if let title = session?.title, !title.isEmpty {
       return title
@@ -788,6 +818,7 @@ final class ChatSessionController {
     messages = []
     runs = []
     queuedMessages = []
+    messageAnimationIds = []
     error = nil
     pendingModelOverride = route.modelOverride
     isLoading = route.sessionId != nil
@@ -915,6 +946,11 @@ final class ChatSessionController {
       let detail = try await ZhermexAPIClient.shared.getSession(id: id)
       session = detail.session
       pendingModelOverride = detail.session.modelOverride
+      let knownIds = Set(messages.map(\.id))
+      let newAssistantMessages = detail.messages.filter {
+        $0.role == .assistant && !knownIds.contains($0.id)
+      }
+      markEntryAnimation(entryAnimationIds(for: newAssistantMessages))
       messages = detail.messages
       runs = detail.runs ?? []
       SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)
@@ -1047,6 +1083,7 @@ final class ChatSessionController {
 
       let tempId = "optimistic-\(UUID().uuidString)"
       optimisticId = tempId
+      markEntryAnimation([tempId])
       messages.append(
         MessageRecord(
           id: tempId,
@@ -1080,6 +1117,7 @@ final class ChatSessionController {
     } catch {
       if let optimisticId {
         messages.removeAll { $0.id == optimisticId }
+        messageAnimationIds.remove(optimisticId)
       }
       self.error = formatNetworkError(error)
       draftText = previousDraft

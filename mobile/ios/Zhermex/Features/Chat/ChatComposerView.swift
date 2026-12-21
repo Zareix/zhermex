@@ -47,6 +47,7 @@ struct ChatComposerView: View {
   let onStop: () -> Void
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var stopMode: Bool {
     isRunning && !canSend
@@ -132,34 +133,46 @@ struct ChatComposerView: View {
 
           Spacer(minLength: 4)
 
-          if stopMode {
-            Button(action: onStop) {
-              Image(systemName: "stop.fill")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(palette.error, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop run")
-          } else {
-            Button(action: onSend) {
-              Group {
-                if isSending {
-                  ProgressView()
-                    .controlSize(.small)
-                } else {
-                  Image(systemName: "arrow.up")
-                    .font(.subheadline.weight(.bold))
-                }
+          ZStack {
+            if stopMode {
+              Button(action: onStop) {
+                Image(systemName: "stop.fill")
+                  .font(.subheadline.weight(.bold))
+                  .foregroundStyle(.white)
+                  .frame(width: 34, height: 34)
+                  .background(palette.error, in: Circle())
               }
-              .frame(width: 34, height: 34)
+              .buttonStyle(.plain)
+              .accessibilityLabel("Stop run")
+              .transition(ChatMotion.transition(reduceMotion: reduceMotion))
+            } else {
+              Button(action: onSend) {
+                ZStack {
+                  if isSending {
+                    ProgressView()
+                      .controlSize(.small)
+                      .transition(ChatMotion.transition(reduceMotion: reduceMotion))
+                  } else {
+                    Image(systemName: "arrow.up")
+                      .font(.subheadline.weight(.bold))
+                      .transition(ChatMotion.transition(reduceMotion: reduceMotion))
+                  }
+                }
+                .frame(width: 34, height: 34)
+                .animation(
+                  ChatMotion.animation(reduceMotion: reduceMotion, duration: 0.18),
+                  value: isSending
+                )
+              }
+              .buttonStyle(.glassProminent)
+              .buttonBorderShape(.circle)
+              .disabled(!canSend)
+              .accessibilityLabel("Send message")
+              .transition(ChatMotion.transition(reduceMotion: reduceMotion))
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .disabled(!canSend)
-            .accessibilityLabel("Send message")
           }
+          .frame(width: 34, height: 34)
+          .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: stopMode)
         }
       }
       .padding(.horizontal, 12)
