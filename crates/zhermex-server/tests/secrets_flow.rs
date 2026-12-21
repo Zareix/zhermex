@@ -57,6 +57,7 @@ impl LlmProvider for SecretFlowLlm {
                     prompt_tokens: 10,
                     completion_tokens: 5,
                     total_tokens: 15,
+                    ..Default::default()
                 })),
                 Ok(LlmEvent::Done {
                     finish_reason: Some("tool_calls".to_string()),

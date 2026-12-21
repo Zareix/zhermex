@@ -127,6 +127,9 @@ function DailyUsageChart({ points }: { points: DailyUsagePoint[] }) {
         </div>
         <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
           <span>In: {formatCompactTokens(active.prompt_tokens)}</span>
+          {(active.cache_read_tokens ?? 0) > 0 && (
+            <span>Cached: {formatCompactTokens(active.cache_read_tokens ?? 0)}</span>
+          )}
           <span>Out: {formatCompactTokens(active.completion_tokens)}</span>
           <span className="font-semibold text-foreground">
             Total: {formatCompactTokens(active.total_tokens)}
@@ -319,6 +322,16 @@ export function ObservabilityTab() {
                 {formatCompactTokens(stats.totals.prompt_tokens)} in ·{" "}
                 {formatCompactTokens(stats.totals.completion_tokens)} out
               </p>
+              {(stats.totals.cache_read_tokens ?? 0) > 0 ||
+              (stats.totals.cache_creation_input_tokens ?? 0) > 0 ? (
+                <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                  Cache: {formatCompactTokens(stats.totals.cache_read_tokens ?? 0)} read ·{" "}
+                  {formatCompactTokens(stats.totals.cache_creation_input_tokens ?? 0)} created
+                  {stats.totals.cache_hit_rate != null
+                    ? ` · ${formatPct(stats.totals.cache_hit_rate)} hit`
+                    : ""}
+                </p>
+              ) : null}
             </CardContent>
           </Card>
 
@@ -463,6 +476,11 @@ export function ObservabilityTab() {
                         <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">
                           {m.runs} runs · TTFT {formatMs(m.avg_ttft_ms)} · Avg{" "}
                           {formatMs(m.avg_duration_ms)}
+                          {(m.cache_read_tokens ?? 0) > 0
+                            ? ` · Cache ${formatCompactTokens(m.cache_read_tokens ?? 0)}${
+                                m.cache_hit_rate != null ? ` (${formatPct(m.cache_hit_rate)})` : ""
+                              }`
+                            : ""}
                         </p>
                       </div>
                       <div className="text-right font-mono">

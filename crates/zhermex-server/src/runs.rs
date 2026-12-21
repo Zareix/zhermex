@@ -874,6 +874,8 @@ impl RunManager {
             turns = tracing::field::Empty,
             "gen_ai.usage.input_tokens" = tracing::field::Empty,
             "gen_ai.usage.output_tokens" = tracing::field::Empty,
+            "gen_ai.usage.cache_read.input_tokens" = tracing::field::Empty,
+            "gen_ai.usage.cache_creation.input_tokens" = tracing::field::Empty,
             total_tokens = tracing::field::Empty,
             ttft_ms = tracing::field::Empty,
             duration_ms = tracing::field::Empty,
@@ -993,6 +995,14 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                             run_span_for_task.record("gen_ai.usage.input_tokens", u.prompt_tokens);
                             run_span_for_task
                                 .record("gen_ai.usage.output_tokens", u.completion_tokens);
+                            run_span_for_task.record(
+                                "gen_ai.usage.cache_read.input_tokens",
+                                u.cache_read_tokens(),
+                            );
+                            run_span_for_task.record(
+                                "gen_ai.usage.cache_creation.input_tokens",
+                                u.cache_creation_input_tokens,
+                            );
                             run_span_for_task.record("total_tokens", u.total_tokens);
                         }
                         let req_id = trace.request_id.as_deref().unwrap_or("");
@@ -1019,6 +1029,9 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                             prompt_tokens = summary.usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                             completion_tokens = summary.usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                             total_tokens = summary.usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
+                            cached_tokens = summary.usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
+                            cache_read_input_tokens = summary.usage.as_ref().map(|u| u.cache_read_input_tokens).unwrap_or(0),
+                            cache_creation_input_tokens = summary.usage.as_ref().map(|u| u.cache_creation_input_tokens).unwrap_or(0),
                             "run.finished"
                         );
                     }
@@ -1651,6 +1664,8 @@ async fn execute_run(
             profile = %profile_slug,
             "gen_ai.usage.input_tokens" = tracing::field::Empty,
             "gen_ai.usage.output_tokens" = tracing::field::Empty,
+            "gen_ai.usage.cache_read.input_tokens" = tracing::field::Empty,
+            "gen_ai.usage.cache_creation.input_tokens" = tracing::field::Empty,
             "gen_ai.response.finish_reasons" = tracing::field::Empty,
             ttft_ms = tracing::field::Empty,
             duration_ms = tracing::field::Empty,
@@ -1826,6 +1841,14 @@ async fn execute_run(
         if let Some(ref u) = turn_usage {
             chat_span.record("gen_ai.usage.input_tokens", u.prompt_tokens);
             chat_span.record("gen_ai.usage.output_tokens", u.completion_tokens);
+            chat_span.record(
+                "gen_ai.usage.cache_read.input_tokens",
+                u.cache_read_tokens(),
+            );
+            chat_span.record(
+                "gen_ai.usage.cache_creation.input_tokens",
+                u.cache_creation_input_tokens,
+            );
         }
 
         if let Err(err) = turn_stream_result {
@@ -1847,6 +1870,9 @@ async fn execute_run(
                     prompt_tokens = 0u64,
                     completion_tokens = 0u64,
                     total_tokens = 0u64,
+                    cached_tokens = 0u64,
+                    cache_read_input_tokens = 0u64,
+                    cache_creation_input_tokens = 0u64,
                     finish_reason = "",
                     error_class = err.error_class(),
                     error = %err,
@@ -1886,6 +1912,9 @@ async fn execute_run(
                 prompt_tokens = turn_usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                 completion_tokens = turn_usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                 total_tokens = turn_usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
+                cached_tokens = turn_usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
+                cache_read_input_tokens = turn_usage.as_ref().map(|u| u.cache_read_input_tokens).unwrap_or(0),
+                cache_creation_input_tokens = turn_usage.as_ref().map(|u| u.cache_creation_input_tokens).unwrap_or(0),
                 finish_reason = ?turn_finish_reason,
                 error_class = "",
                 "llm.turn.completed"
@@ -1894,9 +1923,7 @@ async fn execute_run(
 
         if let Some(ref u) = turn_usage {
             has_usage = true;
-            total_usage.prompt_tokens += u.prompt_tokens;
-            total_usage.completion_tokens += u.completion_tokens;
-            total_usage.total_tokens += u.total_tokens;
+            total_usage.accumulate(u);
         }
 
         let mut assistant_parts = Vec::new();
@@ -4115,6 +4142,7 @@ mod tests {
                 prompt_tokens: p,
                 completion_tokens: 50,
                 total_tokens: p + 50,
+                ..Default::default()
             }),
             created_at: String::new(),
         }

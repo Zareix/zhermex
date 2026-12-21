@@ -25,8 +25,10 @@ Zhermex découple totalement l'exécution de l'agent des connexions HTTP cliente
 | `tool_finished`                | `tool_call_id`, `content`, `is_error`                                             |
 | `message_committed`            | `message_id`, `role`                                                              |
 | `context_compacted`            | `compacted_messages`, `summary_chars`, `after_message_id`, `through_message_id`   |
-| `run_completed`                | `usage` (tokens prompt / complétion / total)                                      |
+| `run_completed`                | `usage` (tokens prompt / complétion / total / cache)                              |
 | `run_failed` / `run_cancelled` | `error` (en cas d'erreur) ; annulation propre via `POST /api/v1/runs/{id}/cancel` |
+
+L'`usage` d'un run inclut les compteurs de cache du provider (`cached_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`). Ils sont persistés dans SQLite et exposés dans le panneau d'infos de session (taux de cache hit, tokens lus/créés) et le tableau de bord Usage & Health.
 
 ## Compaction automatique & manuelle
 

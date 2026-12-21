@@ -43,7 +43,7 @@ http_request (request_id, method, uri, user_id, profile, status, latency_ms)
 └── agent.run (run_id, session_id, profile, source, request_id, user_id, gen_ai.*)
     ├── session.auto_title (run_id, session_id, profile, request_id, user_id)
     ├── context.compact (profile, session_id, run_id, model, compacted_messages, summary_chars, duration_ms)
-    ├── gen_ai.chat (turn, gen_ai.system, gen_ai.request.model, gen_ai.usage.*, ttft_ms, duration_ms)
+    ├── gen_ai.chat (turn, gen_ai.system, gen_ai.request.model, gen_ai.usage.{input,output,cache_read.input,cache_creation.input}_tokens, ttft_ms, duration_ms)
     └── execute_tool (gen_ai.tool.name, gen_ai.tool.call.id, mcp.server, duration_ms, is_error)
 
 cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms, exit_code)
@@ -71,8 +71,8 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | `run.steered` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `phase` (`requested` \| `applied`), `parts_count`, `chars` |
 | `run.cancelled` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `reason` (`user_cancelled` \| `session_deleted`), `partial_output`, `turns`, `duration_ms` |
 | `run.failed` | `error` / `warn` (recovery) | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `model`, `error_class`, `turns`, `duration_ms`, `error` (+ `recovered_runs` sur recovery démarrage) |
-| `run.finished` | `info` / `error` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `model`, `status`, `turns`, `duration_ms`, `ttft_ms`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `error_class` |
-| `llm.turn.completed` | `info` / `warn` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `provider`, `model`, `turn`, `ttft_ms`, `duration_ms`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `finish_reason`, `error_class` |
+| `run.finished` | `info` / `error` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `model`, `status`, `turns`, `duration_ms`, `ttft_ms`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `error_class` |
+| `llm.turn.completed` | `info` / `warn` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `provider`, `model`, `turn`, `ttft_ms`, `duration_ms`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `finish_reason`, `error_class` |
 | `tool.executed` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `tool_name`, `mcp_server`, `tool_call_id`, `duration_ms`, `is_error` |
 | `message.committed` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `message_id`, `role`, `parts_count`, `chars` |
 | `message.queued` | `info` | `request_id`, `session_id`, `profile`, `user_id`, `queued_id`, `parts_count`, `chars`, `position` (`back` \| `front`) |
@@ -176,6 +176,12 @@ Ces événements ne sont **jamais** émis lorsque `observability.otlp.capture_co
 4. **Classes d'erreur stables (`error_class`)** : `config`, `validation`, `not_found`, `unauthorized`, `forbidden`, `conflict`, `storage`, `provider`, `tool`, `io`, `tool_iteration_limit`, `orphaned_startup_recovery`, `usage_limit`, `rate_limit`, `provider_http`, `provider_transport`, `connect_failed`, `connect_timeout`.
 
 ---
+
+### Suivi des tokens en cache
+- `TokenUsage` et `usage_json` (runs & messages) persistent `cached_tokens` (OpenAI `prompt_tokens_details.cached_tokens`), `cache_read_input_tokens` et `cache_creation_input_tokens` (Anthropic/OpenRouter) en plus des compteurs historiques.
+- Les spans `gen_ai.chat` / `agent.run` enregistrent `gen_ai.usage.cache_read.input_tokens` et `gen_ai.usage.cache_creation.input_tokens`.
+- `GET /api/v1/stats` agrège ces compteurs (`cached_tokens`, `cache_read_tokens`, `cache_creation_input_tokens`, `cache_hit_rate`) pour l'onglet Observability et les statistiques de session.
+- Le prompt système est scindé en deux messages : préfixe statique (SOUL, runtime, instructions médias, secrets) puis contexte mutable (USER, mémoire, skills, résumé de compaction), afin que les modifications de mémoire/skills n'invalident pas le préfixe caché.
 
 ## 5. Exemples de requêtes JSON (`jq`)
 

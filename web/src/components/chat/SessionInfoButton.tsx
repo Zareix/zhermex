@@ -108,9 +108,13 @@ export function SessionInfoButton({
     (acc, r) => ({
       prompt: acc.prompt + r.usage.prompt_tokens,
       completion: acc.completion + r.usage.completion_tokens,
+      cached:
+        acc.cached + Math.max(r.usage.cached_tokens ?? 0, r.usage.cache_read_input_tokens ?? 0),
+      cacheCreated: acc.cacheCreated + (r.usage.cache_creation_input_tokens ?? 0),
     }),
-    { prompt: 0, completion: 0 },
+    { prompt: 0, completion: 0, cached: 0, cacheCreated: 0 },
   )
+  const cacheHitRate = totals.prompt > 0 ? (totals.cached / totals.prompt) * 100 : null
   const lastFinished = [...runs].reverse().find((r) => r.status !== "running")
   // Prefer the server's active-context estimate (anchored on the latest
   // post-compaction assistant turn's real prompt_tokens + delta, and reset
@@ -168,6 +172,14 @@ export function SessionInfoButton({
             label="Tokens"
             value={`${fmtTokens(totals.prompt)} in · ${fmtTokens(totals.completion)} out`}
           />
+          {(totals.cached > 0 || totals.cacheCreated > 0) && (
+            <Row
+              label="Cache"
+              value={`${fmtTokens(totals.cached)} read · ${fmtTokens(totals.cacheCreated)} created${
+                cacheHitRate != null ? ` · ${cacheHitRate.toFixed(1)}% hit` : ""
+              }`}
+            />
+          )}
           {lastFinished?.duration_ms != null && (
             <Row
               label="Dernier tour"

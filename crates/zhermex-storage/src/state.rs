@@ -3012,6 +3012,7 @@ mod tests {
             prompt_tokens: 1_000,
             completion_tokens: 200,
             total_tokens: 1_200,
+            ..Default::default()
         };
         store
             .finish_run(&r_old_finished.id, "completed", None, Some(&usage))

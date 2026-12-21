@@ -20,6 +20,16 @@ pub struct UsageTotals {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub cache_hit_rate: Option<f64>,
     pub avg_ttft_ms: Option<f64>,
     pub avg_duration_ms: Option<f64>,
     pub estimated_cost_usd: Option<f64>,
@@ -31,6 +41,16 @@ pub struct SourceBucket {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub cache_hit_rate: Option<f64>,
     pub estimated_cost_usd: Option<f64>,
 }
 
@@ -49,6 +69,16 @@ pub struct DailyUsagePoint {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub cache_hit_rate: Option<f64>,
     pub estimated_cost_usd: Option<f64>,
 }
 
@@ -59,6 +89,16 @@ pub struct ModelUsageStat {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    pub cache_hit_rate: Option<f64>,
     pub avg_ttft_ms: Option<f64>,
     pub avg_duration_ms: Option<f64>,
     pub estimated_cost_usd: Option<f64>,
@@ -104,6 +144,10 @@ struct DailyAcc {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: u64,
+    cached_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_norm: u64,
     cost_usd: f64,
     has_cost: bool,
 }
@@ -114,12 +158,20 @@ struct ModelAcc {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: u64,
+    cached_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_norm: u64,
     ttft_sum: i64,
     ttft_count: i64,
     duration_sum: i64,
     duration_count: i64,
     cost_usd: f64,
     has_cost: bool,
+}
+
+fn cache_hit_rate(cache_read: u64, prompt_tokens: u64) -> Option<f64> {
+    (prompt_tokens > 0).then(|| round_4(cache_read as f64 / prompt_tokens as f64))
 }
 
 fn lookup_model_pricing<'a>(
@@ -175,6 +227,9 @@ impl ProfileStore {
         let mut total_cost_usd = 0.0_f64;
         let mut chat_cost_usd = 0.0_f64;
         let mut cron_cost_usd = 0.0_f64;
+        let mut total_cache_read_norm = 0_u64;
+        let mut chat_cache_read_norm = 0_u64;
+        let mut cron_cache_read_norm = 0_u64;
 
         let mut total_ttft_sum = 0_i64;
         let mut total_ttft_count = 0_i64;
@@ -247,6 +302,11 @@ impl ProfileStore {
                 totals.prompt_tokens += usage.prompt_tokens;
                 totals.completion_tokens += usage.completion_tokens;
                 totals.total_tokens += effective_total;
+                let run_cache_read = usage.cache_read_tokens();
+                totals.cached_tokens += usage.cached_tokens;
+                totals.cache_read_input_tokens += usage.cache_read_input_tokens;
+                totals.cache_creation_input_tokens += usage.cache_creation_input_tokens;
+                total_cache_read_norm += run_cache_read;
 
                 if let Some(ttft) = ttft_ms
                     && ttft >= 0
@@ -284,6 +344,10 @@ impl ProfileStore {
                     by_source.cron.prompt_tokens += usage.prompt_tokens;
                     by_source.cron.completion_tokens += usage.completion_tokens;
                     by_source.cron.total_tokens += effective_total;
+                    by_source.cron.cached_tokens += usage.cached_tokens;
+                    by_source.cron.cache_read_input_tokens += usage.cache_read_input_tokens;
+                    by_source.cron.cache_creation_input_tokens += usage.cache_creation_input_tokens;
+                    cron_cache_read_norm += run_cache_read;
                     if let Some(cost) = run_cost {
                         cron_has_cost = true;
                         cron_cost_usd += cost;
@@ -293,6 +357,10 @@ impl ProfileStore {
                     by_source.chat.prompt_tokens += usage.prompt_tokens;
                     by_source.chat.completion_tokens += usage.completion_tokens;
                     by_source.chat.total_tokens += effective_total;
+                    by_source.chat.cached_tokens += usage.cached_tokens;
+                    by_source.chat.cache_read_input_tokens += usage.cache_read_input_tokens;
+                    by_source.chat.cache_creation_input_tokens += usage.cache_creation_input_tokens;
+                    chat_cache_read_norm += run_cache_read;
                     if let Some(cost) = run_cost {
                         chat_has_cost = true;
                         chat_cost_usd += cost;
@@ -310,6 +378,10 @@ impl ProfileStore {
                 day.prompt_tokens += usage.prompt_tokens;
                 day.completion_tokens += usage.completion_tokens;
                 day.total_tokens += effective_total;
+                day.cached_tokens += usage.cached_tokens;
+                day.cache_read_input_tokens += usage.cache_read_input_tokens;
+                day.cache_creation_input_tokens += usage.cache_creation_input_tokens;
+                day.cache_read_norm += run_cache_read;
                 if let Some(cost) = run_cost {
                     day.has_cost = true;
                     day.cost_usd += cost;
@@ -320,6 +392,10 @@ impl ProfileStore {
                 m.prompt_tokens += usage.prompt_tokens;
                 m.completion_tokens += usage.completion_tokens;
                 m.total_tokens += effective_total;
+                m.cached_tokens += usage.cached_tokens;
+                m.cache_read_input_tokens += usage.cache_read_input_tokens;
+                m.cache_creation_input_tokens += usage.cache_creation_input_tokens;
+                m.cache_read_norm += run_cache_read;
                 if let Some(ttft) = ttft_ms
                     && ttft >= 0
                 {
@@ -342,8 +418,16 @@ impl ProfileStore {
         totals.avg_duration_ms =
             (total_dur_count > 0).then(|| round_1(total_dur_sum as f64 / total_dur_count as f64));
         totals.estimated_cost_usd = total_has_cost.then(|| round_6(total_cost_usd));
+        totals.cache_read_tokens = total_cache_read_norm;
+        totals.cache_hit_rate = cache_hit_rate(total_cache_read_norm, totals.prompt_tokens);
         by_source.chat.estimated_cost_usd = chat_has_cost.then(|| round_6(chat_cost_usd));
         by_source.cron.estimated_cost_usd = cron_has_cost.then(|| round_6(cron_cost_usd));
+        by_source.chat.cache_read_tokens = chat_cache_read_norm;
+        by_source.cron.cache_read_tokens = cron_cache_read_norm;
+        by_source.chat.cache_hit_rate =
+            cache_hit_rate(chat_cache_read_norm, by_source.chat.prompt_tokens);
+        by_source.cron.cache_hit_rate =
+            cache_hit_rate(cron_cache_read_norm, by_source.cron.prompt_tokens);
 
         let daily: Vec<DailyUsagePoint> = daily_map
             .into_iter()
@@ -355,6 +439,11 @@ impl ProfileStore {
                 prompt_tokens: acc.prompt_tokens,
                 completion_tokens: acc.completion_tokens,
                 total_tokens: acc.total_tokens,
+                cached_tokens: acc.cached_tokens,
+                cache_read_input_tokens: acc.cache_read_input_tokens,
+                cache_read_tokens: acc.cache_read_norm,
+                cache_creation_input_tokens: acc.cache_creation_input_tokens,
+                cache_hit_rate: cache_hit_rate(acc.cache_read_norm, acc.prompt_tokens),
                 estimated_cost_usd: acc.has_cost.then(|| round_6(acc.cost_usd)),
             })
             .collect();
@@ -367,6 +456,11 @@ impl ProfileStore {
                 prompt_tokens: acc.prompt_tokens,
                 completion_tokens: acc.completion_tokens,
                 total_tokens: acc.total_tokens,
+                cached_tokens: acc.cached_tokens,
+                cache_read_input_tokens: acc.cache_read_input_tokens,
+                cache_read_tokens: acc.cache_read_norm,
+                cache_creation_input_tokens: acc.cache_creation_input_tokens,
+                cache_hit_rate: cache_hit_rate(acc.cache_read_norm, acc.prompt_tokens),
                 avg_ttft_ms: (acc.ttft_count > 0)
                     .then(|| round_1(acc.ttft_sum as f64 / acc.ttft_count as f64)),
                 avg_duration_ms: (acc.duration_count > 0)
@@ -540,6 +634,9 @@ mod tests {
                     prompt_tokens: 1_000,
                     completion_tokens: 500,
                     total_tokens: 1_500,
+                    cached_tokens: 700,
+                    cache_creation_input_tokens: 50,
+                    ..Default::default()
                 }),
                 Some(420),
                 2,
@@ -559,6 +656,8 @@ mod tests {
                     prompt_tokens: 400,
                     completion_tokens: 100,
                     total_tokens: 500,
+                    cache_read_input_tokens: 100,
+                    ..Default::default()
                 }),
                 Some(180),
                 1,
@@ -628,6 +727,11 @@ mod tests {
         assert_eq!(report.totals.prompt_tokens, 1_400);
         assert_eq!(report.totals.completion_tokens, 600);
         assert_eq!(report.totals.total_tokens, 2_000);
+        assert_eq!(report.totals.cached_tokens, 700);
+        assert_eq!(report.totals.cache_read_input_tokens, 100);
+        assert_eq!(report.totals.cache_creation_input_tokens, 50);
+        // Normalized cache read: 700 (OpenAI) + 100 (Anthropic) over 1400 prompt tokens.
+        assert_eq!(report.totals.cache_hit_rate, Some(0.5714));
         assert_eq!(report.totals.avg_ttft_ms, Some(300.0));
         // (4200 + ~0ms fallback) / 2
         assert!(report.totals.avg_duration_ms.is_some_and(|d| d >= 2_100.0));
