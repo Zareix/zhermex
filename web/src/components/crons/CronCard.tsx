@@ -172,6 +172,7 @@ export function CronCard({
                 )}
                 <span>notify: {NOTIFY_ITEMS[cron.notify_policy]}</span>
                 {cron.notify_group && <span>group: {cron.notify_group}</span>}
+                {cron.hide_from_sessions && <span>hidden from sessions</span>}
               </div>
             </div>
           ) : (
@@ -182,6 +183,7 @@ export function CronCard({
                 {cron.payload.cwd && <span className="font-mono">cwd: {cron.payload.cwd}</span>}
                 <span>notify: {NOTIFY_ITEMS[cron.notify_policy]}</span>
                 {cron.notify_group && <span>group: {cron.notify_group}</span>}
+                {cron.hide_from_sessions && <span>hidden from sessions</span>}
               </div>
             </div>
           )}

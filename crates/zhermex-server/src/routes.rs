@@ -3072,6 +3072,8 @@ pub struct CreateCronRequest {
     pub notifier_name: Option<String>,
     #[serde(default)]
     pub notify_group: Option<String>,
+    #[serde(default)]
+    pub hide_from_sessions: bool,
 }
 
 fn default_true() -> bool {
@@ -3102,6 +3104,8 @@ pub struct UpdateCronRequest {
     /// Absent = unchanged, null or empty string = reset to "Zhermex Crons", string = set.
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub notify_group: Option<Option<String>>,
+    #[serde(default)]
+    pub hide_from_sessions: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -3151,6 +3155,7 @@ async fn create_cron(
         notify_policy: req.notify_policy,
         notifier_name: req.notifier_name,
         notify_group: req.notify_group,
+        hide_from_sessions: req.hide_from_sessions,
     })?;
     Ok((StatusCode::CREATED, Json(cron)))
 }
@@ -3220,6 +3225,7 @@ async fn update_cron(
                 notify_policy: req.notify_policy,
                 notifier_name: notifier_patch,
                 notify_group: notify_group_patch,
+                hide_from_sessions: req.hide_from_sessions,
             },
         )?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("cron '{id}' not found"))))?;

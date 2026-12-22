@@ -1252,6 +1252,7 @@ public struct CronRecord: Codable, Sendable, Equatable, Identifiable {
   public let notifyPolicy: CronNotifyPolicy
   public let notifierName: String?
   public let notifyGroup: String?
+  public let hideFromSessions: Bool
   public let nextRunAt: String?
   public let lastRunAt: String?
   public let lastStatus: String?
@@ -1263,6 +1264,7 @@ public struct CronRecord: Codable, Sendable, Equatable, Identifiable {
     case notifyPolicy = "notify_policy"
     case notifierName = "notifier_name"
     case notifyGroup = "notify_group"
+    case hideFromSessions = "hide_from_sessions"
     case nextRunAt = "next_run_at"
     case lastRunAt = "last_run_at"
     case lastStatus = "last_status"

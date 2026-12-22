@@ -685,6 +685,7 @@ export interface CronRecord {
   notify_policy: CronNotifyPolicy
   notifier_name: string | null
   notify_group: string | null
+  hide_from_sessions: boolean
   next_run_at: string | null
   last_run_at: string | null
   last_status: string | null
@@ -1062,6 +1063,7 @@ export const api = {
     notify_policy: CronNotifyPolicy
     notifier_name?: string | null
     notify_group?: string | null
+    hide_from_sessions?: boolean
   }) =>
     request<CronRecord>("/crons", {
       method: "POST",
@@ -1078,6 +1080,7 @@ export const api = {
       notify_policy?: CronNotifyPolicy
       notifier_name?: string | null
       notify_group?: string | null
+      hide_from_sessions?: boolean
     },
   ) =>
     request<CronRecord>(`/crons/${encodeURIComponent(id)}`, {

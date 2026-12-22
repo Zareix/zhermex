@@ -46,6 +46,7 @@ public struct CreateCronRequest: Encodable, Sendable {
   public let notifyPolicy: CronNotifyPolicy
   public let notifierName: String?
   public let notifyGroup: String?
+  public let hideFromSessions: Bool
 
   public init(
     name: String,
@@ -55,7 +56,8 @@ public struct CreateCronRequest: Encodable, Sendable {
     payload: CronPayload,
     notifyPolicy: CronNotifyPolicy,
     notifierName: String? = nil,
-    notifyGroup: String? = nil
+    notifyGroup: String? = nil,
+    hideFromSessions: Bool = false
   ) {
     self.name = name
     self.enabled = enabled
@@ -65,6 +67,7 @@ public struct CreateCronRequest: Encodable, Sendable {
     self.notifyPolicy = notifyPolicy
     self.notifierName = notifierName
     self.notifyGroup = notifyGroup
+    self.hideFromSessions = hideFromSessions
   }
 
   enum CodingKeys: String, CodingKey {
@@ -72,6 +75,7 @@ public struct CreateCronRequest: Encodable, Sendable {
     case notifyPolicy = "notify_policy"
     case notifierName = "notifier_name"
     case notifyGroup = "notify_group"
+    case hideFromSessions = "hide_from_sessions"
   }
 }
 
@@ -84,6 +88,7 @@ public struct UpdateCronRequest: Encodable, Sendable {
   public var notifyPolicy: CronNotifyPolicy?
   public var notifierName: NullableField<String>
   public var notifyGroup: NullableField<String>
+  public var hideFromSessions: Bool?
 
   public init(
     name: String? = nil,
@@ -93,7 +98,8 @@ public struct UpdateCronRequest: Encodable, Sendable {
     payload: CronPayload? = nil,
     notifyPolicy: CronNotifyPolicy? = nil,
     notifierName: NullableField<String> = .unchanged,
-    notifyGroup: NullableField<String> = .unchanged
+    notifyGroup: NullableField<String> = .unchanged,
+    hideFromSessions: Bool? = nil
   ) {
     self.name = name
     self.enabled = enabled
@@ -103,6 +109,7 @@ public struct UpdateCronRequest: Encodable, Sendable {
     self.notifyPolicy = notifyPolicy
     self.notifierName = notifierName
     self.notifyGroup = notifyGroup
+    self.hideFromSessions = hideFromSessions
   }
 
   enum CodingKeys: String, CodingKey {
@@ -110,6 +117,7 @@ public struct UpdateCronRequest: Encodable, Sendable {
     case notifyPolicy = "notify_policy"
     case notifierName = "notifier_name"
     case notifyGroup = "notify_group"
+    case hideFromSessions = "hide_from_sessions"
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -120,6 +128,7 @@ public struct UpdateCronRequest: Encodable, Sendable {
     try container.encodeIfPresent(timezone, forKey: .timezone)
     try container.encodeIfPresent(payload, forKey: .payload)
     try container.encodeIfPresent(notifyPolicy, forKey: .notifyPolicy)
+    try container.encodeIfPresent(hideFromSessions, forKey: .hideFromSessions)
     switch notifierName {
     case .unchanged:
       break

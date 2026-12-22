@@ -371,6 +371,7 @@ impl ProfileStore {
                 notify_policy TEXT NOT NULL DEFAULT 'on_error',
                 notifier_name TEXT,
                 notify_group TEXT,
+                hide_from_sessions INTEGER NOT NULL DEFAULT 0,
                 next_run_at TEXT,
                 last_run_at TEXT,
                 last_status TEXT,
@@ -520,6 +521,11 @@ impl ProfileStore {
             "notify_group",
             "ALTER TABLE crons ADD COLUMN notify_group TEXT",
         )?;
+        ensure_column(
+            "crons",
+            "hide_from_sessions",
+            "ALTER TABLE crons ADD COLUMN hide_from_sessions INTEGER NOT NULL DEFAULT 0",
+        )?;
         Ok(())
     }
 
@@ -635,6 +641,7 @@ impl ProfileStore {
             (true, true) => {
                 "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
                  FROM sessions
+                 WHERE NOT (source = 'cron' AND cron_id IN (SELECT id FROM crons WHERE hide_from_sessions = 1))
                  ORDER BY updated_at DESC
                  LIMIT ?1"
             }
@@ -642,6 +649,7 @@ impl ProfileStore {
                 "SELECT id, title, source, cron_id, model_override, archived, summary, summary_through_message_id, created_at, updated_at
                  FROM sessions
                  WHERE archived = 0
+                   AND NOT (source = 'cron' AND cron_id IN (SELECT id FROM crons WHERE hide_from_sessions = 1))
                  ORDER BY updated_at DESC
                  LIMIT ?1"
             }
@@ -2070,6 +2078,11 @@ impl ProfileStore {
                 "SELECT session_id, id, snippet(messages_fts, 2, '[', ']', '...', 16)
                  FROM messages_fts
                  WHERE messages_fts MATCH ?1
+                   AND session_id NOT IN (
+                       SELECT id FROM sessions
+                       WHERE source = 'cron'
+                         AND cron_id IN (SELECT id FROM crons WHERE hide_from_sessions = 1)
+                   )
                  ORDER BY rank
                  LIMIT ?2",
             )

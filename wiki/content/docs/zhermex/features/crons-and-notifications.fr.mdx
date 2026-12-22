@@ -14,6 +14,8 @@ Exécute directement une commande shell dans le `workspace/` du profil avec ses 
 
 Dès qu'un script produit une sortie non vide ou échoue, Zhermex persiste automatiquement une session cron (`source: "cron"`) contenant la commande exécutée et la sortie complète (y compris d'éventuelles directives `MEDIA:` / pièces jointes et embeds HTML) : le résultat remonte ainsi dans la liste des sessions (avec le filtre crons), la recherche FTS5, l'historique `cron_runs` et les liens profonds des notifications. Les exécutions silencieuses sans sortie (code `0`) ne créent pas de session vide.
 
+Activez **`hide_from_sessions: true`** sur un cron (défaut `false`) pour masquer ses sessions de la liste des sessions et de la recherche FTS5, tout en conservant l'historique `cron_runs` et l'accès via les liens de notification ou le lien « Open session » du cron.
+
 ### 2. Crons `prompt` (avec `preflight` anti-gaspillage)
 
 Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-chargés en option. Pour éviter de consommer des tokens lorsqu'il n'y a rien de nouveau, ajoutez une commande shell **`preflight`** :

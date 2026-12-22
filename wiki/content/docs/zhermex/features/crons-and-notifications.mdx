@@ -14,6 +14,8 @@ Runs a shell command directly in the profile's `workspace/` with profile environ
 
 Whenever a script produces non-empty output or fails, Zhermex automatically persists a cron session (`source: "cron"`) containing the executed command and the full output (including any `MEDIA:` attachments/embeds), so it appears in the sessions list (when cron sessions are shown), FTS5 search, `cron_runs` ("Open session"), and notification deep links. Silent zero-output successes skip creating empty sessions.
 
+Set **`hide_from_sessions: true`** on a cron (default `false`) to keep its sessions out of the sessions list and FTS5 search while still recording `cron_runs` and allowing access via notification deep links or the cron's "Open session" link.
+
 ### 2. `prompt` crons (with optional preflight check)
 
 Spawns a dedicated detached agent session (`source: "cron"`) with optional pre-loaded skills. To avoid wasting tokens when nothing changed, attach a **`preflight`** shell command:
