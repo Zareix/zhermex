@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum ChatMotion {
-  static func transition(reduceMotion: Bool) -> AnyTransition {
-    reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .topLeading))
+  static func iconTransition(reduceMotion: Bool) -> AnyTransition {
+    reduceMotion ? .opacity : AnyTransition(.blurReplace)
   }
 
   static func animation(reduceMotion: Bool, duration: Double = 0.22) -> Animation {

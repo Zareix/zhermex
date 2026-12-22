@@ -356,9 +356,6 @@ struct ChatView: View {
                       .padding(.top, 2)
                   }
                 }
-                .chatEntryAnimation(
-                  isNew: steps.contains { controller.messageAnimationIds.contains($0.id) }
-                )
               }
             }
           }
@@ -370,7 +367,6 @@ struct ChatView: View {
               skipUncommittedTools: timeline.consumedLiveTools,
               skipThinking: timeline.consumedLiveThinking
             )
-            .chatEntryAnimation(isNew: true)
           }
 
           if let activeError = controller.error ?? controller.streamStore.error, !activeError.isEmpty {
@@ -776,21 +772,6 @@ final class ChatSessionController {
     }
   }
 
-  private func entryAnimationIds(for messages: [MessageRecord]) -> Set<String> {
-    var ids: Set<String> = []
-    for msg in messages {
-      ids.insert(msg.id)
-      for part in msg.parts {
-        if case .thinking = part {
-          ids.insert("thinking-\(msg.id)")
-        } else if case .toolCall(let id, _, _) = part {
-          ids.insert(id)
-        }
-      }
-    }
-    return ids
-  }
-
   func resolvedTitle(fallback: String) -> String {
     if let title = session?.title, !title.isEmpty {
       return title
@@ -946,11 +927,6 @@ final class ChatSessionController {
       let detail = try await ZhermexAPIClient.shared.getSession(id: id)
       session = detail.session
       pendingModelOverride = detail.session.modelOverride
-      let knownIds = Set(messages.map(\.id))
-      let newAssistantMessages = detail.messages.filter {
-        $0.role == .assistant && !knownIds.contains($0.id)
-      }
-      markEntryAnimation(entryAnimationIds(for: newAssistantMessages))
       messages = detail.messages
       runs = detail.runs ?? []
       SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)

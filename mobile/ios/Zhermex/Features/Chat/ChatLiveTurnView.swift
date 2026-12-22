@@ -38,14 +38,15 @@ struct ChatLiveTurnView: View {
           ZStack {
             if isThinkingActive {
               ZhermexThinkingOrb(stateName: "thinking", size: 16)
-                .transition(.opacity)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
             } else {
               Image(systemName: "brain")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.textMuted)
-                .transition(.opacity)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
             }
           }
+          .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: isThinkingActive)
         } content: {
           Text(store.thinking)
             .font(.footnote)
@@ -53,7 +54,6 @@ struct ChatLiveTurnView: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .transition(ChatMotion.transition(reduceMotion: reduceMotion))
       }
 
       if !uncommittedTools.isEmpty {
@@ -64,7 +64,6 @@ struct ChatLiveTurnView: View {
           toolResults: [:],
           streamStore: store
         )
-        .transition(ChatMotion.transition(reduceMotion: reduceMotion))
       }
 
       if !store.text.isEmpty {
@@ -77,7 +76,6 @@ struct ChatLiveTurnView: View {
             .foregroundStyle(palette.textMuted)
         }
         .padding(.top, 2)
-        .transition(ChatMotion.transition(reduceMotion: reduceMotion))
       }
 
       if store.isRunning, let rawStart = store.runStartedAt, let startedAt = parseISODate(rawStart) {
@@ -90,10 +88,6 @@ struct ChatLiveTurnView: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: showThinking)
-    .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: isThinkingActive)
-    .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: uncommittedTools.isEmpty)
-    .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: store.text.isEmpty)
   }
 
   private func parseISODate(_ raw: String) -> Date? {
