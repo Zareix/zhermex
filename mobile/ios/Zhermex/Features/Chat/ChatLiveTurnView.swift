@@ -8,6 +8,7 @@ struct ChatLiveTurnView: View {
   var skipThinking = false
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
@@ -34,13 +35,18 @@ struct ChatLiveTurnView: View {
             set: { store.setThinkingExpanded($0) }
           )
         ) {
-          if isThinkingActive {
-            ZhermexThinkingOrb(stateName: "thinking", size: 16)
-          } else {
-            Image(systemName: "brain")
-              .font(.caption.weight(.medium))
-              .foregroundStyle(palette.textMuted)
+          ZStack {
+            if isThinkingActive {
+              ZhermexThinkingOrb(stateName: "thinking", size: 16)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            } else {
+              Image(systemName: "brain")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.textMuted)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            }
           }
+          .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: isThinkingActive)
         } content: {
           Text(store.thinking)
             .font(.footnote)

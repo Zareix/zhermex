@@ -10,7 +10,9 @@ struct ToolCallGroupView: View {
   let streamStore: SessionStreamStore
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var isExpanded = false
+  @State private var mountChildren = false
 
   private struct ResolvedStepTool {
     let id: String
@@ -101,24 +103,28 @@ struct ToolCallGroupView: View {
         nil
       }
 
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 0) {
       Button {
-        withAnimation(.snappy(duration: 0.22)) {
-          isExpanded.toggle()
-        }
+        toggleExpanded()
       } label: {
         HStack(spacing: 9) {
-          if isRunning, let activeTool {
-            ZhermexThinkingOrb(stateName: orbStateForTool(activeTool.name), size: 16)
-          } else if errorCount > 0 {
-            Image(systemName: "exclamationmark.circle")
-              .font(.subheadline.weight(.medium))
-              .foregroundStyle(palette.error)
-          } else {
-            Image(systemName: "checkmark.circle")
-              .font(.subheadline.weight(.medium))
-              .foregroundStyle(palette.success)
+          ZStack {
+            if isRunning, let activeTool {
+              ZhermexThinkingOrb(stateName: orbStateForTool(activeTool.name), size: 16)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            } else if errorCount > 0 {
+              Image(systemName: "exclamationmark.circle")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.error)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            } else {
+              Image(systemName: "checkmark.circle")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(palette.success)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            }
           }
+          .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: isRunning)
 
           Text(summaryTitle)
             .font(.footnote.weight(.medium))
@@ -149,36 +155,64 @@ struct ToolCallGroupView: View {
             errorCount > 0 && !isRunning ? palette.error.opacity(0.45) : palette.border, lineWidth: 1)
       )
 
-      if isExpanded {
-        HStack(alignment: .top, spacing: 10) {
-          Capsule()
-            .fill(palette.border)
-            .frame(width: 1.5)
-            .padding(.leading, 18)
-            .padding(.vertical, 4)
+      CollapsibleLayout(progress: isExpanded ? 1 : 0) {
+        if mountChildren {
+          HStack(alignment: .top, spacing: 10) {
+            Capsule()
+              .fill(palette.border)
+              .frame(width: 1.5)
+              .padding(.leading, 18)
+              .padding(.vertical, 4)
 
-          VStack(alignment: .leading, spacing: 6) {
-            ForEach(steps) { step in
-              switch step {
-              case .thinking(_, let thought):
-                GroupedThoughtChildRow(text: thought)
-              case .toolCall(let id, let name, let arguments, let live):
-                let resolved = resolveTool(id: id, name: name, arguments: arguments, live: live)
-                GroupedToolChildRow(
-                  callId: resolved.id,
-                  name: resolved.name,
-                  arguments: resolved.arguments,
-                  status: resolved.status,
-                  output: resolved.output,
-                  isLive: resolved.isLive,
-                  streamStore: streamStore
-                )
+            VStack(alignment: .leading, spacing: 6) {
+              ForEach(steps) { step in
+                switch step {
+                case .thinking(_, let thought):
+                  GroupedThoughtChildRow(text: thought)
+                case .toolCall(let id, let name, let arguments, let live):
+                  let resolved = resolveTool(id: id, name: name, arguments: arguments, live: live)
+                  GroupedToolChildRow(
+                    callId: resolved.id,
+                    name: resolved.name,
+                    arguments: resolved.arguments,
+                    status: resolved.status,
+                    output: resolved.output,
+                    isLive: resolved.isLive,
+                    streamStore: streamStore
+                  )
+                }
               }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
-          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 8)
         }
-        .transition(.opacity.combined(with: .move(edge: .top)))
+      }
+      .opacity(isExpanded ? 1 : 0)
+      .clipped()
+      .allowsHitTesting(isExpanded)
+      .accessibilityHidden(!isExpanded)
+    }
+  }
+
+  private func toggleExpanded() {
+    if reduceMotion {
+      isExpanded.toggle()
+      mountChildren = isExpanded
+      return
+    }
+    if isExpanded {
+      withAnimation(.snappy(duration: 0.22)) {
+        isExpanded = false
+      } completion: {
+        if !isExpanded {
+          mountChildren = false
+        }
+      }
+    } else {
+      mountChildren = true
+      withAnimation(.snappy(duration: 0.22)) {
+        isExpanded = true
       }
     }
   }
@@ -241,6 +275,7 @@ private struct SingleToolCallRow: View {
   let streamStore: SessionStreamStore
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var localExpanded = false
 
   var body: some View {
@@ -268,14 +303,19 @@ private struct SingleToolCallRow: View {
       statusColor: statusColor,
       isExpanded: expandedBinding
     ) {
-      if status == .running {
-        ZhermexThinkingOrb(stateName: orbStateForTool(name), size: 16)
-      } else {
-        ToolIconView(
-          toolName: name,
-          color: status == .error ? palette.error : palette.textMuted
-        )
+      ZStack {
+        if status == .running {
+          ZhermexThinkingOrb(stateName: orbStateForTool(name), size: 16)
+            .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+        } else {
+          ToolIconView(
+            toolName: name,
+            color: status == .error ? palette.error : palette.textMuted
+          )
+          .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+        }
       }
+      .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: status == .running)
     } content: {
       ScrollView(.horizontal, showsIndicators: true) {
         Text(formatToolBody(arguments: arguments, output: output))
@@ -298,6 +338,7 @@ private struct GroupedToolChildRow: View {
   let streamStore: SessionStreamStore
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var localExpanded = false
 
   var body: some View {
@@ -322,11 +363,16 @@ private struct GroupedToolChildRow: View {
         }
       } label: {
         HStack(spacing: 8) {
-          if status == .running {
-            ZhermexThinkingOrb(stateName: orbStateForTool(name), size: 15)
-          } else {
-            ToolIconView(toolName: name, size: 13, color: iconColor)
+          ZStack {
+            if status == .running {
+              ZhermexThinkingOrb(stateName: orbStateForTool(name), size: 15)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            } else {
+              ToolIconView(toolName: name, size: 13, color: iconColor)
+                .transition(ChatMotion.iconTransition(reduceMotion: reduceMotion))
+            }
           }
+          .animation(ChatMotion.animation(reduceMotion: reduceMotion), value: status == .running)
 
           HStack(spacing: 6) {
             Text(parts.action)
@@ -435,6 +481,43 @@ private struct GroupedThoughtChildRow: View {
     .overlay(
       RoundedRectangle(cornerRadius: 12, style: .continuous)
         .strokeBorder(palette.border, lineWidth: 1)
+    )
+  }
+}
+
+/// Animates height between 0 and the child's natural height while keeping the
+/// child top-pinned so clipping never overflows above or below during collapse.
+private struct CollapsibleLayout: Layout, Animatable {
+  var progress: CGFloat
+
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func sizeThatFits(
+    proposal: ProposedViewSize,
+    subviews: Subviews,
+    cache: inout ()
+  ) -> CGSize {
+    guard let subview = subviews.first else {
+      return CGSize(width: proposal.width ?? 0, height: 0)
+    }
+    let measured = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+    return CGSize(width: measured.width, height: max(0, measured.height * progress))
+  }
+
+  func placeSubviews(
+    in bounds: CGRect,
+    proposal: ProposedViewSize,
+    subviews: Subviews,
+    cache: inout ()
+  ) {
+    guard let subview = subviews.first else { return }
+    subview.place(
+      at: CGPoint(x: bounds.minX, y: bounds.minY),
+      anchor: .topLeading,
+      proposal: ProposedViewSize(width: bounds.width, height: nil)
     )
   }
 }

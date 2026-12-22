@@ -334,6 +334,7 @@ struct ChatView: View {
                   durationLabel: controller.durationLabels[msg.id],
                   omitToolCalls: omitToolCalls,
                   omitThinking: omitThinking,
+                  animateEntry: controller.messageAnimationIds.contains(msg.id),
                   onPreviewAttachment: { previewItem in
                     previewAttachment = previewItem
                   }
@@ -693,6 +694,7 @@ final class ChatSessionController {
   var error: String?
   var scrollTrigger = 0
   var forceScrollTrigger = 0
+  var messageAnimationIds: Set<String> = []
 
   let streamStore = SessionStreamStore()
   private var streamClient: SessionStreamClient?
@@ -761,6 +763,15 @@ final class ChatSessionController {
     )
   }
 
+  private func markEntryAnimation(_ ids: Set<String>) {
+    guard !ids.isEmpty else { return }
+    messageAnimationIds.formUnion(ids)
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(700))
+      self?.messageAnimationIds.subtract(ids)
+    }
+  }
+
   func resolvedTitle(fallback: String) -> String {
     if let title = session?.title, !title.isEmpty {
       return title
@@ -788,6 +799,7 @@ final class ChatSessionController {
     messages = []
     runs = []
     queuedMessages = []
+    messageAnimationIds = []
     error = nil
     pendingModelOverride = route.modelOverride
     isLoading = route.sessionId != nil
@@ -1069,6 +1081,7 @@ final class ChatSessionController {
 
       let tempId = "optimistic-\(UUID().uuidString)"
       optimisticId = tempId
+      markEntryAnimation([tempId])
       messages.append(
         MessageRecord(
           id: tempId,
@@ -1110,6 +1123,7 @@ final class ChatSessionController {
     } catch {
       if let optimisticId {
         messages.removeAll { $0.id == optimisticId }
+        messageAnimationIds.remove(optimisticId)
       }
       self.error = formatNetworkError(error)
       draftText = previousDraft
