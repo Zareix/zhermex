@@ -6,6 +6,7 @@ struct SessionsView: View {
   @Environment(AuthStore.self) private var auth
   @Environment(AppRouter.self) private var router
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.displayScale) private var displayScale
   @Environment(\.scenePhase) private var scenePhase
 
   @State private var sessions: [SessionListItem] = []
@@ -17,7 +18,6 @@ struct SessionsView: View {
   @State private var error: String?
   @State private var requestCounter = 0
 
-  @State private var showProfileSwitcher = false
   @State private var actionTargetSession: SessionListItem?
 
   private var trimmedQuery: String {
@@ -48,8 +48,39 @@ struct SessionsView: View {
     .searchable(text: $searchText, prompt: "Search conversations…")
     .toolbar {
       ToolbarItem(placement: .topBarLeading) {
-        Button {
-          showProfileSwitcher = true
+        Menu {
+          Picker(
+            "Switch profile",
+            selection: Binding(
+              get: { auth.activeProfile?.slug ?? "" },
+              set: { nextSlug in
+                guard !nextSlug.isEmpty, nextSlug != auth.activeProfile?.slug else { return }
+                Task {
+                  await auth.switchProfile(slug: nextSlug)
+                }
+              }
+            )
+          ) {
+            ForEach(auth.profiles) { profile in
+              Group {
+                if let icon = ZhermexBotAvatar.snapshotImage(
+                  profile: profile,
+                  size: 24,
+                  colorScheme: colorScheme,
+                  displayScale: displayScale
+                ) {
+                  Label {
+                    Text(profile.displayName)
+                  } icon: {
+                    Image(uiImage: icon)
+                  }
+                } else {
+                  Text(profile.displayName)
+                }
+              }
+              .tag(profile.slug)
+            }
+          }
         } label: {
           HStack(spacing: 6) {
             ZhermexBotAvatar(profile: auth.activeProfile, size: 22)
@@ -61,6 +92,7 @@ struct SessionsView: View {
               .foregroundStyle(palette.textMuted)
           }
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Switch profile")
       }
 
@@ -132,9 +164,6 @@ struct SessionsView: View {
       if phase == .active {
         Task { await loadSessions(silent: true) }
       }
-    }
-    .sheet(isPresented: $showProfileSwitcher) {
-      ProfileSwitcherSheet()
     }
     .sheet(item: $actionTargetSession) { session in
       SessionActionsSheet(
