@@ -44,6 +44,7 @@ struct CronEditorSheet: View {
   @State private var notifyPolicy: CronNotifyPolicy
   @State private var notifierName: String
   @State private var notifyGroup: String
+  @State private var hideFromSessions: Bool
 
   // Loaded metadata options
   @State private var availableSkills: [SkillInfo] = []
@@ -63,6 +64,7 @@ struct CronEditorSheet: View {
     _notifyPolicy = State(initialValue: editing?.notifyPolicy ?? .onError)
     _notifierName = State(initialValue: editing?.notifierName ?? "")
     _notifyGroup = State(initialValue: editing?.notifyGroup ?? "")
+    _hideFromSessions = State(initialValue: editing?.hideFromSessions ?? false)
 
     switch editing?.payload {
     case .prompt(let prompt, let skills, let preflight, let modelOverride):
@@ -107,6 +109,7 @@ struct CronEditorSheet: View {
             .textInputAutocapitalization(.sentences)
 
           Toggle("Enabled", isOn: $enabled)
+          Toggle("Hide from sessions", isOn: $hideFromSessions)
 
           Picker("Kind", selection: $kind) {
             Text("Prompt (Agent)").tag(CronKind.prompt)
@@ -409,7 +412,8 @@ struct CronEditorSheet: View {
           payload: payload,
           notifyPolicy: notifyPolicy,
           notifierName: cleanNotifier.isEmpty ? .null : .value(cleanNotifier),
-          notifyGroup: cleanGroup.isEmpty ? .null : .value(cleanGroup)
+          notifyGroup: cleanGroup.isEmpty ? .null : .value(cleanGroup),
+          hideFromSessions: hideFromSessions
         )
         saved = try await ZhermexAPIClient.shared.updateCron(id: editing.id, request)
       } else {
@@ -421,7 +425,8 @@ struct CronEditorSheet: View {
           payload: payload,
           notifyPolicy: notifyPolicy,
           notifierName: cleanNotifier.isEmpty ? nil : cleanNotifier,
-          notifyGroup: cleanGroup.isEmpty ? nil : cleanGroup
+          notifyGroup: cleanGroup.isEmpty ? nil : cleanGroup,
+          hideFromSessions: hideFromSessions
         )
         saved = try await ZhermexAPIClient.shared.createCron(request)
       }

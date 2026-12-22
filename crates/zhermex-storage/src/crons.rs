@@ -124,6 +124,7 @@ pub struct CronRecord {
     pub notify_policy: CronNotifyPolicy,
     pub notifier_name: Option<String>,
     pub notify_group: Option<String>,
+    pub hide_from_sessions: bool,
     pub next_run_at: Option<String>,
     pub last_run_at: Option<String>,
     pub last_status: Option<String>,
@@ -154,6 +155,7 @@ pub struct CreateCronInput {
     pub notify_policy: CronNotifyPolicy,
     pub notifier_name: Option<String>,
     pub notify_group: Option<String>,
+    pub hide_from_sessions: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -166,6 +168,7 @@ pub struct UpdateCronInput {
     pub notify_policy: Option<CronNotifyPolicy>,
     pub notifier_name: Option<Option<String>>,
     pub notify_group: Option<Option<String>>,
+    pub hide_from_sessions: Option<bool>,
 }
 
 /// Validates a cron expression + IANA timezone and computes the next UTC run time.
@@ -268,9 +271,9 @@ impl ProfileStore {
         conn.execute(
             "INSERT INTO crons (
                 id, name, enabled, schedule, timezone, kind, payload_json,
-                notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
-                created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?12)",
+                notify_policy, notifier_name, notify_group, hide_from_sessions,
+                next_run_at, last_run_at, last_status, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, NULL, ?13, ?13)",
             params![
                 id,
                 name,
@@ -282,6 +285,7 @@ impl ProfileStore {
                 input.notify_policy.as_str(),
                 notifier,
                 notify_group,
+                if input.hide_from_sessions { 1 } else { 0 },
                 next_run_at,
                 now,
             ],
@@ -299,6 +303,7 @@ impl ProfileStore {
             notify_policy: input.notify_policy,
             notifier_name: notifier,
             notify_group,
+            hide_from_sessions: input.hide_from_sessions,
             next_run_at,
             last_run_at: None,
             last_status: None,
@@ -312,8 +317,8 @@ impl ProfileStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, enabled, schedule, timezone, kind, payload_json,
-                        notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
-                        created_at, updated_at
+                        notify_policy, notifier_name, notify_group, hide_from_sessions,
+                        next_run_at, last_run_at, last_status, created_at, updated_at
                  FROM crons ORDER BY created_at DESC",
             )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
@@ -333,8 +338,8 @@ impl ProfileStore {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         conn.query_row(
             "SELECT id, name, enabled, schedule, timezone, kind, payload_json,
-                    notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
-                    created_at, updated_at
+                    notify_policy, notifier_name, notify_group, hide_from_sessions,
+                    next_run_at, last_run_at, last_status, created_at, updated_at
              FROM crons WHERE id = ?1",
             params![id],
             map_cron_row,
@@ -390,6 +395,9 @@ impl ProfileStore {
                 .map(str::to_string),
             None => existing.notify_group,
         };
+        let hide_from_sessions = patch
+            .hide_from_sessions
+            .unwrap_or(existing.hide_from_sessions);
 
         let now_dt = Utc::now();
         let next_dt = compute_next_run(&schedule, &timezone, now_dt)?;
@@ -409,8 +417,9 @@ impl ProfileStore {
             "UPDATE crons
              SET name = ?1, enabled = ?2, schedule = ?3, timezone = ?4, kind = ?5,
                  payload_json = ?6, notify_policy = ?7, notifier_name = ?8,
-                 notify_group = ?9, next_run_at = ?10, updated_at = ?11
-             WHERE id = ?12",
+                 notify_group = ?9, hide_from_sessions = ?10, next_run_at = ?11,
+                 updated_at = ?12
+             WHERE id = ?13",
             params![
                 name,
                 if enabled { 1 } else { 0 },
@@ -421,6 +430,7 @@ impl ProfileStore {
                 notify_policy.as_str(),
                 notifier_name,
                 notify_group,
+                if hide_from_sessions { 1 } else { 0 },
                 next_run_at,
                 now,
                 id,
@@ -445,8 +455,8 @@ impl ProfileStore {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, enabled, schedule, timezone, kind, payload_json,
-                        notify_policy, notifier_name, notify_group, next_run_at, last_run_at, last_status,
-                        created_at, updated_at
+                        notify_policy, notifier_name, notify_group, hide_from_sessions,
+                        next_run_at, last_run_at, last_status, created_at, updated_at
                  FROM crons
                  WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
                  ORDER BY next_run_at ASC",
@@ -604,6 +614,7 @@ fn map_cron_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CronRecord> {
     let kind_str: String = row.get(5)?;
     let payload_json: String = row.get(6)?;
     let notify_str: String = row.get(7)?;
+    let hide_from_sessions_int: i64 = row.get(10)?;
     let payload: CronPayload =
         serde_json::from_str(&payload_json).unwrap_or_else(|_| CronPayload::Script {
             command: String::new(),
@@ -621,11 +632,12 @@ fn map_cron_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CronRecord> {
         notify_policy: CronNotifyPolicy::from_db(&notify_str),
         notifier_name: row.get(8)?,
         notify_group: row.get(9)?,
-        next_run_at: row.get(10)?,
-        last_run_at: row.get(11)?,
-        last_status: row.get(12)?,
-        created_at: row.get(13)?,
-        updated_at: row.get(14)?,
+        hide_from_sessions: hide_from_sessions_int != 0,
+        next_run_at: row.get(11)?,
+        last_run_at: row.get(12)?,
+        last_status: row.get(13)?,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
     })
 }
 
@@ -657,6 +669,7 @@ mod tests {
                 notify_policy: CronNotifyPolicy::OnOutput,
                 notifier_name: Some("bark".to_string()),
                 notify_group: Some("Deals".to_string()),
+                hide_from_sessions: false,
             })
             .unwrap();
         assert!(created.next_run_at.is_some());
@@ -752,5 +765,54 @@ mod tests {
         let cron = store.get_cron("legacy-1").unwrap().unwrap();
         assert_eq!(cron.name, "Legacy");
         assert!(cron.notify_group.is_none());
+        assert!(!cron.hide_from_sessions);
+    }
+
+    #[test]
+    fn hide_from_sessions_filters_cron_sessions_from_history() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+
+        let cron = store
+            .create_cron(CreateCronInput {
+                name: "Silent".to_string(),
+                enabled: true,
+                schedule: "0 8 * * *".to_string(),
+                timezone: "UTC".to_string(),
+                payload: CronPayload::Script {
+                    command: "echo hi".to_string(),
+                    cwd: None,
+                },
+                notify_policy: CronNotifyPolicy::default(),
+                notifier_name: None,
+                notify_group: None,
+                hide_from_sessions: true,
+            })
+            .unwrap();
+        assert!(cron.hide_from_sessions);
+
+        let hidden = store
+            .create_session_for_cron("[Cron] Silent", &cron.id, None)
+            .unwrap();
+        let chat = store.create_session("Chat", "chat").unwrap();
+
+        let listed = store.list_sessions(20, true).unwrap();
+        let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+        assert!(ids.contains(&chat.id.as_str()));
+        assert!(!ids.contains(&hidden.id.as_str()));
+
+        let updated = store
+            .update_cron(
+                &cron.id,
+                UpdateCronInput {
+                    hide_from_sessions: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!updated.hide_from_sessions);
+        let listed = store.list_sessions(20, true).unwrap();
+        assert!(listed.iter().any(|s| s.id == hidden.id));
     }
 }

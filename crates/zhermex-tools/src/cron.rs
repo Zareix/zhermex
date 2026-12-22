@@ -73,6 +73,7 @@ struct CronManageArgs {
     notifier_name: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     notify_group: Option<Option<String>>,
+    hide_from_sessions: Option<bool>,
     enabled: Option<bool>,
     limit: Option<i64>,
 }
@@ -134,6 +135,7 @@ impl Tool for CronManageTool {
                     "notify_policy": { "type": "string", "enum": ["never", "on_error", "on_output", "always"] },
                     "notifier_name": { "type": ["string", "null"], "description": "Optional notifier name override (e.g. 'bark'). Pass null or '' on update to reset to default." },
                     "notify_group": { "type": ["string", "null"], "description": "Optional push notification group (e.g. 'Deals', default 'Zhermex Crons'). Pass null or '' on update to reset to default." },
+                    "hide_from_sessions": { "type": "boolean", "description": "Hide this cron's output sessions from the sessions history (default false)" },
                     "enabled": { "type": "boolean" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Max history rows (default 10)" }
                 },
@@ -165,6 +167,7 @@ impl Tool for CronManageTool {
                     notify_policy: parsed.notify_policy.unwrap_or_default(),
                     notifier_name: parsed.notifier_name.flatten(),
                     notify_group: parsed.notify_group.flatten(),
+                    hide_from_sessions: parsed.hide_from_sessions.unwrap_or(false),
                 })?;
                 Ok(ToolOutput {
                     content: serde_json::to_string_pretty(&created).unwrap_or_default(),
@@ -203,6 +206,7 @@ impl Tool for CronManageTool {
                         notify_policy: parsed.notify_policy,
                         notifier_name: parsed.notifier_name,
                         notify_group: parsed.notify_group,
+                        hide_from_sessions: parsed.hide_from_sessions,
                     },
                 )?;
                 match updated {
@@ -329,6 +333,7 @@ mod tests {
                 notify_policy: CronNotifyPolicy::default(),
                 notifier_name: None,
                 notify_group: None,
+                hide_from_sessions: false,
             })
             .unwrap();
 

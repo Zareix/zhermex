@@ -67,7 +67,7 @@ export const zhermex = createClient<paths>({
 | | `GET /auth/me` | Infos utilisateur + profil actif courant. |
 | | `GET /auth/tokens` · `POST /auth/tokens` · `DELETE /auth/tokens/{id}` | Gestion des tokens Bearer longue durée (pour app iOS / scripts). |
 | **Profils** | `GET /profiles` · `POST /profiles` | Liste et création de profils isolés (`slug`, `display_name`). |
-| **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel) + flag `is_running`. |
+| **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel ; exclut les sessions des crons marqués `hide_from_sessions`) + flag `is_running`. |
 | | `POST /sessions` | Crée une session (`title?`, `model_override?`). |
 | | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `estimated_context_tokens`, `messages`, `runs`, `compactions`, `active_run`, `latest_seq`), renommage / changement de modèle, suppression. `runs` liste tous les tours de la session (du plus ancien au plus récent) avec `duration_ms`. `compactions` liste les checkpoints de compaction (`after_message_id`, `through_message_id`, `compacted_messages`, `summary_chars`, `mode`, `created_at`). |
 | | `GET /sessions/search?q=...&limit=20` | Recherche full-text SQLite FTS5 sur l'historique du profil. |

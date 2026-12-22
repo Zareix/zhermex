@@ -994,6 +994,7 @@ mod tests {
                 notify_policy: CronNotifyPolicy::OnOutput,
                 notifier_name: None,
                 notify_group: None,
+                hide_from_sessions: false,
             })
             .unwrap();
 

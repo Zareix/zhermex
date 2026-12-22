@@ -57,6 +57,7 @@ interface CronFormValues {
   notifyPolicy: CronNotifyPolicy
   notifierName: string
   notifyGroup: string
+  hideFromSessions: boolean
 }
 
 function defaultTimezone(): string {
@@ -84,6 +85,7 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
       notifyPolicy: "on_error",
       notifierName: "__default__",
       notifyGroup: "",
+      hideFromSessions: false,
     }
   }
   return {
@@ -101,6 +103,7 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
     notifyPolicy: cron.notify_policy,
     notifierName: cron.notifier_name ?? "__default__",
     notifyGroup: cron.notify_group ?? "",
+    hideFromSessions: cron.hide_from_sessions,
   }
 }
 
@@ -196,6 +199,7 @@ function CronFormBody({
           notify_policy: v.notifyPolicy,
           notifier_name: notifierName || null,
           notify_group: notifyGroup,
+          hide_from_sessions: v.hideFromSessions,
         })
       }
       return api.createCron({
@@ -207,6 +211,7 @@ function CronFormBody({
         notify_policy: v.notifyPolicy,
         notifier_name: notifierName || null,
         notify_group: notifyGroup,
+        hide_from_sessions: v.hideFromSessions,
       })
     },
     onSuccess: (cron) => {
@@ -524,6 +529,24 @@ function CronFormBody({
                 </FieldContent>
                 <Switch
                   id="cron-enabled"
+                  checked={field.state.value}
+                  onCheckedChange={(checked) => field.handleChange(checked)}
+                />
+              </Field>
+            )}
+          </form.Field>
+
+          <form.Field name="hideFromSessions">
+            {(field) => (
+              <Field orientation="horizontal" className="justify-between">
+                <FieldContent>
+                  <FieldLabel htmlFor="cron-hide-from-sessions">Hide from sessions</FieldLabel>
+                  <FieldDescription>
+                    Keep this cron&rsquo;s output sessions out of the sessions history and search.
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="cron-hide-from-sessions"
                   checked={field.state.value}
                   onCheckedChange={(checked) => field.handleChange(checked)}
                 />

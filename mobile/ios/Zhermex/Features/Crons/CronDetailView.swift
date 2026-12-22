@@ -81,6 +81,8 @@ struct CronDetailView: View {
 
           LabeledContent("Timezone", value: cron.timezone)
 
+          LabeledContent("Sessions", value: cron.hideFromSessions ? "Hidden" : "Visible")
+
           LabeledContent("Status") {
             CronStatusBadge(
               status: detail.isRunning ? "running" : cron.lastStatus,
