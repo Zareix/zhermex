@@ -406,6 +406,12 @@ async fn structured_logs_cover_lifecycle_and_redact_secrets() {
     assert!(has_event("skill.created", "req-obs-sk-create"));
     assert!(has_event("skill.updated", "req-obs-sk-update"));
     assert!(has_event("skill.deleted", "req-obs-sk-del"));
+    let skill_created = entries
+        .iter()
+        .find(|e| e["event"] == "skill.created" && e["request_id"] == "req-obs-sk-create")
+        .unwrap();
+    assert_eq!(skill_created["source"], "requested");
+    assert!(skill_created["size_bytes"].as_u64().unwrap() > 0);
     assert!(has_event("memory.updated", "req-obs-mem"));
     assert!(has_event("session.created", "req-obs-sess-create"));
     assert!(has_event("stream.connected", "req-obs-sse"));

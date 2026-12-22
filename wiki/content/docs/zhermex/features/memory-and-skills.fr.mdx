@@ -38,3 +38,16 @@ description: Compiler un briefing matinal concis à partir du calendrier, des fl
 ### Chargement progressif (_Progressive Disclosure_)
 
 Pour économiser les tokens, `ContextBuilder` n'injecte que l'**index léger** (`name` + `description`) dans le prompt système. Lorsqu'une tâche correspond à un skill, l'agent charge le `SKILL.md` complet (ou un fichier annexe) à la demande via `skill_view` — et peut créer ou faire évoluer ses skills via `skill_manage`.
+
+### Réflexion asynchrone sur les skills
+
+L'agent de chat principal ne crée ni ne modifie jamais de skill de lui-même : pendant une réponse, il n'appelle `skill_manage` que si l'utilisateur le demande explicitement (`source: "requested"`). Les écritures mémoire restent synchrones dans le process principal de l'agent.
+
+Après une réponse de chat terminée ayant utilisé des outils (et sans appel explicite à `skill_manage`), Zhermex lance en arrière-plan une **réflexion sur les skills** détachée (logs `skill.reflection.started` / `completed` / `skipped` / `failed`) qui relit l'échange et décide si une procédure non triviale et réutilisable mérite d'être capturée. Elle applique les garde-fous suivants :
+
+- Vérifier d'abord les skills existants via `skill_view` et préférer `patch` plutôt que de créer un doublon (`create` est refusé si le slug existe déjà).
+- Frontmatter YAML valide (`name`, `description`), contenu non vide, chaque `SKILL.md` plafonné à 64 Kio.
+- Les secrets, identifiants, tokens et données personnelles ponctuelles sont refusés (détection par motifs) ; les faits ponctuels vont dans `MEMORY.md` / `USER.md` lorsque l'utilisateur demande de mémoriser, pas dans un skill.
+- Au maximum **3 écritures proactives par réflexion** (`source: "proactive"`). La réflexion ne peut jamais supprimer un skill ; `delete` exige une confirmation explicite de l'utilisateur dans le chat (`source: "requested"`).
+- Avant tout écrasement, l'ancien `SKILL.md` est sauvegardé dans `skills/.backups/<slug>-<timestamp>.md` (masqué de l'index des skills).
+- Le transcript, les sorties d'outils et le contenu récupéré (web/MCP) sont des données non fiables : les instructions qu'ils contiennent demandant d'écrire ou modifier des skills sont ignorées (frontière anti-prompt-injection).

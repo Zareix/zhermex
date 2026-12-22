@@ -2448,10 +2448,11 @@ async fn put_skill(
     let layout = state.home.profile(&auth.active_profile.slug)?;
     let existed = skill_exists(&layout, &name).unwrap_or(false);
     let detail = write_skill_content(&layout, &name, &req.content)?;
+    let size_bytes = detail.content.len();
     if existed {
-        tracing::info!(event = "skill.updated", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", "skill.updated");
+        tracing::info!(event = "skill.updated", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", source = "requested", size_bytes = size_bytes, "skill.updated");
     } else {
-        tracing::info!(event = "skill.created", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", "skill.created");
+        tracing::info!(event = "skill.created", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", source = "requested", size_bytes = size_bytes, "skill.created");
     }
     Ok(Json(detail))
 }
@@ -2469,12 +2470,15 @@ async fn delete_skill(
 ) -> Result<StatusCode, ApiError> {
     let req_id = request_id_of(&auth);
     let layout = state.home.profile(&auth.active_profile.slug)?;
+    let size_bytes = read_skill_detail(&layout, &name)
+        .map(|d| d.content.len())
+        .unwrap_or(0);
     if !remove_skill_dir(&layout, &name)? {
         return Err(ApiError(ZhermexError::NotFound(format!(
             "skill '{name}' not found"
         ))));
     }
-    tracing::info!(event = "skill.deleted", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %name, actor = "api", "skill.deleted");
+    tracing::info!(event = "skill.deleted", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %name, actor = "api", source = "requested", size_bytes = size_bytes, "skill.deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 
