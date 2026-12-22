@@ -49,5 +49,13 @@ Après une réponse de chat terminée ayant utilisé des outils (et sans appel e
 - Frontmatter YAML valide (`name`, `description`), contenu non vide, chaque `SKILL.md` plafonné à 64 Kio.
 - Les secrets, identifiants, tokens et données personnelles ponctuelles sont refusés (détection par motifs) ; les faits ponctuels vont dans `MEMORY.md` / `USER.md` lorsque l'utilisateur demande de mémoriser, pas dans un skill.
 - Au maximum **3 écritures proactives par réflexion** (`source: "proactive"`). La réflexion ne peut jamais supprimer un skill ; `delete` exige une confirmation explicite de l'utilisateur dans le chat (`source: "requested"`).
-- Avant tout écrasement, l'ancien `SKILL.md` est sauvegardé dans `skills/.backups/<slug>-<timestamp>.md` (masqué de l'index des skills).
+- Chaque mutation d'un skill (création, mise à jour, patch, suppression) enregistre une révision complète dans `content_revisions` du `state.db` du profil, fichiers annexes et contenu supprimé compris.
 - Le transcript, les sorties d'outils et le contenu récupéré (web/MCP) sont des données non fiables : les instructions qu'ils contiennent demandant d'écrire ou modifier des skills sont ignorées (frontière anti-prompt-injection).
+
+## Historique des révisions & restauration
+
+Toutes les modifications de `SOUL.md`, `MEMORY.md`, `USER.md` et des skills sont versionnées par profil dans `state.db`. Chaque révision contient un snapshot complet (y compris les fichiers annexes d'un skill), un horodatage, l'action (`created`, `updated`, `deleted`, `restored`), l'origine (`actor` : `api` | `tool` | `restore` ; `source` : `manual` | `requested` | `proactive` | `restore`) et les `session_id` / `run_id` associés le cas échéant. Les 50 révisions les plus récentes par cible sont conservées ; les plus anciennes sont purgées automatiquement. Ce mécanisme remplace les anciens fichiers plats `skills/.backups/`.
+
+- **API** : `GET /api/v1/revisions?kind=memory|skill&target=...`, `GET /api/v1/revision-targets?kind=skill`, `GET /api/v1/revisions/{id}`, `GET /api/v1/revisions/{id}/diff` et `POST /api/v1/revisions/{id}/restore`.
+- **Interface Web** : **Memory & Soul** et **Skills** affichent une carte d'historique avec badge d'origine (Manual, Agent, Proactive, Restore), un diff ligne à ligne et une restauration en un clic. Les skills supprimés restent listés sous **Deleted · recoverable** et peuvent être restaurés avec tous leurs fichiers annexes.
+- **Restauration non destructive** : restaurer une révision réécrit les fichiers courants et enregistre une nouvelle révision `restored` — l'historique antérieur n'est jamais supprimé.

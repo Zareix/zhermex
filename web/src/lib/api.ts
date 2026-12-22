@@ -260,6 +260,45 @@ export interface SkillDetail {
   files: string[]
 }
 
+export type RevisionKind = "memory" | "skill"
+export type RevisionSource = "manual" | "requested" | "proactive" | "restore"
+export type RevisionAction = "created" | "updated" | "deleted" | "restored"
+
+export interface ContentRevisionMeta {
+  id: string
+  kind: RevisionKind
+  target: string
+  action: RevisionAction
+  actor: string
+  source: string
+  session_id: string | null
+  run_id: string | null
+  size_bytes: number
+  files_count: number
+  created_at: string
+}
+
+export interface RevisionFileView {
+  path: string
+  content: string
+}
+
+export interface RevisionDetailResponse {
+  meta: ContentRevisionMeta
+  files: RevisionFileView[]
+}
+
+export interface RevisionDiffFile {
+  path: string
+  status: "added" | "removed" | "modified"
+  diff: string
+}
+
+export interface RevisionDiffResponse {
+  meta: ContentRevisionMeta
+  files: RevisionDiffFile[]
+}
+
 export type LogFormat = "compact" | "json"
 
 export interface ServerConfig {
@@ -1021,6 +1060,13 @@ export const api = {
     }),
   deleteSkill: (name: string) =>
     request<void>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  listRevisions: (kind: RevisionKind, target: string) =>
+    request<ContentRevisionMeta[]>(`/revisions?kind=${kind}&target=${encodeURIComponent(target)}`),
+  listRevisionTargets: (kind: RevisionKind) => request<string[]>(`/revision-targets?kind=${kind}`),
+  getRevision: (id: string) => request<RevisionDetailResponse>(`/revisions/${id}`),
+  diffRevision: (id: string) => request<RevisionDiffResponse>(`/revisions/${id}/diff`),
+  restoreRevision: (id: string) =>
+    request<RevisionDetailResponse>(`/revisions/${id}/restore`, { method: "POST" }),
   getConfig: () => request<ConfigResponse>("/config"),
   getConfigForProfile: (profileSlug?: string) =>
     request<ConfigResponse>("/config", undefined, profileSlug),

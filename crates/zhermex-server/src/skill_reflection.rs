@@ -196,7 +196,7 @@ async fn run_skill_reflection(
     };
 
     let skill_view = SkillViewTool::new(layout.clone());
-    let skill_manage = SkillManageTool::reflection(layout.clone());
+    let skill_manage = SkillManageTool::reflection(layout.clone(), store.clone());
     let tool_defs = vec![skill_view.definition(), skill_manage.definition()];
     let ctx = ToolContext {
         profile_slug: profile_slug.to_string(),

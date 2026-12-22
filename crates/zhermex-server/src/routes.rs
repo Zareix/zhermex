@@ -36,11 +36,11 @@ use zhermex_core::traits::{
     TokenUsage,
 };
 use zhermex_storage::{
-    ApnsDeviceRecord, ApnsEnvironment, AuthTokenRecord, CreateCronInput, CronKind,
-    CronNotifyPolicy, CronPayload, CronRecord, CronRunRecord, DailyUsagePoint, McpServerUsageStat,
-    MessageRecord, ModelUsageStat, ProfileAvatar, ProfileRecord, QueuedMessageRecord, RunRecord,
-    SessionCompactionRecord, SessionRecord, SourceBucket, SourceSplitStats, ToolUsageStat,
-    UpdateCronInput, UsageTotals, UserRecord, UserRole,
+    ApnsDeviceRecord, ApnsEnvironment, AuthTokenRecord, ContentRevisionMeta, CreateCronInput,
+    CronKind, CronNotifyPolicy, CronPayload, CronRecord, CronRunRecord, DailyUsagePoint,
+    McpServerUsageStat, MessageRecord, ModelUsageStat, ProfileAvatar, ProfileRecord,
+    QueuedMessageRecord, RunRecord, SessionCompactionRecord, SessionRecord, SourceBucket,
+    SourceSplitStats, ToolUsageStat, UpdateCronInput, UsageTotals, UserRecord, UserRole,
 };
 use zhermex_tools::apns::normalize_live_activity_token;
 use zhermex_tools::config::redact_global_config;
@@ -55,6 +55,7 @@ use zhermex_tools::skills::{
     SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
     read_skill_detail, skill_exists, write_skill_content,
 };
+use zhermex_tools::versioning::{RevisionOrigin, record_memory_revision};
 
 use crate::attachments::{
     AttachmentUploadResponse, delete_attachment, get_attachment, upload_attachment,
@@ -120,6 +121,11 @@ use crate::telemetry::RequestId;
         get_skill,
         put_skill,
         delete_skill,
+        crate::revisions::list_revisions,
+        crate::revisions::list_revision_targets,
+        crate::revisions::get_revision,
+        crate::revisions::diff_revision,
+        crate::revisions::restore_revision,
         get_config,
         put_config,
         list_provider_models,
@@ -209,6 +215,11 @@ use crate::telemetry::RequestId;
         MemoryResponse,
         PutMemoryRequest,
         PutSkillRequest,
+        ContentRevisionMeta,
+        crate::revisions::RevisionFileView,
+        crate::revisions::RevisionDetailResponse,
+        crate::revisions::RevisionDiffFile,
+        crate::revisions::RevisionDiffResponse,
         ConfigResponse,
         PutConfigRequest,
         ProviderModelsResponse,
@@ -299,6 +310,17 @@ pub fn api_router() -> Router<AppState> {
             axum::routing::put(put_secret).delete(delete_secret),
         )
         .route("/memory/{target}", get(get_memory).put(put_memory))
+        .route("/revisions", get(crate::revisions::list_revisions))
+        .route(
+            "/revision-targets",
+            get(crate::revisions::list_revision_targets),
+        )
+        .route("/revisions/{id}", get(crate::revisions::get_revision))
+        .route("/revisions/{id}/diff", get(crate::revisions::diff_revision))
+        .route(
+            "/revisions/{id}/restore",
+            post(crate::revisions::restore_revision),
+        )
         .route("/skills", get(list_skills))
         .route(
             "/skills/{*name}",
@@ -353,7 +375,7 @@ fn request_id_from_ext(req_id: Option<Extension<RequestId>>) -> String {
     req_id.map(|Extension(id)| id.0).unwrap_or_default()
 }
 
-fn request_id_of(auth: &AuthContext) -> &str {
+pub(crate) fn request_id_of(auth: &AuthContext) -> &str {
     auth.request_id.as_deref().unwrap_or("")
 }
 
@@ -2384,8 +2406,16 @@ async fn put_memory(
     let target_str = target.clone();
     let target = parse_memory_target(&target)?;
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    let store = MarkdownMemoryStore::new(layout);
+    let profile_store = state.profile_store(&auth.active_profile.slug).await?;
+    let store = MarkdownMemoryStore::new(layout.clone());
     store.write(target, &req.content).await?;
+    record_memory_revision(
+        &profile_store,
+        &layout,
+        target,
+        "updated",
+        &RevisionOrigin::api(),
+    )?;
     let chars = req.content.chars().count();
     // Length only: memory content is never logged.
     tracing::info!(event = "memory.updated", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, target = %target_str, chars, actor = "api", "memory.updated");
@@ -2446,8 +2476,15 @@ async fn put_skill(
 ) -> Result<Json<SkillDetail>, ApiError> {
     let req_id = request_id_of(&auth);
     let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_store = state.profile_store(&auth.active_profile.slug).await?;
     let existed = skill_exists(&layout, &name).unwrap_or(false);
-    let detail = write_skill_content(&layout, &name, &req.content)?;
+    let detail = write_skill_content(
+        &layout,
+        &profile_store,
+        &name,
+        &req.content,
+        &RevisionOrigin::api(),
+    )?;
     let size_bytes = detail.content.len();
     if existed {
         tracing::info!(event = "skill.updated", request_id = %req_id, run_id = "", session_id = "", profile = %auth.active_profile.slug, user_id = %auth.user.id, skill_slug = %detail.slug, actor = "api", source = "requested", size_bytes = size_bytes, "skill.updated");
@@ -2470,10 +2507,11 @@ async fn delete_skill(
 ) -> Result<StatusCode, ApiError> {
     let req_id = request_id_of(&auth);
     let layout = state.home.profile(&auth.active_profile.slug)?;
+    let profile_store = state.profile_store(&auth.active_profile.slug).await?;
     let size_bytes = read_skill_detail(&layout, &name)
         .map(|d| d.content.len())
         .unwrap_or(0);
-    if !remove_skill_dir(&layout, &name)? {
+    if !remove_skill_dir(&layout, &profile_store, &name, &RevisionOrigin::api())? {
         return Err(ApiError(ZhermexError::NotFound(format!(
             "skill '{name}' not found"
         ))));

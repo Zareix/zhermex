@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod auth;
 pub mod crons;
 pub mod global;
+pub mod revisions;
 pub mod secrets;
 pub mod state;
 
@@ -16,6 +17,10 @@ pub use crons::{
 pub use global::{
     ApnsDeviceRecord, ApnsEnvironment, AuthTokenRecord, GlobalStore, ProfileAvatar, ProfileRecord,
     UserRecord, UserRole,
+};
+pub use revisions::{
+    ContentRevisionInput, ContentRevisionMeta, ContentRevisionRecord,
+    MAX_CONTENT_REVISIONS_PER_TARGET,
 };
 pub use state::{
     AttachmentRecord, MessageRecord, ProfileStorageStats, ProfileStore, QueuedMessageRecord,

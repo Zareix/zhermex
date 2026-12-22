@@ -3914,6 +3914,7 @@ name = "zhermex-storage"
 version = "1.15.0"
 dependencies = [
  "argon2",
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "croner",

@@ -9,6 +9,9 @@ use zhermex_core::traits::{
     MemoryStore, MemoryTarget, Tool, ToolContext, ToolDefinition, ToolOutput,
 };
 use zhermex_core::{Result, ZhermexError};
+use zhermex_storage::ProfileStore;
+
+use crate::versioning::{RevisionOrigin, record_memory_revision};
 
 const RECOMMENDED_MEMORY_CHARS: usize = 12_000;
 const RECOMMENDED_USER_CHARS: usize = 6_000;
@@ -22,6 +25,10 @@ pub struct MarkdownMemoryStore {
 impl MarkdownMemoryStore {
     pub fn new(layout: ProfileLayout) -> Self {
         Self { layout }
+    }
+
+    pub fn layout(&self) -> &ProfileLayout {
+        &self.layout
     }
 
     pub fn path_for(&self, target: MemoryTarget) -> PathBuf {
@@ -136,11 +143,15 @@ impl Tool for MemoryReadTool {
 
 pub struct MemoryWriteTool {
     store: Arc<MarkdownMemoryStore>,
+    profile_store: ProfileStore,
 }
 
 impl MemoryWriteTool {
-    pub fn new(store: Arc<MarkdownMemoryStore>) -> Self {
-        Self { store }
+    pub fn new(store: Arc<MarkdownMemoryStore>, profile_store: ProfileStore) -> Self {
+        Self {
+            store,
+            profile_store,
+        }
     }
 }
 
@@ -206,6 +217,19 @@ impl Tool for MemoryWriteTool {
 
         match result {
             Ok(()) => {
+                let origin = RevisionOrigin::tool("requested", ctx);
+                if let Err(e) = record_memory_revision(
+                    &self.profile_store,
+                    self.store.layout(),
+                    parsed.target,
+                    "updated",
+                    &origin,
+                ) {
+                    return Ok(ToolOutput {
+                        content: e.to_string(),
+                        is_error: true,
+                    });
+                }
                 let updated = self.store.read(parsed.target).await?;
                 let len = updated.chars().count();
                 let recommended = self.store.recommended_chars_for(parsed.target);
