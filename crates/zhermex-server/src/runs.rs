@@ -1405,6 +1405,21 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                 }
 
                 let session_record = store.get_session(&session_id).ok().flatten();
+                if let Ok(ref summary) = outcome
+                    && summary.status == "completed"
+                    && run_source == "chat"
+                    && session_record.is_some()
+                {
+                    crate::skill_reflection::maybe_spawn_skill_reflection(
+                        state.clone(),
+                        store.clone(),
+                        profile_slug.clone(),
+                        session_id.clone(),
+                        run_id.clone(),
+                        run_model.clone(),
+                        trace.clone(),
+                    );
+                }
                 let latest_title = session_record
                     .as_ref()
                     .map(|s| s.title.clone())
@@ -3682,7 +3697,7 @@ pub(crate) fn sanitize_generated_title(raw: &str) -> String {
     }
 }
 
-async fn resolve_provider(
+pub(crate) async fn resolve_provider(
     state: &AppState,
     profile_cfg: &ProfileConfig,
     secret_provider: Option<&dyn SecretProvider>,

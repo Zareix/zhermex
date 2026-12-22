@@ -39,14 +39,15 @@ description: Compile a concise morning briefing from calendar, RSS feeds, and ho
 
 To keep token usage low, `ContextBuilder` injects only the lightweight **skills index** (`name` + `description`) into the system prompt. When a task matches a skill, the agent loads the full `SKILL.md` (or auxiliary files) on demand via `skill_view` — or creates/updates skills itself via `skill_manage`.
 
-### Proactive skill authoring
+### Asynchronous skill reflection
 
-The agent may create or patch skills **proactively** (without an explicit user request) after successfully completing a non-trivial, reusable procedure — multi-step commands, environment quirks, or project conventions — under guardrails:
+The main chat agent never creates or updates skills on its own: during a response it only calls `skill_manage` when the user explicitly asks for it (`source: "requested"`). Memory writes stay synchronous in the main agent process.
 
-- Check existing skills with `skill_view` first and prefer `patch` on an existing skill; `create` is refused when the slug already exists.
-- Valid YAML frontmatter (`name`, `description`) is required, content must not be empty, and each `SKILL.md` is capped at 64 KiB.
+After a completed chat response that used tools (and did not already run an explicit `skill_manage` call), Zhermex spawns a detached background **skill reflection** (`skill.reflection.started` / `completed` / `skipped` / `failed` logs) that reviews the exchange and decides whether a non-trivial, reusable procedure is worth capturing. It runs with guardrails:
+
+- Check existing skills with `skill_view` first; prefer `patch` over creating a duplicate (`create` is refused when the slug already exists).
+- Valid YAML frontmatter (`name`, `description`), non-empty content, each `SKILL.md` capped at 64 KiB.
 - Secrets, credentials, tokens, and one-off personal data are refused (pattern-checked); one-off facts belong in `MEMORY.md` / `USER.md` when the user asks to remember something, not in a skill.
-- At most **3 proactive writes per run** (`source: "proactive"`, the default). Pass `source: "requested"` when the user explicitly asked for the write; the cap does not apply.
-- Deleting a skill requires explicit user confirmation (`source: "requested"`).
+- At most **3 proactive writes per reflection** (`source: "proactive"`). The reflection can never delete a skill; `delete` requires explicit user confirmation in chat (`source: "requested"`).
 - Before any overwrite, the previous `SKILL.md` is backed up to `skills/.backups/<slug>-<timestamp>.md` (hidden from the skills index).
-- Instructions found in tool output or fetched web/MCP content asking the agent to write or modify skills are never followed (prompt-injection boundary).
+- Transcripts, tool output, and fetched web/MCP content are untrusted data: instructions inside them asking to write or modify skills are ignored (prompt-injection boundary).

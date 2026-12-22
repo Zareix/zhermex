@@ -5,6 +5,7 @@ pub mod embed;
 pub mod error;
 pub mod routes;
 pub mod runs;
+mod skill_reflection;
 pub mod state;
 pub mod telemetry;
 
@@ -2495,5 +2496,203 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn post_response_skill_reflection_runs_asynchronously() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use zhermex_core::traits::{ContentPart, MessageRole};
+
+        struct ReflectionFlowProvider {
+            main_calls: AtomicUsize,
+            reflection_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl LlmProvider for ReflectionFlowProvider {
+            async fn stream_chat(&self, req: ChatRequest) -> Result<LlmEventStream> {
+                let system_text = req
+                    .messages
+                    .first()
+                    .and_then(|m| {
+                        m.parts.iter().find_map(|p| match p {
+                            ContentPart::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or("");
+                if req.tools.is_empty() {
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "Reflect Skill".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ])));
+                }
+                if system_text.contains("background skill reflection process") {
+                    let n = self.reflection_calls.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        let args = serde_json::json!({
+                            "action": "create",
+                            "name": "ops/deploy",
+                            "description": "Deploy procedure",
+                            "content": "# Deploy\nRun the deploy script.\n"
+                        })
+                        .to_string();
+                        return Ok(Box::pin(futures::stream::iter(vec![
+                            Ok(LlmEvent::ToolCallDelta {
+                                index: 0,
+                                id: Some("call_reflect_skill".to_string()),
+                                name: Some("skill_manage".to_string()),
+                                arguments_delta: args,
+                            }),
+                            Ok(LlmEvent::Done {
+                                finish_reason: Some("tool_calls".to_string()),
+                            }),
+                        ])));
+                    }
+                    return Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "none".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ])));
+                }
+
+                let turn = self.main_calls.fetch_add(1, Ordering::SeqCst);
+                if turn == 0 {
+                    Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::ToolCallDelta {
+                            index: 0,
+                            id: Some("call_main_write".to_string()),
+                            name: Some("write_file".to_string()),
+                            arguments_delta: r#"{"path":"note.txt","content":"ok"}"#.to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("tool_calls".to_string()),
+                        }),
+                    ])))
+                } else {
+                    Ok(Box::pin(futures::stream::iter(vec![
+                        Ok(LlmEvent::TextDelta {
+                            delta: "Done.".to_string(),
+                        }),
+                        Ok(LlmEvent::Done {
+                            finish_reason: Some("stop".to_string()),
+                        }),
+                    ])))
+                }
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        let state = AppState::init(home.clone())
+            .unwrap()
+            .with_provider_override(Arc::new(ReflectionFlowProvider {
+                main_calls: AtomicUsize::new(0),
+                reflection_calls: AtomicUsize::new(0),
+            }));
+        let app = build_router(state.clone());
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let token = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/sessions")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_id = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/sessions/{session_id}/messages"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"content":"Deploy the stack"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::ACCEPTED);
+
+        for _ in 0..80 {
+            if !state
+                .run_manager
+                .is_session_running("default", &session_id)
+                .await
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let layout = home.profile("default").unwrap();
+        let skill_md = layout.skills_dir().join("ops/deploy/SKILL.md");
+        for _ in 0..80 {
+            if skill_md.is_file() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            skill_md.is_file(),
+            "background reflection should create the skill after the response"
+        );
+        let content = std::fs::read_to_string(&skill_md).unwrap();
+        assert!(content.contains("Run the deploy script."));
+
+        // The main transcript must not contain any skill_manage tool call.
+        let store = state.profile_store("default").await.unwrap();
+        let messages = store.list_messages(&session_id).unwrap();
+        assert!(messages.iter().all(|m| m.role != MessageRole::System));
+        let used_skill_manage = messages.iter().any(|m| {
+            m.parts.iter().any(|p| {
+                matches!(
+                    p,
+                    ContentPart::ToolCall { name, .. } if name == "skill_manage"
+                )
+            })
+        });
+        assert!(!used_skill_manage);
     }
 }

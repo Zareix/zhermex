@@ -308,7 +308,7 @@ pub trait Notifier: Send + Sync {
 | **Mémoire** | `memory_read` | Lecture de `MEMORY.md`, `USER.md` ou `SOUL.md`. |
 | | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères. |
 | **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |
-| | `skill_manage` | Création/patch autorisés proactivement (max 3/run, frontmatter + taille validés, secrets refusés, backup avant écrasement, `create` refusé sur slug existant), suppression avec confirmation + rafraîchissement index. |
+| | `skill_manage` | Chat : uniquement sur demande explicite (`source: "requested"`, suppression après confirmation). Capture proactive asynchrone après la réponse via **skill reflection** détachée (outils `skill_view` + `skill_manage` en mode reflection : max 3 écritures, frontmatter/taille 64 Kio validés, secrets refusés, backup avant écrasement, `create` refusé sur slug existant, jamais de suppression). La mémoire reste synchrone dans le process principal. |
 | **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`. |
 | **Sessions** | `session_search` | Recherche FTS5 dans les anciennes sessions du profil. |
 | | `session_read` | Lecture des messages d'une session passée. |
