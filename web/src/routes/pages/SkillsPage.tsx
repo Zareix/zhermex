@@ -9,6 +9,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type FormEvent, useEffect, useState } from "react"
 
+import { RevisionHistory } from "@/components/RevisionHistory"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -65,10 +66,20 @@ export function SkillsPage() {
     }
   }, [skills, selectedSlug])
 
+  const revisionTargetsQuery = useQuery({
+    queryKey: ["revision-targets", "skill"],
+    queryFn: () => api.listRevisionTargets("skill"),
+  })
+
+  const selectedExists = Boolean(selectedSlug && skills.some((s) => s.slug === selectedSlug))
+  const deletedSlugs = (revisionTargetsQuery.data ?? []).filter(
+    (slug) => !skills.some((s) => s.slug === slug),
+  )
+
   const detailQuery = useQuery({
     queryKey: ["skill", selectedSlug],
     queryFn: () => api.getSkill(selectedSlug!),
-    enabled: Boolean(selectedSlug),
+    enabled: selectedExists,
   })
 
   useEffect(() => {
@@ -85,6 +96,8 @@ export function SkillsPage() {
       setSaved(true)
       queryClient.setQueryData(["skill", selectedSlug], updated)
       queryClient.invalidateQueries({ queryKey: ["skills"] })
+      queryClient.invalidateQueries({ queryKey: ["revisions", "skill", selectedSlug] })
+      queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
       setTimeout(() => setSaved(false), 2000)
     },
     onError: (err) => {
@@ -108,6 +121,8 @@ export function SkillsPage() {
       setSelectedSlug(created.slug)
       setEditorContent(created.content)
       queryClient.invalidateQueries({ queryKey: ["skills"] })
+      queryClient.invalidateQueries({ queryKey: ["revisions", "skill", created.slug] })
+      queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
     },
     onError: (err) => {
       setError(err instanceof ApiClientError ? err.message : "Failed to create skill")
@@ -116,11 +131,12 @@ export function SkillsPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (slug: string) => api.deleteSkill(slug),
-    onSuccess: () => {
-      setSelectedSlug(null)
+    onSuccess: (_data, slug) => {
       setEditorContent("")
       setDirty(false)
       queryClient.invalidateQueries({ queryKey: ["skills"] })
+      queryClient.invalidateQueries({ queryKey: ["revisions", "skill", slug] })
+      queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
     },
     onError: (err) => {
       setError(err instanceof ApiClientError ? err.message : "Failed to delete skill")
@@ -199,7 +215,7 @@ export function SkillsPage() {
 
         {listQuery.isLoading ? (
           <Skeleton className="h-72 w-full rounded-xl" />
-        ) : skills.length === 0 ? (
+        ) : skills.length === 0 && deletedSlugs.length === 0 ? (
           <Card>
             <CardContent className="py-10">
               <Empty className="border-0">
@@ -256,66 +272,143 @@ export function SkillsPage() {
                   })}
                 </div>
               ))}
+              {deletedSlugs.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="px-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                    Deleted · recoverable
+                  </div>
+                  {deletedSlugs.map((slug) => {
+                    const active = slug === selectedSlug
+                    return (
+                      <button
+                        key={slug}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSlug(slug)
+                          setDirty(false)
+                          setSaved(false)
+                        }}
+                        className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                          active
+                            ? "border-destructive/40 bg-destructive/10 text-foreground"
+                            : "border-border bg-card hover:bg-muted/50"
+                        }`}
+                      >
+                        <div className="truncate font-mono text-xs font-medium line-through decoration-muted-foreground/60">
+                          {slug}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">
+                          Restore from history
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
             </div>
 
-            {selectedSlug && (
-              <Card>
-                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <CardTitle className="font-mono text-sm">{selectedSlug}/SKILL.md</CardTitle>
-                    <CardDescription className="mt-1 flex flex-wrap gap-1">
-                      {(detailQuery.data?.files ?? []).map((f) => (
-                        <Badge key={f} variant="outline" className="font-mono text-[10px]">
-                          {f}
-                        </Badge>
-                      ))}
-                    </CardDescription>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      disabled={!dirty || saveMutation.isPending}
-                      onClick={() => saveMutation.mutate()}
-                    >
-                      {saved ? (
-                        <>
-                          <CheckIcon className="size-4" />
-                          <span>Saved</span>
-                        </>
-                      ) : (
-                        <>
-                          <FloppyDiskIcon className="size-4" />
-                          <span>Save</span>
-                        </>
-                      )}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      title="Delete skill"
-                      disabled={deleteMutation.isPending}
-                      onClick={() => {
-                        if (!window.confirm(`Supprimer la skill « ${selectedSlug} » ?`)) return
-                        deleteMutation.mutate(selectedSlug)
+            {selectedSlug && selectedExists && (
+              <div className="space-y-4">
+                <Card>
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="font-mono text-sm">{selectedSlug}/SKILL.md</CardTitle>
+                      <CardDescription className="mt-1 flex flex-wrap gap-1">
+                        {(detailQuery.data?.files ?? []).map((f) => (
+                          <Badge key={f} variant="outline" className="font-mono text-[10px]">
+                            {f}
+                          </Badge>
+                        ))}
+                      </CardDescription>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        disabled={!dirty || saveMutation.isPending}
+                        onClick={() => saveMutation.mutate()}
+                      >
+                        {saved ? (
+                          <>
+                            <CheckIcon className="size-4" />
+                            <span>Saved</span>
+                          </>
+                        ) : (
+                          <>
+                            <FloppyDiskIcon className="size-4" />
+                            <span>Save</span>
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        title="Delete skill"
+                        disabled={deleteMutation.isPending}
+                        onClick={() => {
+                          if (!window.confirm(`Supprimer la skill « ${selectedSlug} » ?`)) return
+                          deleteMutation.mutate(selectedSlug)
+                        }}
+                      >
+                        <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    <Textarea
+                      value={editorContent}
+                      onChange={(e) => {
+                        setEditorContent(e.target.value)
+                        setDirty(true)
+                        setSaved(false)
                       }}
-                    >
-                      <TrashIcon className="size-4 text-muted-foreground hover:text-destructive" />
-                    </Button>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <Textarea
-                    value={editorContent}
-                    onChange={(e) => {
-                      setEditorContent(e.target.value)
-                      setDirty(true)
-                      setSaved(false)
-                    }}
-                    rows={18}
-                    className="min-h-80 font-mono text-base md:text-xs"
-                  />
-                </CardContent>
-              </Card>
+                      rows={18}
+                      className="min-h-80 font-mono text-base md:text-xs"
+                    />
+                  </CardContent>
+                </Card>
+                <RevisionHistory
+                  kind="skill"
+                  target={selectedSlug}
+                  onRestored={() => {
+                    setDirty(false)
+                    setError(null)
+                    queryClient.invalidateQueries({ queryKey: ["skills"] })
+                    queryClient.invalidateQueries({ queryKey: ["skill", selectedSlug] })
+                    queryClient.invalidateQueries({
+                      queryKey: ["revisions", "skill", selectedSlug],
+                    })
+                    queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
+                  }}
+                />
+              </div>
+            )}
+
+            {selectedSlug && !selectedExists && (
+              <div className="space-y-4">
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="font-mono text-sm">{selectedSlug}/SKILL.md</CardTitle>
+                    <CardDescription>
+                      This skill is currently deleted. Restore one of its previous revisions below
+                      to bring it back with all companion files.
+                    </CardDescription>
+                  </CardHeader>
+                </Card>
+                <RevisionHistory
+                  kind="skill"
+                  target={selectedSlug}
+                  onRestored={() => {
+                    setDirty(false)
+                    setError(null)
+                    queryClient.invalidateQueries({ queryKey: ["skills"] })
+                    queryClient.invalidateQueries({ queryKey: ["skill", selectedSlug] })
+                    queryClient.invalidateQueries({
+                      queryKey: ["revisions", "skill", selectedSlug],
+                    })
+                    queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
+                  }}
+                />
+              </div>
             )}
           </div>
         )}

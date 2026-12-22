@@ -125,6 +125,9 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | `skill.reflection.completed` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `model`, `outcome` (`updated` \| `none` \| `skipped`), `iterations`, `skills_written`, `duration_ms` |
 | `skill.reflection.failed` | `warn` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `model`, `error_class`, `duration_ms`, `error` |
 | `memory.updated` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `target` (`memory` \| `user` \| `soul`), `chars`, `actor` (`api` \| `tool`) |
+| `revision.restored` | `info` | `request_id`, `profile`, `user_id`, `revision_id`, `new_revision_id`, `kind` (`memory` \| `skill`), `target` |
+
+Les mutations mémoire/skills enregistrent aussi une révision dans `content_revisions` (`state.db`) avec `actor` (`api` \| `tool` \| `restore`), `source` (`manual` \| `requested` \| `proactive` \| `restore`), `session_id` et `run_id` ; le contenu des snapshots n'est jamais loggué.
 
 ### Stockage & Maintenance SQLite
 

@@ -468,6 +468,24 @@ impl ProfileStore {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS content_revisions (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                source TEXT NOT NULL,
+                session_id TEXT,
+                run_id TEXT,
+                snapshot_json TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                files_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_content_revisions_target
+                ON content_revisions(kind, target, created_at DESC, id DESC);
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;

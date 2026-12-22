@@ -140,10 +140,10 @@ $ZHERMEX_HOME/
         ├── SOUL.md              # Personnalite & directives permanentes
         ├── MEMORY.md            # Memoire long terme curate par l'agent (injectee)
         ├── USER.md              # Preferences & contexte utilisateur (injectee)
-        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/, catégories en sous-dossiers, backups dans .backups/)
+        ├── skills/              # Compatible agentskills.io (<skill>/SKILL.md + scripts/, catégories en sous-dossiers ; historique dans state.db)
         ├── uploads/             # Pièces jointes chat isolées par profil (UUIDv7, nettoyées à la suppression de session)
         ├── workspace/           # CWD par defaut pour terminal et execute_code
-        ├── state.db             # SQLite (WAL + FTS5): sessions, messages, attachments, runs, events, crons
+        ├── state.db             # SQLite (WAL + FTS5): sessions, messages, attachments, runs, events, crons, révisions mémoire/skills
         ├── .mcp-tool-cache.json # Cache des schémas MCP (empreinte SHA-256, lazy-spawn + idle-TTL)
         └── backups/             # Snapshots automatiques avant mutation config
 ```
@@ -306,9 +306,9 @@ pub trait Notifier: Send + Sync {
 | **Exécution** | `terminal` | Exécution shell dans `workspace` + env profil, timeout, streaming live vers SSE. |
 | | `execute_code` | Exécution de script Python via `uv run python` dans `workspace` + env profil. |
 | **Mémoire** | `memory_read` | Lecture de `MEMORY.md`, `USER.md` ou `SOUL.md`. |
-| | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères. |
+| | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères ; chaque mutation crée une révision (`content_revisions`, `actor: "tool"`, `source: "requested"`, `session_id`/`run_id`). |
 | **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |
-| | `skill_manage` | Chat : uniquement sur demande explicite (`source: "requested"`, suppression après confirmation). Capture proactive asynchrone après la réponse via **skill reflection** détachée (outils `skill_view` + `skill_manage` en mode reflection : max 3 écritures, frontmatter/taille 64 Kio validés, secrets refusés, backup avant écrasement, `create` refusé sur slug existant, jamais de suppression). La mémoire reste synchrone dans le process principal. |
+| | `skill_manage` | Chat : uniquement sur demande explicite (`source: "requested"`, suppression après confirmation). Capture proactive asynchrone après la réponse via **skill reflection** détachée (outils `skill_view` + `skill_manage` en mode reflection : max 3 écritures, frontmatter/taille 64 Kio validés, secrets refusés, création d'une révision de contenu complète dans `state.db` à chaque mutation (`proactive`/`requested`, suppression enregistrée avec ses fichiers pour restauration), `create` refusé sur slug existant, jamais de suppression). La mémoire reste synchrone dans le process principal. |
 | **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`. |
 | **Sessions** | `session_search` | Recherche FTS5 dans les anciennes sessions du profil. |
 | | `session_read` | Lecture des messages d'une session passée. |
@@ -334,6 +334,7 @@ pub trait Notifier: Send + Sync {
 - **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `notify_group`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
 - **`secrets`** : `name`, `description`, `nonce`, `ciphertext`, `created_at`, `updated_at` (coffre AEAD `AES-256-GCM` intégré lorsque `tools.secrets.provider: builtin`, chiffré par `ZHERMEX_SECRETS_KEY` avec AAD lié au nom ; ou délégué à OpenBao KV v2 via `SecretProvider`).
+- **`content_revisions`** : `id`, `kind` (`memory` | `skill`), `target` (cible mémoire ou slug complet de skill), `action` (`created` | `updated` | `deleted` | `restored`), `actor` (`api` | `tool` | `restore`), `source` (`manual` | `requested` | `proactive` | `restore`), `session_id`, `run_id`, `snapshot_json` (fichiers encodés base64, y compris fichiers annexes et contenu supprimé), `size_bytes`, `files_count`, `created_at`. Rétention intégrée : les 50 révisions les plus récentes par `(kind, target)` sont conservées. Remplace l'ancien dossier plat `skills/.backups/`.
 
 ---
 
@@ -369,6 +370,7 @@ pub trait Notifier: Send + Sync {
   - Les fichiers acceptés sont importés dans `profiles/<slug>/uploads/`, liés au `message_id` de l'assistant commité dans SQLite (`attachments`), puis rendus inline (images), en aperçu HTML sandboxé offline (`.html` sous CSP stricte `default-src 'none'`, `sandbox="allow-scripts"` côté Web / `WKWebView` non-persistant côté iOS — toujours servis en `Content-Disposition: attachment` par le serveur) ou téléchargeables dans les UIs de chat Web et Mobile ; les `EmbedUrl` sont rendues en iframe sandboxée côté Web (`EmbedUrlBlock`) et en `WKWebView` non-persistant côté iOS (`EmbedUrlView`) avec ouverture plein écran et lien externe.
 - **Mémoire & Soul** : `GET /api/v1/memory/{target}` · `PUT /api/v1/memory/{target}`
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
+- **Versioning mémoire & skills** : `GET /api/v1/revisions?kind=...&target=...` · `GET /api/v1/revision-targets?kind=...` · `GET /api/v1/revisions/{id}` · `GET /api/v1/revisions/{id}/diff` · `POST /api/v1/revisions/{id}/restore` (restauration non destructive : crée une nouvelle révision `restored`)
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`
 - **Config, Notifs & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `POST /api/v1/notify/test` · `GET/POST /api/v1/devices/apns` · `DELETE /api/v1/devices/apns/{token}` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
 
@@ -379,6 +381,6 @@ pub trait Notifier: Send + Sync {
 - **Runtime & Package Manager** : **Bun only** (`bun install`, `bun run dev`, `bun run build`).
 - **Stack** : Vite + React 19 + TypeScript + TanStack Router + TanStack Query + Tailwind CSS v4 + shadcn/ui.
 - **Authentification** : page Login (et Setup initial si 0 utilisateur) utilisant les cookies `HttpOnly`, transparente sur les reconnexions SSE.
-- **Vues** : Chat temps réel (streaming markdown via `streamdown`, coloration Shiki, diagrammes Mermaid via `pele`, formules LaTeX inline/bloc via `@streamdown/math` + `katex`, thinking, groupes de tool calls live repliés par défaut via `Trace`, cancel, images), **vue simplifiée centrée plein écran pour les sessions cron** (`prompt` & `script` produisant une sortie ou échouant, avec bascule discrète vers le thread complet), Recherche FTS5, Éditeur Mémoire/Soul, Skills, Crons (logs & Run now), Config & Statut MCP.
+- **Vues** : Chat temps réel (streaming markdown via `streamdown`, coloration Shiki, diagrammes Mermaid via `pele`, formules LaTeX inline/bloc via `@streamdown/math` + `katex`, thinking, groupes de tool calls live repliés par défaut via `Trace`, cancel, images), **vue simplifiée centrée plein écran pour les sessions cron** (`prompt` & `script` produisant une sortie ou échouant, avec bascule discrète vers le thread complet), Recherche FTS5, Éditeur Mémoire/Soul avec historique de versions (diff + restauration), Skills avec historique et récupération des skills supprimés, Crons (logs & Run now), Config & Statut MCP.
 - **Client iOS (`mobile/`)** : App SwiftUI native iOS 26+ (`ZhermexCore` SPM + `MarkdownParser` streaming), avec rendu offline des diagrammes Mermaid (`pele`) et des formules LaTeX inline & bloc (`katex` + polices `.woff2` embarquées) via `WKWebView` dans `MermaidDiagramView` et `MathContentView` (ressources générées via `bun mobile/scripts/build-renderers.mjs`).
 - **Embed** : `bun run build` produit `web/dist`, embarqué dans `zhermex` via `rust-embed` avec SPA fallback sur `index.html`. En dev, `just dev` lance le serveur Rust + Vite HMR avec proxy `/api`.

@@ -3,6 +3,7 @@ pub mod auth;
 pub mod crons;
 pub mod embed;
 pub mod error;
+pub mod revisions;
 pub mod routes;
 pub mod runs;
 mod skill_reflection;
@@ -2694,5 +2695,215 @@ mod tests {
             })
         });
         assert!(!used_skill_manage);
+    }
+
+    #[tokio::test]
+    async fn memory_and_skill_versioning_api_lists_diffs_and_restores() {
+        let dir = tempdir().unwrap();
+        let state = AppState::init(HomeLayout::from_root(dir.path())).unwrap();
+        let app = build_router(state);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/auth/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"username":"raphael","password":"password123"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let setup_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let token = setup_json["token"].as_str().unwrap().to_string();
+        let auth = format!("Bearer {token}");
+
+        // Memory: two edits then restore the first revision.
+        for content in ["# Memory\n\nv1\n", "# Memory\n\nv2\n"] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::put("/api/v1/memory/memory")
+                        .header("authorization", &auth)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "content": content }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/revisions?kind=memory&target=memory")
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let revisions: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(revisions.as_array().unwrap().len(), 2);
+        assert_eq!(revisions[1]["actor"], "api");
+        assert_eq!(revisions[1]["source"], "manual");
+        let first_rev_id = revisions[1]["id"].as_str().unwrap().to_string();
+        let latest_rev_id = revisions[0]["id"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/revisions/{first_rev_id}/diff"))
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let diff: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let diff_text = diff["files"][0]["diff"].as_str().unwrap();
+        assert!(diff_text.contains("-v2"));
+        assert!(diff_text.contains("+v1"));
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/revisions/{first_rev_id}/restore"))
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let restored: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restored["meta"]["action"], "restored");
+        assert_eq!(restored["meta"]["source"], "restore");
+        assert_ne!(restored["meta"]["id"], latest_rev_id);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/memory/memory")
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let memory: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(memory["content"], "# Memory\n\nv1\n");
+
+        // Skill: create, update, delete then restore the deleted revision.
+        let v1 = "---\nname: Deploy\ndescription: Deploy v1\n---\n# V1\n";
+        let v2 = "---\nname: Deploy\ndescription: Deploy v2\n---\n# V2\n";
+        for content in [v1, v2] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::put("/api/v1/skills/deploy")
+                        .header("authorization", &auth)
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::json!({ "content": content }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+        }
+        let res = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/v1/skills/deploy")
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/revisions?kind=skill&target=deploy")
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let skill_revs: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(skill_revs.as_array().unwrap().len(), 3);
+        assert_eq!(skill_revs[0]["action"], "deleted");
+        let deleted_id = skill_revs[0]["id"].as_str().unwrap().to_string();
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/v1/revisions/{deleted_id}/restore"))
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = app
+            .oneshot(
+                Request::get("/api/v1/skills/deploy")
+                    .header("authorization", &auth)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let detail: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail["content"], v2);
     }
 }

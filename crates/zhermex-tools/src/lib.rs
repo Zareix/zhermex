@@ -9,6 +9,7 @@ pub mod notify;
 pub mod secrets;
 pub mod sessions;
 pub mod skills;
+pub mod versioning;
 pub mod vision;
 pub mod web;
 
@@ -100,11 +101,17 @@ pub fn build_builtin_registry(
     // Memory & Soul
     let memory_store = Arc::new(memory::MarkdownMemoryStore::new(layout.clone()));
     reg.register(Arc::new(memory::MemoryReadTool::new(memory_store.clone())));
-    reg.register(Arc::new(memory::MemoryWriteTool::new(memory_store)));
+    reg.register(Arc::new(memory::MemoryWriteTool::new(
+        memory_store,
+        store.clone(),
+    )));
 
     // Skills
     reg.register(Arc::new(skills::SkillViewTool::new(layout.clone())));
-    reg.register(Arc::new(skills::SkillManageTool::new(layout.clone())));
+    reg.register(Arc::new(skills::SkillManageTool::new(
+        layout.clone(),
+        store.clone(),
+    )));
 
     // Session history, FTS5 search & thread management
     reg.register(Arc::new(sessions::SessionSearchTool::new(store.clone())));

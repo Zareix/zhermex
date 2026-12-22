@@ -1033,6 +1033,206 @@
         }
       }
     },
+    "/api/v1/revision-targets": {
+      "get": {
+        "tags": [
+          "crate::revisions"
+        ],
+        "operationId": "list_revision_targets",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "memory | skill",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/revisions": {
+      "get": {
+        "tags": [
+          "crate::revisions"
+        ],
+        "operationId": "list_revisions",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "memory | skill",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "description": "memory | user | soul or skill slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ContentRevisionMeta"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/revisions/{id}": {
+      "get": {
+        "tags": [
+          "crate::revisions"
+        ],
+        "operationId": "get_revision",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Revision id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/revisions/{id}/diff": {
+      "get": {
+        "tags": [
+          "crate::revisions"
+        ],
+        "operationId": "diff_revision",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Revision id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionDiffResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/revisions/{id}/restore": {
+      "post": {
+        "tags": [
+          "crate::revisions"
+        ],
+        "operationId": "restore_revision",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Revision id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionDetailResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs/{id}/cancel": {
       "post": {
         "tags": [],
@@ -2654,6 +2854,68 @@
             }
           }
         ]
+      },
+      "ContentRevisionMeta": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "action",
+          "actor",
+          "source",
+          "size_bytes",
+          "files_count",
+          "created_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`created` | `updated` | `deleted` | `restored`."
+          },
+          "actor": {
+            "type": "string",
+            "description": "`api` | `tool` | `restore`."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "files_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`memory` or `skill`."
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "type": "string",
+            "description": "`manual` | `requested` | `proactive` | `restore`."
+          },
+          "target": {
+            "type": "string",
+            "description": "Memory target (`memory` | `user` | `soul`) or full skill slug."
+          }
+        }
       },
       "ContextConfig": {
         "type": "object",
@@ -4603,6 +4865,78 @@
             "type": "boolean",
             "description": "Run `incremental_vacuum` (or full `VACUUM` if `auto_vacuum = 0`) during\nmaintenance passes once freelist pages cross the reclaim threshold.",
             "default": false
+          }
+        }
+      },
+      "RevisionDetailResponse": {
+        "type": "object",
+        "required": [
+          "meta",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevisionFileView"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ContentRevisionMeta"
+          }
+        }
+      },
+      "RevisionDiffFile": {
+        "type": "object",
+        "required": [
+          "path",
+          "status",
+          "diff"
+        ],
+        "properties": {
+          "diff": {
+            "type": "string",
+            "description": "Unified-style line diff from the current file (`-`) to the revision (`+`)."
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`added` | `removed` | `modified`."
+          }
+        }
+      },
+      "RevisionDiffResponse": {
+        "type": "object",
+        "required": [
+          "meta",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevisionDiffFile"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ContentRevisionMeta"
+          }
+        }
+      },
+      "RevisionFileView": {
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
           }
         }
       },

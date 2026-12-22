@@ -2,6 +2,7 @@ import { CheckIcon, FloppyDiskIcon, WarningCircleIcon } from "@phosphor-icons/re
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 
+import { RevisionHistory } from "@/components/RevisionHistory"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -60,6 +61,7 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
       setError(null)
       setSavedToast(true)
       queryClient.setQueryData(["memory", target], updated)
+      queryClient.invalidateQueries({ queryKey: ["revisions", "memory", target] })
       setTimeout(() => setSavedToast(false), 2000)
     },
     onError: (err) => {
@@ -77,76 +79,87 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
   const overRecommended = currentChars > recommendedChars
 
   return (
-    <Card>
-      <CardHeader className="gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <CardTitle className="font-mono text-sm">{file}</CardTitle>
-            <CardDescription className="mt-1">{description}</CardDescription>
-          </div>
-          <Button
-            size="sm"
-            disabled={!dirty || saveMutation.isPending}
-            onClick={() => saveMutation.mutate()}
-          >
-            {savedToast ? (
-              <>
-                <CheckIcon className="size-4" />
-                <span>Saved</span>
-              </>
-            ) : (
-              <>
-                <FloppyDiskIcon className="size-4" />
-                <span>{saveMutation.isPending ? "Saving..." : "Save"}</span>
-              </>
-            )}
-          </Button>
-        </div>
-
-        <div className="space-y-1.5 pt-2">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Recommended size</span>
-            <span
-              className={
-                overRecommended ? "font-mono text-amber-600 dark:text-amber-400" : "font-mono"
-              }
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="font-mono text-sm">{file}</CardTitle>
+              <CardDescription className="mt-1">{description}</CardDescription>
+            </div>
+            <Button
+              size="sm"
+              disabled={!dirty || saveMutation.isPending}
+              onClick={() => saveMutation.mutate()}
             >
-              {currentChars.toLocaleString()} / {recommendedChars.toLocaleString()} chars ({pct}%)
-            </span>
+              {savedToast ? (
+                <>
+                  <CheckIcon className="size-4" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <FloppyDiskIcon className="size-4" />
+                  <span>{saveMutation.isPending ? "Saving..." : "Save"}</span>
+                </>
+              )}
+            </Button>
           </div>
-          <Progress value={pct} />
-        </div>
-      </CardHeader>
 
-      <CardContent className="space-y-3">
-        {overRecommended && (
-          <Alert>
-            <WarningCircleIcon className="size-4 text-amber-600 dark:text-amber-400" />
-            <AlertDescription>
-              This file exceeds the recommended {recommendedChars.toLocaleString()} characters. You
-              can still save freely, though larger files use more prompt tokens on every turn.
-            </AlertDescription>
-          </Alert>
-        )}
-        {error && (
-          <Alert variant="destructive">
-            <WarningCircleIcon className="size-4" />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
-        <Textarea
-          value={content}
-          onChange={(e) => {
-            setContent(e.target.value)
-            setDirty(true)
-            setSavedToast(false)
-          }}
-          rows={18}
-          className="min-h-80 font-mono text-base md:text-xs"
-          placeholder={`Write ${file} content...`}
-        />
-      </CardContent>
-    </Card>
+          <div className="space-y-1.5 pt-2">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Recommended size</span>
+              <span
+                className={
+                  overRecommended ? "font-mono text-amber-600 dark:text-amber-400" : "font-mono"
+                }
+              >
+                {currentChars.toLocaleString()} / {recommendedChars.toLocaleString()} chars ({pct}%)
+              </span>
+            </div>
+            <Progress value={pct} />
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3">
+          {overRecommended && (
+            <Alert>
+              <WarningCircleIcon className="size-4 text-amber-600 dark:text-amber-400" />
+              <AlertDescription>
+                This file exceeds the recommended {recommendedChars.toLocaleString()} characters.
+                You can still save freely, though larger files use more prompt tokens on every turn.
+              </AlertDescription>
+            </Alert>
+          )}
+          {error && (
+            <Alert variant="destructive">
+              <WarningCircleIcon className="size-4" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <Textarea
+            value={content}
+            onChange={(e) => {
+              setContent(e.target.value)
+              setDirty(true)
+              setSavedToast(false)
+            }}
+            rows={18}
+            className="min-h-80 font-mono text-base md:text-xs"
+            placeholder={`Write ${file} content...`}
+          />
+        </CardContent>
+      </Card>
+      <RevisionHistory
+        kind="memory"
+        target={target}
+        onRestored={() => {
+          setDirty(false)
+          setError(null)
+          queryClient.invalidateQueries({ queryKey: ["memory", target] })
+        }}
+      />
+    </div>
   )
 }
 
