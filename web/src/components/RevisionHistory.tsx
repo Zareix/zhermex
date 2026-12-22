@@ -12,6 +12,15 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockLine,
+  CodeBlockTitle,
+} from "@/components/ui/code-block"
+import {
   ResponsiveDialog,
   ResponsiveDialogBody,
   ResponsiveDialogContent,
@@ -70,24 +79,28 @@ function DiffLines({ diff }: { diff: string }) {
   const lines = diff.split("\n")
   if (lines.at(-1) === "") lines.pop()
   return (
-    <pre className="overflow-x-auto rounded-lg border bg-muted/30 py-2 font-mono text-xs leading-5">
-      {lines.map((line, i) => {
-        const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "same"
-        return (
-          <div
-            key={i}
-            className={cn(
-              "px-3 whitespace-pre",
-              kind === "add" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-              kind === "remove" && "bg-red-500/10 text-red-700 dark:text-red-400",
-              kind === "same" && "text-muted-foreground",
-            )}
-          >
-            {line || " "}
-          </div>
-        )
-      })}
-    </pre>
+    <CodeBlock size="sm">
+      <CodeBlockHeader className="border-b border-border/60 bg-muted/30 pb-2">
+        <CodeBlockTitle>Diff</CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={lines.map((line) => line.slice(1)).join("\n")} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CodeBlockContent lineNumbers className="max-h-96">
+        {lines.map((line, i) => {
+          const variant = line.startsWith("+")
+            ? "added"
+            : line.startsWith("-")
+              ? "removed"
+              : "default"
+          return (
+            <CodeBlockLine key={i} variant={variant}>
+              {line.slice(1)}
+            </CodeBlockLine>
+          )
+        })}
+      </CodeBlockContent>
+    </CodeBlock>
   )
 }
 
