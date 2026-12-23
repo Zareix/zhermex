@@ -61,10 +61,10 @@ export const zhermex = createClient<paths>({
 | | `GET /health/details` | Santé détaillée authentifiée : runs actifs, connectivité MCP, taille SQLite (`global.db` + `state.db`), prochains crons planifiés et état OTLP/logs. |
 | | `GET /stats` (alias `GET /usage`) | Analytique d'usage authentifiée par profil (`?days=30` ou `?from=...&to=...`) : tokens/jour, split Chat vs. Cron, ventilation par modèle (+ coût estimé si `model_pricing` configuré), compteurs de cache (`cached_tokens`, `cache_read_tokens`, `cache_creation_input_tokens`, `cache_hit_rate`), latence & taux d'erreur des outils et serveurs MCP. |
 | | `GET /openapi.json` | Spécification OpenAPI 3.1 complète générée par `utoipa`. |
-| **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`, `code_enabled`. |
+| **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`, `code_enabled` (profil actif) et `code_enabled_by_profile` (map `{ slug: bool }` pour tous les profils de l'utilisateur). |
 | | `POST /auth/setup` | Création du premier compte admin + profil initial. |
 | | `POST /auth/login` · `POST /auth/logout` | Connexion / révocation de session. |
-| | `GET /auth/me` | Infos utilisateur + profil actif courant + `code_enabled`. |
+| | `GET /auth/me` | Infos utilisateur + profil actif courant + `code_enabled` + `code_enabled_by_profile`. |
 | | `GET /auth/tokens` · `POST /auth/tokens` · `DELETE /auth/tokens/{id}` | Gestion des tokens Bearer longue durée (pour app iOS / scripts). |
 | **Profils** | `GET /profiles` · `POST /profiles` | Liste et création de profils isolés (`slug`, `display_name`). |
 | **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel ; exclut les sessions des crons marqués `hide_from_sessions`) + flag `is_running`. |

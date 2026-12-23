@@ -171,7 +171,7 @@ notifications:
 
 ## Atomic writes, validation & backups
 
-The `/settings` UI mirrors this two-layer split with **Global** sections first (`LLM Providers`, `Notifiers`, `Integrations` with a **Test connection** action, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`) followed by a collapsible accordion listing every profile (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `Code`, `profile.yaml`). The `/code` page (and iOS `Code` tab) is shown only when `code_enabled` is `true` (both `integrations.t3_code` and `integrations.github` configured, plus at least one entry in `profile.code.repos`).
+The `/settings` UI mirrors this two-layer split with **Global** sections first (`LLM Providers`, `Notifiers`, `Integrations` with a **Test connection** action, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`) followed by a collapsible accordion listing every profile (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `Code`, `profile.yaml`). The `/code` page (and iOS `Code` tab) stays visible as long as at least one profile is `code_enabled` (both `integrations.t3_code` and `integrations.github` configured, plus at least one entry in `profile.code.repos`), auto-switching to a compatible profile when opened from an incompatible one.
 
 Every mutation performed through `/settings` (structured form or raw YAML editor) or by the agent via `config_patch`:
 

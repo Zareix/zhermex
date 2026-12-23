@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use chrono::Utc;
@@ -10,7 +12,7 @@ use zhermex_core::config::{
     GitHubIntegrationConfig, ProfileConfig, T3CodeIntegrationConfig, is_code_enabled,
 };
 use zhermex_core::{Result, ZhermexError};
-use zhermex_storage::UserRole;
+use zhermex_storage::{ProfileRecord, UserRole};
 use zhermex_tools::code::engine::{CodeEngine, LaunchIssueOptions, RunCycleOptions};
 use zhermex_tools::code::{build_code_engine, test_code_connections as probe_code_connections};
 use zhermex_tools::secrets::build_secret_provider;
@@ -32,6 +34,29 @@ pub async fn is_code_enabled_for_profile(state: &AppState, profile_slug: &str) -
         return false;
     };
     is_code_enabled(&global, &profile)
+}
+
+/// Computes Code availability for each user profile, keyed by profile slug.
+pub async fn code_enabled_by_profile(
+    state: &AppState,
+    profiles: &[ProfileRecord],
+) -> BTreeMap<String, bool> {
+    let global = state.config.read().await.clone();
+    let integrations_ok = global.integrations.is_code_configured();
+    let mut map = BTreeMap::new();
+    for profile in profiles {
+        let enabled = if !integrations_ok {
+            false
+        } else if let Ok(layout) = state.home.profile(&profile.slug)
+            && let Ok(cfg) = ProfileConfig::load_or_create(&layout.config_path())
+        {
+            is_code_enabled(&global, &cfg)
+        } else {
+            false
+        };
+        map.insert(profile.slug.clone(), enabled);
+    }
+    map
 }
 
 /// Builds a `CodeEngine` for a profile, honoring test overrides if installed on `AppState`.

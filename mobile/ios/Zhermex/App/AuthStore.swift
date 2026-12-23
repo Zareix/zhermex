@@ -17,8 +17,16 @@ final class AuthStore {
   private(set) var activeProfile: ProfileRecord?
   private(set) var profileVersion: Int = 0
   private(set) var bootError: String?
-  /// Drives the conditional `Code` tab (global integrations configured + profile repos non-empty).
+  /// Active profile's `code_enabled` flag (used for profile-scoped features like `CronKind.code`).
   private(set) var codeEnabled = false
+  /// Slugs of profiles with Code enabled (global integrations + non-empty `code.repos`).
+  private(set) var codeEnabledSlugs: Set<String> = []
+  /// Last Code-compatible profile used on this device, preferred when auto-switching into the Code tab.
+  private var lastCodeProfileSlug: String?
+
+  /// Drives the conditional `Code` tab: visible while at least one profile is compatible
+  /// (falls back to `codeEnabled` on older servers omitting `code_enabled_by_profile`).
+  var codeAvailable: Bool { !codeEnabledSlugs.isEmpty || codeEnabled }
 
   private var codeEnabledTask: Task<Void, Never>?
 
@@ -69,6 +77,8 @@ final class AuthStore {
       profiles = []
       activeProfile = nil
       codeEnabled = false
+      codeEnabledSlugs = []
+      lastCodeProfileSlug = nil
       status = .unauthenticated
     } catch {
       bootError = formatNetworkError(error)
@@ -110,17 +120,46 @@ final class AuthStore {
     profileVersion += 1
   }
 
-  /// Switches instantly; the Code tab flag follows in the background so deep links and
+  /// Switches instantly; the Code availability map refreshes in the background so deep links and
   /// profile pickers never wait on the network.
   func switchProfile(slug: String) async {
     guard let next = profiles.first(where: { $0.slug == slug }) else { return }
     settings.setProfileSlug(next.slug)
     activeProfile = next
+    if !codeEnabledSlugs.isEmpty {
+      codeEnabled = codeEnabledSlugs.contains(next.slug)
+    }
+    if codeEnabled {
+      lastCodeProfileSlug = next.slug
+    }
     profileVersion += 1
     scheduleCodeEnabledRefresh()
   }
 
-  /// Re-reads `code_enabled` for the active profile. Best-effort: on failure the previous value
+  /// Returns the preferred Code-compatible profile slug (last used Code profile if still compatible,
+  /// otherwise the first compatible profile in `profiles` order).
+  func compatibleCodeProfileSlug() -> String? {
+    if let last = lastCodeProfileSlug, codeEnabledSlugs.contains(last) {
+      return last
+    }
+    if let firstProfile = profiles.first(where: { codeEnabledSlugs.contains($0.slug) }) {
+      return firstProfile.slug
+    }
+    return codeEnabledSlugs.sorted().first
+  }
+
+  /// Switches to a Code-compatible profile when the active profile is not compatible.
+  /// Returns `true` if a profile switch occurred.
+  @discardableResult
+  func switchToCompatibleCodeProfileIfNeeded() async -> Bool {
+    guard !codeEnabled, let target = compatibleCodeProfileSlug(), target != activeProfile?.slug else {
+      return false
+    }
+    await switchProfile(slug: target)
+    return true
+  }
+
+  /// Re-reads `code_enabled` and `code_enabled_by_profile`. Best-effort: on failure the previous value
   /// stays, so callers never fail (or log out) because of this flag. Await it when the result
   /// matters (after saving Code settings); elsewhere fire and forget.
   func refreshCodeEnabled() async {
@@ -140,7 +179,38 @@ final class AuthStore {
     let targetSlug = activeProfile?.slug
     guard let response = try? await api.authStatus(), response.authenticated else { return }
     guard !Task.isCancelled, status == .authenticated, activeProfile?.slug == targetSlug else { return }
-    codeEnabled = response.codeEnabled ?? false
+    applyCodeAvailability(
+      codeEnabled: response.codeEnabled,
+      byProfile: response.codeEnabledByProfile,
+      activeSlug: targetSlug
+    )
+  }
+
+  private func applyCodeAvailability(
+    codeEnabled rawEnabled: Bool?,
+    byProfile: [String: Bool]?,
+    activeSlug: String?
+  ) {
+    if let byProfile {
+      let enabledSlugs = Set(byProfile.compactMap { $0.value ? $0.key : nil })
+      codeEnabledSlugs = enabledSlugs
+      if let activeSlug, let entry = byProfile[activeSlug] {
+        codeEnabled = entry
+      } else {
+        codeEnabled = rawEnabled ?? false
+      }
+    } else {
+      let enabled = rawEnabled ?? false
+      codeEnabled = enabled
+      if enabled, let activeSlug {
+        codeEnabledSlugs = [activeSlug]
+      } else {
+        codeEnabledSlugs = []
+      }
+    }
+    if codeEnabled, let activeSlug {
+      lastCodeProfileSlug = activeSlug
+    }
   }
 
   func refreshProfiles() async throws {
@@ -166,6 +236,8 @@ final class AuthStore {
     codeEnabledTask?.cancel()
     codeEnabledTask = nil
     codeEnabled = false
+    codeEnabledSlugs = []
+    lastCodeProfileSlug = nil
     await LiveActivityManager.shared.endAll()
     await PushNotificationManager.shared.unregisterBeforeLogout()
     do {
@@ -179,6 +251,8 @@ final class AuthStore {
     profiles = []
     activeProfile = nil
     codeEnabled = false
+    codeEnabledSlugs = []
+    lastCodeProfileSlug = nil
     bootError = nil
     status = .unauthenticated
   }
@@ -201,8 +275,12 @@ final class AuthStore {
     user = me.user
     profiles = profileList
     activeProfile = matched
-    // Servers predating Code orchestration omit the flag.
-    codeEnabled = me.codeEnabled ?? false
+    // Servers predating Code orchestration omit the flags.
+    applyCodeAvailability(
+      codeEnabled: me.codeEnabled,
+      byProfile: me.codeEnabledByProfile,
+      activeSlug: matched.slug
+    )
     bootError = nil
     status = .authenticated
   }
@@ -216,6 +294,8 @@ final class AuthStore {
     profiles = []
     activeProfile = nil
     codeEnabled = false
+    codeEnabledSlugs = []
+    lastCodeProfileSlug = nil
     bootError = "Your session expired. Please sign in again."
     status = .unauthenticated
   }

@@ -52,6 +52,7 @@ export interface AuthStatusResponse {
   user: UserRecord | null
   active_profile: ProfileRecord | null
   code_enabled?: boolean
+  code_enabled_by_profile?: Record<string, boolean>
 }
 
 export interface AuthSuccessResponse {
@@ -945,6 +946,7 @@ export interface CompactSessionResponse {
 }
 
 const ACTIVE_PROFILE_STORAGE_KEY = "zhermex:active-profile"
+const LAST_CODE_PROFILE_STORAGE_KEY = "zhermex:last-code-profile"
 
 export function getActiveProfileSlug(): string | null {
   try {
@@ -961,6 +963,27 @@ export function setActiveProfileSlug(slug: string | null): void {
       window.localStorage.setItem(ACTIVE_PROFILE_STORAGE_KEY, slug.trim())
     } else {
       window.localStorage.removeItem(ACTIVE_PROFILE_STORAGE_KEY)
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+export function getLastCodeProfileSlug(): string | null {
+  try {
+    const val = window.localStorage.getItem(LAST_CODE_PROFILE_STORAGE_KEY)?.trim()
+    return val ? val : null
+  } catch {
+    return null
+  }
+}
+
+export function setLastCodeProfileSlug(slug: string | null): void {
+  try {
+    if (slug && slug.trim()) {
+      window.localStorage.setItem(LAST_CODE_PROFILE_STORAGE_KEY, slug.trim())
+    } else {
+      window.localStorage.removeItem(LAST_CODE_PROFILE_STORAGE_KEY)
     }
   } catch {
     // Ignore storage quota / private mode errors

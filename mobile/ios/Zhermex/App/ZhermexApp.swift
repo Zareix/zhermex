@@ -153,7 +153,7 @@ private struct MainTabView: View {
         }
       }
 
-      if auth.codeEnabled {
+      if auth.codeAvailable {
         Tab("Code", systemImage: "chevron.left.forwardslash.chevron.right", value: AppTab.code) {
           NavigationStack {
             CodeIssuesView()
@@ -193,14 +193,21 @@ private struct MainTabView: View {
     }
     .tabBarMinimizeBehavior(.onScrollDown)
     .onAppear {
-      if !auth.codeEnabled, router.selectedTab == .code {
+      if !auth.codeAvailable, router.selectedTab == .code {
+        router.selectedTab = .chats
+      } else if router.selectedTab == .code, !auth.codeEnabled {
+        Task { await auth.switchToCompatibleCodeProfileIfNeeded() }
+      }
+    }
+    .onChange(of: auth.codeAvailable) { _, isAvailable in
+      // The tab leaves the hierarchy when no profile has Code enabled; never keep selecting a missing tab.
+      if !isAvailable, router.selectedTab == .code {
         router.selectedTab = .chats
       }
     }
-    .onChange(of: auth.codeEnabled) { _, isEnabled in
-      // The tab leaves the hierarchy when Code is disabled; never keep selecting a missing tab.
-      if !isEnabled, router.selectedTab == .code {
-        router.selectedTab = .chats
+    .onChange(of: router.selectedTab) { _, newTab in
+      if newTab == .code, !auth.codeEnabled {
+        Task { await auth.switchToCompatibleCodeProfileIfNeeded() }
       }
     }
   }

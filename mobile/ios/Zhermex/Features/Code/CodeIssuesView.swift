@@ -174,6 +174,10 @@ struct CodeIssuesView: View {
       errorMessage = nil
       cycleReport = nil
       launchTarget = nil
+      guard auth.codeEnabled else {
+        isLoading = auth.codeAvailable
+        return
+      }
       await load()
     }
     .confirmationDialog("Run an automatic cycle?", isPresented: $showRunConfirm, titleVisibility: .visible) {

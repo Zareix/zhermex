@@ -153,7 +153,7 @@ code:
 
 L'UI `/settings` affiche d'abord les sections **Global** (`/settings/providers`, `notifiers`, `integrations` avec bouton **Test connection**, `server`, `observability`, `tokens`, `global-yaml`), suivies d'un accordéon repliable de tous les **Profiles** (`/settings/profile`, `web`, `mcp`, `secrets`, `code`, `profile-yaml`, éditables directement via `X-Zhermex-Profile` sans changer le profil de chat actif ; redirection des anciens liens `/settings/global` et `/settings/yaml`).
 
-La surface Code (`/code` sur Web, onglet `Code` sur iOS) n'est visible que lorsque `code_enabled` vaut `true` (`integrations.t3_code` + `integrations.github` configurés ET au moins un dépôt dans `profile.code.repos`).
+La surface Code (`/code` sur Web, onglet `Code` sur iOS) reste visible tant qu'au moins un profil de l'utilisateur est compatible (`code_enabled_by_profile` : `integrations.t3_code` + `integrations.github` configurés ET au moins un dépôt dans `profile.code.repos`) ; ouvrir `/code` ou l'onglet `Code` depuis un profil non compatible bascule automatiquement vers un profil compatible.
 
 Toute modification via l'UI (`/settings`) ou via l'outil agent `config_patch` :
 1. valide le YAML contre les schémas Rust (`GlobalConfig` / `ProfileConfig`),

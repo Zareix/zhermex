@@ -189,18 +189,41 @@ struct CodeModelsTests {
     )
     #expect(me.codeEnabled == nil)
     #expect(me.codeEnabled ?? false == false)
+    #expect(me.codeEnabledByProfile == nil)
 
     let status = try decode(
       AuthStatusResponse.self,
       #"{"needs_setup": false, "authenticated": false, "user": null, "active_profile": null}"#
     )
     #expect(status.codeEnabled == nil)
+    #expect(status.codeEnabledByProfile == nil)
 
     let enabled = try decode(
       AuthStatusResponse.self,
-      #"{"needs_setup": false, "authenticated": true, "user": null, "active_profile": null, "code_enabled": true}"#
+      """
+      {
+        "needs_setup": false, "authenticated": true, "user": null, "active_profile": null,
+        "code_enabled": false, "code_enabled_by_profile": {"default": true, "personal": false}
+      }
+      """
     )
-    #expect(enabled.codeEnabled == true)
+    #expect(enabled.codeEnabled == false)
+    #expect(enabled.codeEnabledByProfile == ["default": true, "personal": false])
+
+    let meWithMap = try decode(
+      AuthMeResponse.self,
+      """
+      {
+        "user": {"id": "u1", "username": "a", "role": "admin", "default_profile_id": "p", "created_at": "x"},
+        "active_profile": {"id": "p", "owner_user_id": "u1", "slug": "personal", "display_name": "Personal",
+                           "enabled": true, "created_at": "x"},
+        "code_enabled": false,
+        "code_enabled_by_profile": {"default": true, "personal": false}
+      }
+      """
+    )
+    #expect(meWithMap.codeEnabled == false)
+    #expect(meWithMap.codeEnabledByProfile == ["default": true, "personal": false])
   }
 
   @Test("Typed code config encodes to the server snake_case keys")

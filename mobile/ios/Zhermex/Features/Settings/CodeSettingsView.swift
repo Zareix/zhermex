@@ -66,7 +66,7 @@ struct CodeSettingsView: View {
           }
         } footer: {
           Text(
-            "The Code tab appears when both integrations are configured and this profile has at least one repository."
+            "The Code tab appears when both integrations are configured and at least one profile has a repository."
           )
         }
       }

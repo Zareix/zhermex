@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::Path as FsPath;
 use std::sync::{
@@ -504,6 +504,7 @@ pub struct AuthStatusResponse {
     pub user: Option<UserRecord>,
     pub active_profile: Option<ProfileRecord>,
     pub code_enabled: bool,
+    pub code_enabled_by_profile: BTreeMap<String, bool>,
 }
 
 #[utoipa::path(
@@ -524,6 +525,7 @@ async fn auth_status(
             user: None,
             active_profile: None,
             code_enabled: false,
+            code_enabled_by_profile: BTreeMap::new(),
         }));
     }
 
@@ -561,16 +563,19 @@ async fn auth_status(
                 .global_store
                 .get_profile_for_user(&user.id, &user.default_profile_id)?
         };
-        let code_enabled = match active_profile.as_ref() {
-            Some(profile) => crate::code::is_code_enabled_for_profile(&state, &profile.slug).await,
-            None => false,
-        };
+        let profiles = state.global_store.list_profiles_for_user(&user.id)?;
+        let code_enabled_by_profile = crate::code::code_enabled_by_profile(&state, &profiles).await;
+        let code_enabled = active_profile
+            .as_ref()
+            .and_then(|profile| code_enabled_by_profile.get(&profile.slug).copied())
+            .unwrap_or(false);
         return Ok(Json(AuthStatusResponse {
             needs_setup: false,
             authenticated: true,
             user: Some(user),
             active_profile,
             code_enabled,
+            code_enabled_by_profile,
         }));
     }
 
@@ -580,6 +585,7 @@ async fn auth_status(
         user: None,
         active_profile: None,
         code_enabled: false,
+        code_enabled_by_profile: BTreeMap::new(),
     }))
 }
 
@@ -821,6 +827,7 @@ pub struct MeResponse {
     pub active_profile: ProfileRecord,
     pub profiles: Vec<ProfileRecord>,
     pub code_enabled: bool,
+    pub code_enabled_by_profile: BTreeMap<String, bool>,
 }
 
 #[utoipa::path(
@@ -833,13 +840,17 @@ async fn auth_me(
     auth: AuthContext,
 ) -> Result<Json<MeResponse>, ApiError> {
     let profiles = state.global_store.list_profiles_for_user(&auth.user.id)?;
-    let code_enabled =
-        crate::code::is_code_enabled_for_profile(&state, &auth.active_profile.slug).await;
+    let code_enabled_by_profile = crate::code::code_enabled_by_profile(&state, &profiles).await;
+    let code_enabled = code_enabled_by_profile
+        .get(&auth.active_profile.slug)
+        .copied()
+        .unwrap_or(false);
     Ok(Json(MeResponse {
         user: auth.user,
         active_profile: auth.active_profile,
         profiles,
         code_enabled,
+        code_enabled_by_profile,
     }))
 }
 

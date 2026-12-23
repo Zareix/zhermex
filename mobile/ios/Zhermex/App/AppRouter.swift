@@ -5,7 +5,7 @@ import ZhermexCore
 enum AppTab: Hashable, Sendable {
   case chats
   case crons
-  /// Only present in the tab bar while `AuthStore.codeEnabled` is true.
+  /// Only present in the tab bar while `AuthStore.codeAvailable` is true.
   case code
   case settings
 }
