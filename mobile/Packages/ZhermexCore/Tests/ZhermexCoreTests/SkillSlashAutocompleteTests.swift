@@ -23,13 +23,13 @@ struct SkillSlashAutocompleteTests {
       name: "nixos-ops",
       description: "Manage NixOS flakes safely",
       category: nil
-    ),
+    )
   ]
 
   @Test("Detects slash trigger at start or after whitespace, never in URLs or paths")
   func triggerDetection() throws {
     let bare = try #require(detectSlashSkillToken(in: "/"))
-    #expect(bare.query == "")
+    #expect(bare.query.isEmpty)
 
     let leading = try #require(detectSlashSkillToken(in: "/devops/dock"))
     #expect(leading.query == "devops/dock")
