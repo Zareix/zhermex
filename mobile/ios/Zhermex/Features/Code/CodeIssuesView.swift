@@ -912,7 +912,8 @@ private struct CodeNewThreadSheet: View {
     if query.isEmpty {
       return availableSkills
     }
-    return availableSkills
+    return
+      availableSkills
       .filter {
         $0.name.lowercased().contains(query) || $0.description.lowercased().contains(query)
       }
