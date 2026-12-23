@@ -51,7 +51,26 @@ struct ZhermexApp: App {
               await pushManager.syncAuthenticationState(
                 isAuthenticated: auth.status == .authenticated
               )
+              if auth.status == .authenticated {
+                await liveActivities.reconcileOrphans()
+              }
             }
+          }
+        }
+        .task(id: "\(auth.status == .authenticated)|\(auth.serverUrl)|\(auth.profileVersion)") {
+          guard auth.status == .authenticated else { return }
+          await liveActivities.reconcileOrphans()
+          let stream = ActivityStreamClient.stream(
+            baseUrl: auth.serverUrl,
+            token: SettingsStore.shared.getToken(),
+            profileSlug: auth.activeProfile?.slug
+          )
+          for await event in stream {
+            guard !Task.isCancelled else { break }
+            await liveActivities.handleActivitySnapshot(
+              sessionId: event.sessionId,
+              isRunning: event.isRunning
+            )
           }
         }
         .onChange(of: auth.profileVersion) { oldVal, newVal in

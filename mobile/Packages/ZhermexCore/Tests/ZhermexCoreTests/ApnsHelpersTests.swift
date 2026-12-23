@@ -72,6 +72,22 @@ struct ApnsHelpersTests {
     #expect(decoded.runId == "run_42")
     #expect(decoded.sessionId == "sess_42")
     #expect(decoded.registered == true)
+    #expect(decoded.runStatus == nil)
+
+    let terminalJson = """
+      {
+        "run_id": "run_42",
+        "session_id": "sess_42",
+        "registered": false,
+        "run_status": "completed"
+      }
+      """
+    let terminal = try JSONDecoder().decode(
+      LiveActivityRegistrationResponse.self,
+      from: Data(terminalJson.utf8)
+    )
+    #expect(terminal.registered == false)
+    #expect(terminal.runStatus == "completed")
   }
 
   @Test("Live Activities preference defaults to enabled and persists toggles")

@@ -1259,6 +1259,12 @@ async fn update_session(
     let updated = store
         .update_session(&id, title_ref, req.archived, model_opt)?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("session '{id}' not found"))))?;
+    if title_ref.is_some() {
+        state
+            .run_manager
+            .notify_session_title_changed(&auth.active_profile.slug, &id, &updated.title)
+            .await;
+    }
     Ok(Json(updated))
 }
 
@@ -1941,6 +1947,10 @@ pub struct LiveActivityRegistrationResponse {
     pub run_id: String,
     pub session_id: String,
     pub registered: bool,
+    /// Present when a late token registration targets an already settled run
+    /// (`registered: false`), so the app can dismiss its local activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_status: Option<String>,
 }
 
 #[utoipa::path(
@@ -1962,16 +1972,29 @@ async fn register_run_live_activity(
 ) -> Result<Json<LiveActivityRegistrationResponse>, ApiError> {
     let token = normalize_live_activity_token(&req.activity_push_token)?;
     let profile_slug = auth.active_profile.slug.clone();
-    let session_id = state
+    let store = state.profile_store(&profile_slug).await?;
+    let Some(session_id) = state
         .run_manager
         .active_run_session(&profile_slug, &run_id)
         .await
-        .ok_or_else(|| {
-            ApiError(ZhermexError::NotFound(format!(
-                "active run '{run_id}' not found"
-            )))
-        })?;
-    let store = state.profile_store(&profile_slug).await?;
+    else {
+        // A short run often settles before ActivityKit delivers its push token
+        // asynchronously: return the terminal run status so the client closes
+        // its local activity instead of swallowing a bare 404.
+        if let Some(run) = store.get_run(&run_id)?
+            && run.finished_at.is_some()
+        {
+            return Ok(Json(LiveActivityRegistrationResponse {
+                run_id,
+                session_id: run.session_id,
+                registered: false,
+                run_status: Some(run.status),
+            }));
+        }
+        return Err(ApiError(ZhermexError::NotFound(format!(
+            "active run '{run_id}' not found"
+        ))));
+    };
     let run = store
         .get_run(&run_id)?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("run '{run_id}' not found"))))?;
@@ -1980,6 +2003,10 @@ async fn register_run_live_activity(
             "session '{session_id}' not found"
         )))
     })?;
+    let avatar = state
+        .global_store
+        .get_profile_for_user(&auth.user.id, &profile_slug)?
+        .and_then(|profile| profile.avatar);
     let started_at = run
         .started_at
         .parse::<chrono::DateTime<Utc>>()
@@ -1992,6 +2019,7 @@ async fn register_run_live_activity(
             &session_id,
             &run_id,
             &session.title,
+            avatar,
             started_at,
             token,
             req.environment,
@@ -2016,6 +2044,7 @@ async fn register_run_live_activity(
         run_id,
         session_id,
         registered: true,
+        run_status: None,
     }))
 }
 

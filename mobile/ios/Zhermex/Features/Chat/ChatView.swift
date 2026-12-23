@@ -130,7 +130,12 @@ struct ChatView: View {
     }
     .task(id: route.nonce) {
       cronViewOverride = nil
-      await controller.configure(route: route, router: router, onSessionDeleted: { dismiss() })
+      await controller.configure(
+        route: route,
+        router: router,
+        profileAvatar: auth.activeProfile?.avatar,
+        onSessionDeleted: { dismiss() }
+      )
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
@@ -700,6 +705,7 @@ final class ChatSessionController {
   private var streamClient: SessionStreamClient?
   private var router: AppRouter?
   private var onSessionDeleted: (() -> Void)?
+  private var profileAvatar: ProfileAvatar?
   private var handledNonce: String?
   private var refetchTask: Task<Void, Never>?
 
@@ -784,9 +790,11 @@ final class ChatSessionController {
   func configure(
     route: ChatRoute,
     router: AppRouter,
+    profileAvatar: ProfileAvatar? = nil,
     onSessionDeleted: @escaping () -> Void
   ) async {
     self.router = router
+    self.profileAvatar = profileAvatar
     self.onSessionDeleted = onSessionDeleted
 
     guard handledNonce != route.nonce else { return }
@@ -911,15 +919,14 @@ final class ChatSessionController {
       streamStore.syncFromActiveRun(detail.activeRun)
       streamStore.syncPendingSecrets(detail.pendingSecrets ?? [])
       streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
-      if let activeRun = detail.activeRun, activeRun.finishedAt == nil {
-        LiveActivityManager.shared.startRun(
-          runId: activeRun.id,
-          sessionId: id,
-          sessionTitle: detail.session.title,
-          profileSlug: SettingsStore.shared.getProfileSlug() ?? "",
-          startedAt: parseISO8601Date(activeRun.startedAt) ?? Date()
-        )
-      }
+      await LiveActivityManager.shared.reconcileSession(
+        sessionId: id,
+        activeRun: detail.activeRun,
+        lastRunStatus: detail.runs?.last?.status,
+        sessionTitle: detail.session.title,
+        profileSlug: SettingsStore.shared.getProfileSlug() ?? "",
+        profileAvatar: profileAvatar
+      )
       error = nil
 
       ensureStreamConnected(sessionId: id, afterSeq: detail.latestSeq)
@@ -940,8 +947,17 @@ final class ChatSessionController {
       runs = detail.runs ?? []
       SettingsStore.shared.setSessionLastSeq(id, seq: detail.latestSeq)
       streamClient?.updateCursor(afterSeq: detail.latestSeq)
+      streamStore.syncFromActiveRun(detail.activeRun)
       streamStore.syncPendingSecrets(detail.pendingSecrets ?? [])
       streamStore.acknowledgeCommittedMessages(Set(detail.messages.map(\.id)))
+      await LiveActivityManager.shared.reconcileSession(
+        sessionId: id,
+        activeRun: detail.activeRun,
+        lastRunStatus: detail.runs?.last?.status,
+        sessionTitle: detail.session.title,
+        profileSlug: SettingsStore.shared.getProfileSlug() ?? "",
+        profileAvatar: profileAvatar
+      )
     } catch {
       // Preserve current timeline on transient refresh failure.
     }
@@ -980,12 +996,14 @@ final class ChatSessionController {
         guard let self else { return }
         let title = self.session?.title ?? self.resolvedTitle(fallback: "Chat")
         let profileSlug = SettingsStore.shared.getProfileSlug() ?? ""
+        let profileAvatar = self.profileAvatar
         Task {
           await LiveActivityManager.shared.handle(
             event: event,
             sessionId: id,
             sessionTitle: title,
-            profileSlug: profileSlug
+            profileSlug: profileSlug,
+            profileAvatar: profileAvatar
           )
         }
       }
@@ -1109,11 +1127,12 @@ final class ChatSessionController {
         let nowIso = now.ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
         streamStore.seedActiveRun(sent.runId, startedAt: nowIso)
         streamClient?.setTrackedRunId(sent.runId)
-        LiveActivityManager.shared.startRun(
+        await LiveActivityManager.shared.startRun(
           runId: sent.runId,
           sessionId: targetSessionId,
-          sessionTitle: session?.title ?? "Chat",
+          sessionTitle: session?.title ?? "New chat",
           profileSlug: SettingsStore.shared.getProfileSlug() ?? "",
+          profileAvatar: profileAvatar,
           startedAt: now
         )
         router?.notifySessionsChanged()
@@ -1198,6 +1217,10 @@ final class ChatSessionController {
 
   func applyLocalTitleUpdate(_ title: String) {
     session?.title = title
+    guard let sessionId else { return }
+    Task {
+      await LiveActivityManager.shared.updateSessionTitle(sessionId: sessionId, title: title)
+    }
   }
 
   func applyLocalModelUpdate(_ model: String?) {

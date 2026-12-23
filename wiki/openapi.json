@@ -3609,6 +3609,13 @@
           "run_id": {
             "type": "string"
           },
+          "run_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present when a late token registration targets an already settled run\n(`registered: false`), so the app can dismiss its local activity."
+          },
           "session_id": {
             "type": "string"
           }

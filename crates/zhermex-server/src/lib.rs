@@ -2483,7 +2483,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
 
-        // Once the run settled, late token registration is rejected.
+        // Once the run settled, late token registration returns the terminal
+        // status so the app can close its local activity.
         let res = app
             .oneshot(
                 Request::post(format!("/api/v1/runs/{run_id}/live-activity"))
@@ -2496,7 +2497,21 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(res.status(), StatusCode::OK);
+        let late_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(late_json["registered"], false);
+        assert_eq!(late_json["run_id"], run_id);
+        assert_eq!(late_json["session_id"], session_id);
+        assert!(
+            late_json["run_status"]
+                .as_str()
+                .is_some_and(|s| s == "completed" || s == "failed" || s == "cancelled")
+        );
     }
 
     #[tokio::test]
