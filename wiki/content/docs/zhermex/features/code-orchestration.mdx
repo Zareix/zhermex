@@ -79,7 +79,7 @@ You can launch any single issue manually from the `/code` UI, the iOS **Code** t
 
 ## Opt-in Branch Cleanup
 
-`CodeEngine` can clean up stale remote branches (`t3/*` and `screenshots/pr-<N>`) after merged/closed PRs or orphan timeouts (`orphan_after_days`, default `7`):
+Worker prompts attach PR screenshots natively via `gh pr create --attach <file>` followed by `link_pull_request` (no dedicated screenshot branch is created). `CodeEngine` can still clean up stale remote `t3/*` branches and legacy `screenshots/pr-<N>` branches after merged/closed PRs or orphan timeouts (`orphan_after_days`, default `7`):
 
 - **`off`**: disables branch cleanup.
 - **`dry_run`** _(default)_: reports candidate branches (`would_delete`) without deleting anything on GitHub.

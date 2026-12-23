@@ -79,7 +79,7 @@ Vous pouvez lancer une issue manuellement depuis l'écran `/code`, l'onglet iOS 
 
 ## Nettoyage opt-in des branches
 
-`CodeEngine` peut nettoyer les branches distantes obsolètes (`t3/*` et `screenshots/pr-<N>`) après fusion/fermeture de PR ou expiration (`orphan_after_days`, défaut `7`) :
+Le prompt worker joint nativement les captures d'écran aux PR via `gh pr create --attach <file>` suivi de `link_pull_request` (aucune branche dédiée aux captures n'est créée). `CodeEngine` peut nettoyer les branches distantes obsolètes `t3/*` ainsi que d'éventuelles anciennes branches `screenshots/pr-<N>` après fusion/fermeture de PR ou expiration (`orphan_after_days`, défaut `7`) :
 
 - **`off`** : désactive le nettoyage.
 - **`dry_run`** _(défaut)_ : liste les branches candidates (`would_delete`) sans rien supprimer sur GitHub.

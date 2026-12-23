@@ -83,9 +83,10 @@ verify live in the browser with the `preview_*` tools and capture screenshots wh
         issue.number
     ));
     out.push_str(&format!(
-        "6. Open a pull request whose description references `Closes #{}`. \
-If you produced screenshots, push them to branch `screenshots/pr-{}`.\n",
-        issue.number, issue.number
+        "6. Open a pull request whose description references `Closes #{}` via `gh pr create` \
+(attaching any screenshots natively with `--attach <file>` and referencing them inline in the body), \
+then link the created PR to this T3 thread using `link_pull_request`.\n",
+        issue.number
     ));
     out.push_str("7. Wait for CI checks to pass and fix any failures.\n");
     out.push_str(
@@ -161,7 +162,10 @@ mod tests {
         assert!(prompt.contains("gh issue view 68 -R acme/app --comments"));
         assert!(prompt.contains("Comments take priority over the issue body"));
         assert!(prompt.contains("Closes #68"));
-        assert!(prompt.contains("screenshots/pr-68"));
+        assert!(prompt.contains("gh pr create"));
+        assert!(prompt.contains("--attach"));
+        assert!(prompt.contains("link_pull_request"));
+        assert!(!prompt.contains("screenshots/pr-68"));
         assert!(prompt.contains("preview_*"));
         assert!(prompt.contains("Do NOT open a pull request"));
         assert!(!prompt.contains("## Relaunch context"));
