@@ -20,10 +20,17 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
+use zhermex_core::code::{
+    BranchCleanupAction, BranchCleanupEntry, CleanupReport, CodeCycleReport, CodeIssueStatus,
+    CodeLaunchOutcome, CodeTestResult, CodeTier, EvaluatedIssue, TierPreference,
+    TrackerConnectionStatus, WorkerConnectionStatus,
+};
 use zhermex_core::config::{
-    ApnsConfig, GlobalConfig, LogFormat, ModelPricing, NotifierKind, NotifierLinkMode,
-    ObservabilityConfig, OtlpConfig, OtlpProtocol, ProfileConfig, RetentionConfig,
-    SecretsProviderKind, SecretsToolConfig, StorageConfig, UploadsConfig, diff_json_keys,
+    ApnsConfig, CodeCleanupConfig, CodeCleanupMode, CodeModelsConfig, CodeRepoConfig,
+    GitHubIntegrationConfig, GlobalConfig, IntegrationsConfig, LogFormat, ModelPricing,
+    NotifierKind, NotifierLinkMode, ObservabilityConfig, OtlpConfig, OtlpProtocol,
+    ProfileCodeConfig, ProfileConfig, RetentionConfig, SecretsProviderKind, SecretsToolConfig,
+    StorageConfig, T3CodeIntegrationConfig, UploadsConfig, diff_json_keys, is_code_enabled,
     normalize_public_url,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
@@ -141,6 +148,11 @@ use crate::telemetry::RequestId;
         update_cron,
         delete_cron,
         run_cron_now,
+        crate::code::list_code_issues,
+        crate::code::launch_code_issue,
+        crate::code::run_code_cycle,
+        crate::code::cleanup_code_branches,
+        crate::code::test_code_connections,
         crate::attachments::upload_attachment,
         crate::attachments::get_attachment,
         crate::attachments::delete_attachment,
@@ -254,7 +266,32 @@ use crate::telemetry::RequestId;
         SkillInfo,
         SkillDetail,
         GlobalConfig,
+        IntegrationsConfig,
+        T3CodeIntegrationConfig,
+        GitHubIntegrationConfig,
         ProfileConfig,
+        ProfileCodeConfig,
+        CodeRepoConfig,
+        CodeModelsConfig,
+        CodeCleanupMode,
+        CodeCleanupConfig,
+        CodeTier,
+        TierPreference,
+        CodeIssueStatus,
+        EvaluatedIssue,
+        CodeLaunchOutcome,
+        BranchCleanupAction,
+        BranchCleanupEntry,
+        CleanupReport,
+        CodeCycleReport,
+        TrackerConnectionStatus,
+        WorkerConnectionStatus,
+        CodeTestResult,
+        crate::code::CodeIssuesResponse,
+        crate::code::CodeLaunchRequest,
+        crate::code::CodeRunRequest,
+        crate::code::CodeCleanupRequest,
+        crate::code::CodeTestRequest,
         UploadsConfig,
         StorageConfig,
         RetentionConfig,
@@ -342,6 +379,11 @@ pub fn api_router() -> Router<AppState> {
             get(get_cron).patch(update_cron).delete(delete_cron),
         )
         .route("/crons/{id}/run", post(run_cron_now))
+        .route("/code/issues", get(crate::code::list_code_issues))
+        .route("/code/launch", post(crate::code::launch_code_issue))
+        .route("/code/run", post(crate::code::run_code_cycle))
+        .route("/code/cleanup", post(crate::code::cleanup_code_branches))
+        .route("/code/test", post(crate::code::test_code_connections))
         // Only the upload route drops axum's fixed 2 MiB body limit; it
         // enforces `uploads.max_file_bytes` itself while streaming chunks.
         .route(
@@ -469,6 +511,7 @@ pub struct AuthStatusResponse {
     pub authenticated: bool,
     pub user: Option<UserRecord>,
     pub active_profile: Option<ProfileRecord>,
+    pub code_enabled: bool,
 }
 
 #[utoipa::path(
@@ -488,6 +531,7 @@ async fn auth_status(
             authenticated: false,
             user: None,
             active_profile: None,
+            code_enabled: false,
         }));
     }
 
@@ -525,11 +569,16 @@ async fn auth_status(
                 .global_store
                 .get_profile_for_user(&user.id, &user.default_profile_id)?
         };
+        let code_enabled = match active_profile.as_ref() {
+            Some(profile) => crate::code::is_code_enabled_for_profile(&state, &profile.slug).await,
+            None => false,
+        };
         return Ok(Json(AuthStatusResponse {
             needs_setup: false,
             authenticated: true,
             user: Some(user),
             active_profile,
+            code_enabled,
         }));
     }
 
@@ -538,6 +587,7 @@ async fn auth_status(
         authenticated: false,
         user: None,
         active_profile: None,
+        code_enabled: false,
     }))
 }
 
@@ -778,6 +828,7 @@ pub struct MeResponse {
     pub user: UserRecord,
     pub active_profile: ProfileRecord,
     pub profiles: Vec<ProfileRecord>,
+    pub code_enabled: bool,
 }
 
 #[utoipa::path(
@@ -790,10 +841,13 @@ async fn auth_me(
     auth: AuthContext,
 ) -> Result<Json<MeResponse>, ApiError> {
     let profiles = state.global_store.list_profiles_for_user(&auth.user.id)?;
+    let code_enabled =
+        crate::code::is_code_enabled_for_profile(&state, &auth.active_profile.slug).await;
     Ok(Json(MeResponse {
         user: auth.user,
         active_profile: auth.active_profile,
         profiles,
+        code_enabled,
     }))
 }
 
@@ -2557,6 +2611,7 @@ pub struct ConfigResponse {
     pub global_yaml: String,
     pub providers: Vec<String>,
     pub notifiers: Vec<String>,
+    pub code_enabled: bool,
 }
 
 fn redact_profile_vault_credentials(cfg: &ProfileConfig) -> ProfileConfig {
@@ -2601,6 +2656,7 @@ async fn get_config(
         .map_err(|e| ApiError(ZhermexError::Config(e.to_string())))?;
 
     let global_cfg = state.config.read().await.clone();
+    let code_enabled = is_code_enabled(&global_cfg, &profile_cfg);
     let providers = global_cfg.providers.keys().cloned().collect();
     let notifiers = global_cfg.notifiers.keys().cloned().collect();
     let global_redacted = redact_global_config(&global_cfg);
@@ -2614,6 +2670,7 @@ async fn get_config(
         global_yaml,
         providers,
         notifiers,
+        code_enabled,
     }))
 }
 
@@ -2661,6 +2718,12 @@ fn preserve_redacted_secrets(existing: &GlobalConfig, incoming: &mut GlobalConfi
         {
             *hv = prev_v.clone();
         }
+    }
+    if incoming.integrations.t3_code.token == "***REDACTED***" {
+        incoming.integrations.t3_code.token = existing.integrations.t3_code.token.clone();
+    }
+    if incoming.integrations.github.token == "***REDACTED***" {
+        incoming.integrations.github.token = existing.integrations.github.token.clone();
     }
 }
 

@@ -1,0 +1,93 @@
+---
+title: Orchestration Code
+description: Orchestration native à 0 token d'issues GitHub et de threads T3 Code via Crons, CLI, outil agent, Webapp et iOS.
+icon: GitPullRequest
+---
+
+Zhermex intègre un pipeline natif d'**Orchestration Code** (`CodeEngine`) qui scanne vos dépôts GitHub via GraphQL/REST natif (`GitHubCodeTracker`, zéro dépendance `gh` CLI), évalue les issues ouvertes, lance des threads de code sur **T3 Code** (`T3CodeWorker`), persiste l'historique dans SQLite (`code_issue_launches`) et nettoie optionnellement les branches distantes obsolètes.
+
+Le même moteur `CodeEngine` alimente **`CronKind::Code`**, la CLI **`zhermex code`**, l'outil agent **`code_issues`**, l'API REST **`/api/v1/code/*`**, la vue webapp **`/code`** et l'onglet conditionnel **`Code`** sur iOS.
+
+## Configuration (Intégrations globales + Dépôts du profil)
+
+L'orchestration Code requiert à la fois les identifiants globaux et au moins un dépôt configuré sur le profil actif (`code_enabled` passe alors à `true`) :
+
+1. **Intégrations globales (`config.yaml` → `integrations`)** — à configurer dans `/settings` sous **Global → Integrations** (avec bouton **Test connection**) ou dans `config.yaml` :
+
+```yaml title="$ZHERMEX_HOME/config.yaml"
+integrations:
+  t3_code:
+    url: 'http://127.0.0.1:3773'
+    public_url: 'https://app.t3.codes' # URL publique par défaut pour les liens cliquables
+    # thread_url_template: '{public_url}/threads/{environment_id}/{thread_id}'
+    token: '${T3CODE_TOKEN}' # supporte ${ENV_VAR} et ${SECRET:...}
+  github:
+    token: '${GITHUB_TOKEN}' # supporte ${ENV_VAR} et ${SECRET:...}
+```
+
+2. **Dépôts du profil (`profile.yaml` → `code`)** — à configurer dans `/settings` sous **Profiles → Code** ou dans `profile.yaml` :
+
+```yaml title="$ZHERMEX_HOME/profiles/default/profile.yaml"
+code:
+  repos:
+    - repo: 'owner/my-repo'
+      t3_project: 'my-repo'
+      # base_ref: 'origin/main' # défaut : origin/<defaultBranchRef>
+  max_per_run: 2
+  retry_after_days: 7
+  skip_labels:
+    [
+      'draft',
+      'renovate',
+      'dependencies',
+      'question',
+      'wontfix',
+      'blocked',
+      'needs-info',
+      'invalid',
+      'duplicate',
+    ]
+  tier_high_label: 'tier:high'
+  tier_low_label: 'tier:low'
+  models:
+    high: 'antigravity:gemini-4-neon'
+    low: 'opencode:opencode-go/deepseek-v4.1-flash'
+  cleanup:
+    mode: dry_run # off | dry_run | apply
+    orphan_after_days: 7
+```
+
+## Règles de sélection automatique
+
+Lors d'un cycle automatisé (`run_cycle`), `CodeEngine` évalue chaque issue ouverte dans `code.repos` :
+
+- **Vérification de PR ouverte** : les issues déjà liées à une pull request ouverte passent en statut `pr_open` et sont ignorées.
+- **Exclusion des bots & Renovate** : les issues créées par un bot (`author_is_bot`) ainsi que les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) passent sans condition en `skipped`.
+- **Labels exclus** : les issues portant un label de `skip_labels` passent en `skipped`.
+- **Blocages (`blockedBy`)** : les issues bloquées par une autre issue encore ouverte passent en `blocked`.
+- **Cooldown de relance** : les issues déjà lancées restent en statut `launched` pendant `retry_after_days` (défaut `7` jours).
+- **Relance immédiate sur commentaire humain** : si un nouveau commentaire non-bot (`last_human_comment_at`) arrive après le dernier lancement, l'issue passe en `relaunch_due` et contourne le cooldown.
+- **Priorité de tier & round-robin** : lorsqu'une issue porte à la fois `tier:low` et `tier:high`, **`tier:low` prime** pour le choix du modèle (`models.low` vs `models.high`). Les issues éligibles sont ensuite sélectionnées en **round-robin** entre les dépôts configurés dans l'ordre du scan (sans tri par tier) jusqu'à `max_per_run` (défaut `2`).
+
+## Lancement manuel & garde-fou PR ouverte
+
+Vous pouvez lancer une issue manuellement depuis l'écran `/code`, l'onglet iOS **Code**, l'outil `code_issues` (`action: "launch"`) ou `POST /api/v1/code/launch` :
+
+- **Override de tier** : choisissez `auto` (d'après les labels), `low` ou `high` pour sélectionner `models.low` ou `models.high`.
+- **Simulation (`dry_run`)** : simule le lancement sans créer de thread T3 Code ni écrire en base (disponible via CLI, `code_issues` et `POST /api/v1/code/launch`).
+- **Confirmation sur PR ouverte** : si l'issue possède déjà une PR ouverte, `POST /api/v1/code/launch` retourne `409 Conflict` sauf si `force: true` est fourni (une confirmation explicite est demandée dans la Webapp et sur iOS).
+
+## Nettoyage opt-in des branches
+
+`CodeEngine` peut nettoyer les branches distantes obsolètes (`t3/*` et `screenshots/pr-<N>`) après fusion/fermeture de PR ou expiration (`orphan_after_days`, défaut `7`) :
+
+- **`off`** : désactive le nettoyage.
+- **`dry_run`** _(défaut)_ : liste les branches candidates (`would_delete`) sans rien supprimer sur GitHub.
+- **`apply`** : supprime effectivement les branches éligibles via l'API GitHub (`delete_branch`).
+
+## Cron quotidien, CLI, outil agent & interfaces
+
+- **Workflow cron quotidien (`CronKind::Code`)** : planifiez un cron `kind: "code"` (ex : `0 9 * * *`) avec les options `dry_run`, `no_cleanup` et `max_per_run`. Il s'exécute **in-process à 0 token LLM** (diagnostics `tracing` uniquement), crée une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer ni nettoyer.
+- **CLI** : `zhermex code` expose les mêmes opérations `CodeEngine` depuis le terminal (y compris `--cleanup-only` pour le nettoyage autonome des branches et `--dry-run` sur les lancements manuels).
+- **Outil agent (`code_issues`)** : permet à l'agent conversationnel de lister les issues (`list`), lancer un cycle (`run`), lancer une issue précise (`launch`, avec `dry_run` optionnel) ou exécuter le nettoyage autonome des branches (`cleanup`).
+- **Webapp (`/code`) & iOS (onglet `Code`)** : vues dédiées prenant en charge le scan en direct, le filtre actives/ignorées, le lancement manuel d'une issue (override de tier + confirmation si PR ouverte) avec liens cliquables vers T3 Code, et le déclenchement d'un cycle automatique (`Run auto` ; iOS propose aussi Dry Run vs Live). Le nettoyage autonome des branches (`--cleanup-only` / `POST /api/v1/code/cleanup` / `code_issues cleanup`) et le `dry_run` sur lancement manuel sont disponibles via CLI, outil agent et API REST. Les deux surfaces UI sont automatiquement masquées lorsque `code_enabled` vaut `false`.

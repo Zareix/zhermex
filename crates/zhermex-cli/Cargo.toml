@@ -20,6 +20,7 @@ tracing-subscriber.workspace = true
 zhermex-core.workspace = true
 zhermex-server.workspace = true
 zhermex-storage.workspace = true
+zhermex-tools.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

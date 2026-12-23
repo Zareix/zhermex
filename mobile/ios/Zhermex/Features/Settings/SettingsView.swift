@@ -74,6 +74,13 @@ struct SettingsView: View {
           palette: palette
         )
         settingsLink(
+          route: .codeSettings,
+          title: "Code & Integrations",
+          subtitle: "GitHub, T3 Code, repos & cleanup",
+          systemImage: "arrow.triangle.branch",
+          palette: palette
+        )
+        settingsLink(
           route: .configYaml,
           title: "Config YAML",
           subtitle: "Profile & Global configuration",

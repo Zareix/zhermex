@@ -16,6 +16,7 @@ use crate::state::{ProfileStore, SessionRecord};
 pub enum CronKind {
     Prompt,
     Script,
+    Code,
 }
 
 impl CronKind {
@@ -23,12 +24,14 @@ impl CronKind {
         match self {
             Self::Prompt => "prompt",
             Self::Script => "script",
+            Self::Code => "code",
         }
     }
 
     pub fn from_db(s: &str) -> Self {
         match s {
             "script" => Self::Script,
+            "code" => Self::Code,
             _ => Self::Prompt,
         }
     }
@@ -81,6 +84,14 @@ pub enum CronPayload {
         #[serde(default)]
         cwd: Option<String>,
     },
+    Code {
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        no_cleanup: bool,
+        #[serde(default)]
+        max_per_run: Option<usize>,
+    },
 }
 
 impl CronPayload {
@@ -88,6 +99,7 @@ impl CronPayload {
         match self {
             Self::Prompt { .. } => CronKind::Prompt,
             Self::Script { .. } => CronKind::Script,
+            Self::Code { .. } => CronKind::Code,
         }
     }
 
@@ -107,6 +119,7 @@ impl CronPayload {
                     ));
                 }
             }
+            Self::Code { .. } => {}
         }
         Ok(())
     }

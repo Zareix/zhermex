@@ -8,8 +8,9 @@ use futures::Future;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zhermex_core::config::{
-    NotifierConfig, ProfileConfig, ProviderConfig, SecretsProviderKind, SecretsToolConfig,
-    extract_secret_refs, has_secret_refs, interpolate_env, interpolate_env_and_secrets,
+    IntegrationsConfig, NotifierConfig, ProfileConfig, ProviderConfig, SecretsProviderKind,
+    SecretsToolConfig, extract_secret_refs, has_secret_refs, interpolate_env,
+    interpolate_env_and_secrets,
 };
 use zhermex_core::events::RunEventKind;
 use zhermex_core::secrets::{
@@ -691,6 +692,43 @@ pub async fn resolve_notifier_config_secrets(
             }
         }
     }
+    out
+}
+
+/// Resolves `${SECRET:name}` and `${ENV_VAR}` references inside `IntegrationsConfig`
+/// (`t3_code.url`, `t3_code.public_url`, `t3_code.thread_url_template`,
+/// `t3_code.token`, `github.token`).
+pub async fn resolve_integrations_config_secrets(
+    provider: Option<&dyn SecretProvider>,
+    cfg: &IntegrationsConfig,
+) -> IntegrationsConfig {
+    let mut refs: Vec<&str> = Vec::new();
+    for field in [
+        cfg.t3_code.url.as_str(),
+        cfg.t3_code.public_url.as_str(),
+        cfg.t3_code.token.as_str(),
+        cfg.github.token.as_str(),
+    ] {
+        if has_secret_refs(field) {
+            refs.push(field);
+        }
+    }
+    if let Some(tpl) = cfg.t3_code.thread_url_template.as_deref()
+        && has_secret_refs(tpl)
+    {
+        refs.push(tpl);
+    }
+    let resolved = resolve_secret_refs(provider, &refs).await;
+    let mut out = cfg.clone();
+    out.t3_code.url = interpolate_env_and_secrets(&out.t3_code.url, &resolved);
+    out.t3_code.public_url = interpolate_env_and_secrets(&out.t3_code.public_url, &resolved);
+    out.t3_code.token = interpolate_env_and_secrets(&out.t3_code.token, &resolved);
+    out.t3_code.thread_url_template = out
+        .t3_code
+        .thread_url_template
+        .as_deref()
+        .map(|tpl| interpolate_env_and_secrets(tpl, &resolved));
+    out.github.token = interpolate_env_and_secrets(&out.github.token, &resolved);
     out
 }
 

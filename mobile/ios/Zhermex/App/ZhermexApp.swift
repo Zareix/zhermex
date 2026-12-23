@@ -38,6 +38,12 @@ struct ZhermexApp: App {
           }
         }
         .onChange(of: auth.status) { _, newStatus in
+          if newStatus == .unauthenticated {
+            router.selectedTab = .chats
+            router.chatPath = []
+            router.cronsPath = []
+            router.settingsPath = []
+          }
           Task {
             await pushManager.syncAuthenticationState(isAuthenticated: newStatus == .authenticated)
             if newStatus == .authenticated {
@@ -124,6 +130,7 @@ private struct BootView: View {
 
 private struct MainTabView: View {
   @Environment(AppRouter.self) private var router
+  @Environment(AuthStore.self) private var auth
 
   var body: some View {
     @Bindable var bindableRouter = router
@@ -143,6 +150,14 @@ private struct MainTabView: View {
             .navigationDestination(for: CronDetailRoute.self) { route in
               CronDetailView(cronId: route.cronId)
             }
+        }
+      }
+
+      if auth.codeEnabled {
+        Tab("Code", systemImage: "chevron.left.forwardslash.chevron.right", value: AppTab.code) {
+          NavigationStack {
+            CodeIssuesView()
+          }
         }
       }
 
@@ -169,11 +184,24 @@ private struct MainTabView: View {
                 ProfilesView()
               case .tokens:
                 TokensView()
+              case .codeSettings:
+                CodeSettingsView()
               }
             }
         }
       }
     }
     .tabBarMinimizeBehavior(.onScrollDown)
+    .onAppear {
+      if !auth.codeEnabled, router.selectedTab == .code {
+        router.selectedTab = .chats
+      }
+    }
+    .onChange(of: auth.codeEnabled) { _, isEnabled in
+      // The tab leaves the hierarchy when Code is disabled; never keep selecting a missing tab.
+      if !isEnabled, router.selectedTab == .code {
+        router.selectedTab = .chats
+      }
+    }
   }
 }

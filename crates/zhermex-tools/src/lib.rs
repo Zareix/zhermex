@@ -1,4 +1,5 @@
 pub mod apns;
+pub mod code;
 pub mod config;
 pub mod cron;
 pub mod exec;
@@ -127,6 +128,14 @@ pub fn build_builtin_registry(
         layout.slug().to_string(),
         store.clone(),
         cron_trigger,
+    )));
+
+    // Code orchestration
+    reg.register(Arc::new(code::tool::CodeIssuesTool::new(
+        layout.clone(),
+        global_cfg.clone(),
+        store.clone(),
+        active_secret_provider.clone(),
     )));
 
     // MCP hot-reload

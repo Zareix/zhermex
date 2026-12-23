@@ -1,5 +1,6 @@
 pub mod attachments;
 pub mod auth;
+pub mod code;
 pub mod crons;
 pub mod embed;
 pub mod error;

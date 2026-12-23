@@ -61,10 +61,10 @@ export const zhermex = createClient<paths>({
 | | `GET /health/details` | Santé détaillée authentifiée : runs actifs, connectivité MCP, taille SQLite (`global.db` + `state.db`), prochains crons planifiés et état OTLP/logs. |
 | | `GET /stats` (alias `GET /usage`) | Analytique d'usage authentifiée par profil (`?days=30` ou `?from=...&to=...`) : tokens/jour, split Chat vs. Cron, ventilation par modèle (+ coût estimé si `model_pricing` configuré), compteurs de cache (`cached_tokens`, `cache_read_tokens`, `cache_creation_input_tokens`, `cache_hit_rate`), latence & taux d'erreur des outils et serveurs MCP. |
 | | `GET /openapi.json` | Spécification OpenAPI 3.1 complète générée par `utoipa`. |
-| **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`. |
+| **Auth** | `GET /auth/status` | Indique `needs_setup`, `authenticated`, `user`, `active_profile`, `code_enabled`. |
 | | `POST /auth/setup` | Création du premier compte admin + profil initial. |
 | | `POST /auth/login` · `POST /auth/logout` | Connexion / révocation de session. |
-| | `GET /auth/me` | Infos utilisateur + profil actif courant. |
+| | `GET /auth/me` | Infos utilisateur + profil actif courant + `code_enabled`. |
 | | `GET /auth/tokens` · `POST /auth/tokens` · `DELETE /auth/tokens/{id}` | Gestion des tokens Bearer longue durée (pour app iOS / scripts). |
 | **Profils** | `GET /profiles` · `POST /profiles` | Liste et création de profils isolés (`slug`, `display_name`). |
 | **Sessions & Chat** | `GET /sessions?limit=20&include_crons=true` | Liste des sessions récentes (filtre cron optionnel ; exclut les sessions des crons marqués `hide_from_sessions`) + flag `is_running`. |
@@ -89,12 +89,17 @@ export const zhermex = createClient<paths>({
 | | `GET /revision-targets?kind=skill` | Liste les cibles ayant un historique (permet de retrouver un skill supprimé et de le restaurer). |
 | | `GET /revisions/{id}` · `GET /revisions/{id}/diff` | Détail d'une révision (fichiers) et diff ligne à ligne entre le contenu courant (`-`) et la révision (`+`). |
 | | `POST /revisions/{id}/restore` | Restaure une révision mémoire ou skill (y compris un skill supprimé et ses fichiers annexes) de façon non destructive : enregistre une nouvelle révision `action: "restored"`, `source: "restore"`. |
-| **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto et préservation des secrets masqués. |
+| **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto, préservation des secrets masqués et flag `code_enabled`. |
 | | `GET /providers/{name}/models` | Découverte dynamique des modèles via `{base_url}/models`. |
 | | `POST /notify/test` | Envoie une notification de test via un notifier configuré (APNs iOS natif ou webhook ex: Bark). |
 | **Devices iOS (APNs)** | `GET /devices/apns` · `POST /devices/apns` · `DELETE /devices/apns/{token}` | Liste, enregistre/met à jour (`device_token`, `environment` `sandbox`/`production`, `push_to_start_token?`, `label?`) et révoque les appareils iOS APNs de l'utilisateur authentifié. |
 | **MCP** | `GET /mcp` · `POST /mcp/reload` | Statut des serveurs MCP (`stdio` / `streamable_http`), outils découverts et hot-reload. |
-| **Crons** | `GET /crons` · `POST /crons` · `GET/PATCH/DELETE /crons/{id}` · `POST /crons/{id}/run` | Gestion complète des tâches planifiées (`prompt` / `script`), historique `cron_runs` et déclenchement manuel. |
+| **Crons** | `GET /crons` · `POST /crons` · `GET/PATCH/DELETE /crons/{id}` · `POST /crons/{id}/run` | Gestion complète des tâches planifiées (`prompt`, `script` et `code` avec `dry_run`, `no_cleanup`, `max_per_run`), historique `cron_runs` et déclenchement manuel. |
+| **Code** | `GET /code/issues?repo=...` | Scanne les dépôts configurés dans `code.repos` et retourne les issues évaluées avec leur historique de lancement. |
+| | `POST /code/launch` | Lance (ou simule) une issue (`repo`, `issue_number`, `tier?`, `force?`, `dry_run?`) ; retourne `409 Conflict` si une PR ouverte est déjà liée sans `force: true`. |
+| | `POST /code/run` | Exécute un cycle complet d'orchestration (`dry_run?`, `no_cleanup?`, `max_per_run?`, `repo?`, `tier?`). |
+| | `POST /code/cleanup` | Nettoie (ou prévisualise) les branches distantes obsolètes (`dry_run?`, `repo?`). |
+| | `POST /code/test` | Teste la connectivité du `CodeTracker` (GitHub) et du `CodeWorker` (T3 Code) — réservé au rôle `admin` (comme `PUT /config` global). |
 
 ---
 

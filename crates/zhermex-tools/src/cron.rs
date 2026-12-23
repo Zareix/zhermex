@@ -76,9 +76,16 @@ struct CronManageArgs {
     hide_from_sessions: Option<bool>,
     enabled: Option<bool>,
     limit: Option<i64>,
+    dry_run: Option<bool>,
+    no_cleanup: Option<bool>,
+    max_per_run: Option<usize>,
 }
 
-fn build_payload(args: &CronManageArgs, default_kind: Option<&str>) -> Result<CronPayload> {
+fn build_payload(
+    args: &CronManageArgs,
+    default_kind: Option<&str>,
+    existing: Option<&CronPayload>,
+) -> Result<CronPayload> {
     let kind = args
         .kind
         .as_deref()
@@ -102,8 +109,23 @@ fn build_payload(args: &CronManageArgs, default_kind: Option<&str>) -> Result<Cr
                 model_override: args.model_override.clone().filter(|s| !s.trim().is_empty()),
             })
         }
+        "code" => {
+            let (prev_dry_run, prev_no_cleanup, prev_max) = match existing {
+                Some(CronPayload::Code {
+                    dry_run,
+                    no_cleanup,
+                    max_per_run,
+                }) => (*dry_run, *no_cleanup, *max_per_run),
+                _ => (false, false, None),
+            };
+            Ok(CronPayload::Code {
+                dry_run: args.dry_run.unwrap_or(prev_dry_run),
+                no_cleanup: args.no_cleanup.unwrap_or(prev_no_cleanup),
+                max_per_run: args.max_per_run.or(prev_max),
+            })
+        }
         other => Err(ZhermexError::Validation(format!(
-            "invalid cron kind '{other}' (expected 'prompt' or 'script')"
+            "invalid cron kind '{other}' (expected 'prompt', 'script', or 'code')"
         ))),
     }
 }
@@ -113,7 +135,7 @@ impl Tool for CronManageTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "cron_manage".to_string(),
-            description: "List, create, update, pause, resume, delete, inspect history, or manually trigger scheduled crons ('prompt' or zero-token 'script').".to_string(),
+            description: "List, create, update, pause, resume, delete, inspect history, or manually trigger scheduled crons ('prompt', zero-token 'script', or 'code' issue orchestration).".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -125,13 +147,16 @@ impl Tool for CronManageTool {
                     "name": { "type": "string", "description": "Human-readable name of the cron" },
                     "schedule": { "type": "string", "description": "5-field cron expression (e.g. '0 8 * * *' or '*/15 * * * *')" },
                     "timezone": { "type": "string", "description": "IANA timezone (e.g. 'Europe/Paris', default 'UTC')" },
-                    "kind": { "type": "string", "enum": ["prompt", "script"], "description": "prompt (agent run) or script (shell command, 0 tokens)" },
+                    "kind": { "type": "string", "enum": ["prompt", "script", "code"], "description": "prompt (agent run), script (shell command, 0 tokens), or code (scan/launch Code issues)" },
                     "prompt": { "type": "string", "description": "Prompt text for kind='prompt'" },
                     "skills": { "type": "array", "items": { "type": "string" }, "description": "Skill slugs pre-loaded for kind='prompt'" },
                     "preflight": { "type": "string", "description": "Optional shell preflight command for kind='prompt'; non-zero exit skips LLM run (0 tokens)" },
                     "model_override": { "type": "string", "description": "Optional model ID override for kind='prompt'" },
                     "command": { "type": "string", "description": "Shell command for kind='script'" },
                     "cwd": { "type": "string", "description": "Optional working directory for kind='script'" },
+                    "dry_run": { "type": "boolean", "description": "For kind='code': simulate without launching issues or deleting branches" },
+                    "no_cleanup": { "type": "boolean", "description": "For kind='code': skip remote branch cleanup" },
+                    "max_per_run": { "type": "integer", "minimum": 1, "description": "For kind='code': max issues to launch per run" },
                     "notify_policy": { "type": "string", "enum": ["never", "on_error", "on_output", "always"] },
                     "notifier_name": { "type": ["string", "null"], "description": "Optional notifier name override (e.g. 'bark'). Pass null or '' on update to reset to default." },
                     "notify_group": { "type": ["string", "null"], "description": "Optional push notification group (e.g. 'Deals', default 'Zhermex Crons'). Pass null or '' on update to reset to default." },
@@ -157,7 +182,7 @@ impl Tool for CronManageTool {
                 })
             }
             CronAction::Create => {
-                let payload = build_payload(&parsed, None)?;
+                let payload = build_payload(&parsed, None, None)?;
                 let created = self.store.create_cron(CreateCronInput {
                     name: parsed.name.unwrap_or_default(),
                     enabled: parsed.enabled.unwrap_or(true),
@@ -181,17 +206,26 @@ impl Tool for CronManageTool {
                         is_error: true,
                     });
                 };
+                let existing_cron = self.store.get_cron(id)?;
                 let payload = if parsed.kind.is_some()
                     || parsed.prompt.is_some()
                     || parsed.command.is_some()
                     || parsed.preflight.is_some()
                     || parsed.skills.is_some()
+                    || parsed.dry_run.is_some()
+                    || parsed.no_cleanup.is_some()
+                    || parsed.max_per_run.is_some()
                 {
-                    let existing_kind = self.store.get_cron(id)?.map(|c| match c.payload {
+                    let existing_kind = existing_cron.as_ref().map(|c| match &c.payload {
                         CronPayload::Script { .. } => "script".to_string(),
                         CronPayload::Prompt { .. } => "prompt".to_string(),
+                        CronPayload::Code { .. } => "code".to_string(),
                     });
-                    Some(build_payload(&parsed, existing_kind.as_deref())?)
+                    Some(build_payload(
+                        &parsed,
+                        existing_kind.as_deref(),
+                        existing_cron.as_ref().map(|c| &c.payload),
+                    )?)
                 } else {
                     None
                 };
@@ -400,6 +434,74 @@ mod tests {
                 .unwrap()
                 .notify_group
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn update_code_cron_preserves_unspecified_flags() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let created = store
+            .create_cron(CreateCronInput {
+                name: "code-nightly".to_string(),
+                enabled: true,
+                schedule: "0 3 * * *".to_string(),
+                timezone: "UTC".to_string(),
+                payload: CronPayload::Code {
+                    dry_run: true,
+                    no_cleanup: true,
+                    max_per_run: Some(2),
+                },
+                notify_policy: CronNotifyPolicy::default(),
+                notifier_name: None,
+                notify_group: None,
+                hide_from_sessions: false,
+            })
+            .unwrap();
+        let tool = CronManageTool::new("default".to_string(), store.clone(), None);
+        let ctx = ToolContext {
+            profile_slug: "default".to_string(),
+            workspace_dir: dir.path().to_path_buf(),
+            session_id: None,
+            run_id: None,
+            request_id: None,
+            user_id: None,
+            cancel: CancellationToken::new(),
+            on_output: None,
+        };
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "id": created.id, "max_per_run": 5}),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            store.get_cron(&created.id).unwrap().unwrap().payload,
+            CronPayload::Code {
+                dry_run: true,
+                no_cleanup: true,
+                max_per_run: Some(5),
+            }
+        );
+
+        let out = tool
+            .execute(
+                &ctx,
+                json!({"action": "update", "id": created.id, "dry_run": false}),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            store.get_cron(&created.id).unwrap().unwrap().payload,
+            CronPayload::Code {
+                dry_run: false,
+                no_cleanup: true,
+                max_per_run: Some(5),
+            }
         );
     }
 }

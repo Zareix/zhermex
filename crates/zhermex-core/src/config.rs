@@ -172,6 +172,7 @@ pub struct GlobalConfig {
     pub server: ServerConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
     pub notifiers: BTreeMap<String, NotifierConfig>,
+    pub integrations: IntegrationsConfig,
     pub observability: ObservabilityConfig,
     pub uploads: UploadsConfig,
     pub storage: StorageConfig,
@@ -195,11 +196,82 @@ impl Default for GlobalConfig {
             server: ServerConfig::default(),
             providers,
             notifiers: BTreeMap::new(),
+            integrations: IntegrationsConfig::default(),
             observability: ObservabilityConfig::default(),
             uploads: UploadsConfig::default(),
             storage: StorageConfig::default(),
         }
     }
+}
+
+/// Global external integrations shared across profiles (`config.yaml` -> `integrations`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    pub t3_code: T3CodeIntegrationConfig,
+    pub github: GitHubIntegrationConfig,
+}
+
+impl IntegrationsConfig {
+    /// True when both the code worker and code tracker connections are configured.
+    pub fn is_code_configured(&self) -> bool {
+        self.t3_code.is_configured() && self.github.is_configured()
+    }
+}
+
+fn default_t3_public_url() -> String {
+    "https://app.t3.codes".to_string()
+}
+
+/// T3 Code worker connection settings (`integrations.t3_code`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct T3CodeIntegrationConfig {
+    /// Internal HTTP/RPC base URL (e.g. `http://jupiter.zrx.sh:3773`). Supports `${ENV_VAR}`.
+    pub url: String,
+    /// Public web app URL for clickable thread links (default `https://app.t3.codes`).
+    pub public_url: String,
+    /// Optional template overriding `{public_url}/threads/{environment_id}/{thread_id}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_url_template: Option<String>,
+    /// Bearer token for authenticating with T3 Code. Supports `${ENV_VAR}` and `${SECRET:...}`.
+    pub token: String,
+}
+
+impl Default for T3CodeIntegrationConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            public_url: default_t3_public_url(),
+            thread_url_template: None,
+            token: String::new(),
+        }
+    }
+}
+
+impl T3CodeIntegrationConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.url.trim().is_empty() && !self.token.trim().is_empty()
+    }
+}
+
+/// GitHub issue/PR tracker connection settings (`integrations.github`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct GitHubIntegrationConfig {
+    /// GitHub personal access token / fine-grained token. Supports `${ENV_VAR}` and `${SECRET:...}`.
+    pub token: String,
+}
+
+impl GitHubIntegrationConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.token.trim().is_empty()
+    }
+}
+
+/// True when the Code surface should be enabled for the given global and profile configs.
+pub fn is_code_enabled(global: &GlobalConfig, profile: &ProfileConfig) -> bool {
+    global.integrations.is_code_configured() && !profile.code.repos.is_empty()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -585,6 +657,113 @@ pub struct ProfileConfig {
     pub tools: ToolsConfig,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub notifications: ProfileNotificationsConfig,
+    pub code: ProfileCodeConfig,
+}
+
+/// Per-profile code orchestration settings (`profile.yaml` -> `code`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct ProfileCodeConfig {
+    pub repos: Vec<CodeRepoConfig>,
+    pub max_per_run: usize,
+    pub retry_after_days: u32,
+    pub skip_labels: Vec<String>,
+    pub tier_high_label: String,
+    pub tier_low_label: String,
+    pub models: CodeModelsConfig,
+    pub cleanup: CodeCleanupConfig,
+}
+
+impl Default for ProfileCodeConfig {
+    fn default() -> Self {
+        Self {
+            repos: Vec::new(),
+            max_per_run: 2,
+            retry_after_days: 7,
+            skip_labels: vec![
+                "draft".to_string(),
+                "renovate".to_string(),
+                "dependencies".to_string(),
+                "question".to_string(),
+                "wontfix".to_string(),
+                "blocked".to_string(),
+                "needs-info".to_string(),
+                "invalid".to_string(),
+                "duplicate".to_string(),
+            ],
+            tier_high_label: "tier:high".to_string(),
+            tier_low_label: "tier:low".to_string(),
+            models: CodeModelsConfig::default(),
+            cleanup: CodeCleanupConfig::default(),
+        }
+    }
+}
+
+/// Repository mapping for code orchestration (`code.repos[]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct CodeRepoConfig {
+    /// Repository slug (`owner/name`).
+    pub repo: String,
+    /// Project title in the configured `CodeWorker` (e.g. T3 Code project name).
+    #[serde(alias = "project", alias = "worker_project")]
+    pub t3_project: String,
+    /// Optional git base ref override (defaults to `origin/<default_branch>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+}
+
+/// Model selection per tier (`code.models`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct CodeModelsConfig {
+    pub high: String,
+    pub low: String,
+}
+
+impl Default for CodeModelsConfig {
+    fn default() -> Self {
+        Self {
+            high: "antigravity:gemini-4-neon".to_string(),
+            low: "opencode:opencode-go/deepseek-v4.1-flash".to_string(),
+        }
+    }
+}
+
+/// Opt-in remote branch cleanup policy (`code.cleanup.mode`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeCleanupMode {
+    Off,
+    #[default]
+    DryRun,
+    Apply,
+}
+
+impl CodeCleanupMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::DryRun => "dry_run",
+            Self::Apply => "apply",
+        }
+    }
+}
+
+/// Remote branch cleanup settings (`code.cleanup`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(default)]
+pub struct CodeCleanupConfig {
+    pub mode: CodeCleanupMode,
+    pub orphan_after_days: u32,
+}
+
+impl Default for CodeCleanupConfig {
+    fn default() -> Self {
+        Self {
+            mode: CodeCleanupMode::DryRun,
+            orphan_after_days: 7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -26,18 +26,19 @@ flowchart TD
     Auth --> ProfileMgr["ProfileManager (isolation par profil)"]
 
     ProfileMgr --> RunMgr["RunManager (Tokio tasks + broadcast)"]
-    ProfileMgr --> CronEng["CronEngine (prompt & script)"]
+    ProfileMgr --> CronEng["CronEngine (prompt, script & code)"]
     ProfileMgr --> CfgMgr["ConfigManager (YAML + Hot Reload)"]
 
     RunMgr --> Loop["AgentLoop"]
     CronEng -->|"type: prompt"| RunMgr
     CronEng -->|"type: script"| Shell["Runner Shell / Python"]
+    CronEng -->|"type: code"| CodeEng["CodeEngine (CodeTracker + CodeWorker)"]
 
     Loop --> Ctx["ContextBuilder (SOUL + MEMORY + USER + Skills index)"]
     Loop --> Llm["LlmProvider (OpenAI-compat SSE)"]
     Loop --> Tools["ToolRegistry"]
 
-    Tools --> Builtins["Outils Natifs (fs, terminal, python, memory, skills, cron, config, fts5, vision, notify)"]
+    Tools --> Builtins["Outils Natifs (fs, terminal, python, memory, skills, cron, config, fts5, vision, notify, code_issues)"]
     Tools --> Mcp["McpClientManager (rmcp: donsetch, bladebro, ...)"]
 
     RunMgr --> StateDb["profiles/<id>/state.db (SQLite WAL + FTS5)"]
@@ -291,7 +292,31 @@ pub trait SearchProvider: Send + Sync {
 pub trait Notifier: Send + Sync {
     async fn send(&self, msg: Notification) -> Result<()>;
 }
+
+#[async_trait]
+pub trait CodeTracker: Send + Sync {
+    fn kind(&self) -> &'static str;
+    async fn test_connection(&self) -> Result<TrackerConnectionStatus>;
+    async fn scan_repo(&self, repo: &str) -> Result<TrackedRepoSnapshot>;
+    async fn list_branches(&self, repo: &str) -> Result<Vec<TrackedBranch>>;
+    async fn list_pull_requests(&self, repo: &str) -> Result<Vec<TrackedPullRequestSummary>>;
+    async fn delete_branch(&self, repo: &str, branch: &str) -> Result<()>;
+}
+
+#[async_trait]
+pub trait CodeWorker: Send + Sync {
+    fn kind(&self) -> &'static str;
+    async fn test_connection(&self) -> Result<WorkerConnectionStatus>;
+    async fn launch_issue(&self, req: &WorkerLaunchRequest) -> Result<WorkerLaunchResult>;
+    fn build_session_url(&self, environment_id: &str, thread_id: &str) -> Option<String>;
+}
 ```
+
+### Orchestration Code native (`CodeEngine`)
+- **`CodeTracker`** : implémenté par `GitHubCodeTracker` via `reqwest` natif (GraphQL + REST GitHub, zéro dépendance `gh` CLI).
+- **`CodeWorker`** : implémenté par `T3CodeWorker` (HTTP descriptor/projects/ws-ticket + Effect RPC WebSocket v2 via `tokio-tungstenite`).
+- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue`, `cleanup_branches` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
+- **`CronKind::Code`** : s'exécute in-process à 0 token LLM avec diagnostics via `tracing` uniquement, ouvre une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer ni nettoyer.
 
 ---
 
@@ -309,7 +334,8 @@ pub trait Notifier: Send + Sync {
 | | `memory_write` | Mise à jour ou patch ciblé avec budget de caractères ; chaque mutation crée une révision (`content_revisions`, `actor: "tool"`, `source: "requested"`, `session_id`/`run_id`). |
 | **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |
 | | `skill_manage` | Chat : uniquement sur demande explicite (`source: "requested"`, suppression après confirmation). Capture proactive asynchrone après la réponse via **skill reflection** détachée (outils `skill_view` + `skill_manage` en mode reflection : max 3 écritures, frontmatter/taille 64 Kio validés, secrets refusés, création d'une révision de contenu complète dans `state.db` à chaque mutation (`proactive`/`requested`, suppression enregistrée avec ses fichiers pour restauration), `create` refusé sur slug existant, jamais de suppression). La mémoire reste synchrone dans le process principal. |
-| **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs`. |
+| **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs` (`prompt`, `script` & `code`). |
+| **Code** | `code_issues` | Orchestration d'issues et nettoyage de branches (`list`, `run`, `launch`, `cleanup`). |
 | **Sessions** | `session_search` | Recherche FTS5 dans les anciennes sessions du profil. |
 | | `session_read` | Lecture des messages d'une session passée. |
 | **Config** | `config_read` | Lecture de la config (secrets masqués). |
@@ -331,8 +357,9 @@ pub trait Notifier: Send + Sync {
 - **`run_events`** : `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`.
 - **`attachments`** : `id`, `session_id`, `message_id`, `filename`, `mime_type`, `size_bytes`, `storage_name`, `sha256`, `created_at` (métadonnées des pièces jointes chat ; les octets résident dans `profiles/<slug>/uploads/<storage_name>` pour garder `messages`/`queued_messages` compacts).
 - **`tool_executions`** : `id`, `run_id`, `session_id`, `tool_call_id`, `tool_name`, `mcp_server`, `duration_ms`, `is_error`, `created_at` (agrégations latence & taux d'erreur pour `/api/v1/stats`).
-- **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script`), `payload_json`, `notify_policy`, `notifier_name`, `notify_group`, `hide_from_sessions`, `next_run_at`, `last_run_at`, `last_status`.
+- **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script` | `code`), `payload_json`, `notify_policy`, `notifier_name`, `notify_group`, `hide_from_sessions`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
+- **`code_issue_launches`** : `id`, `repo`, `issue_number`, `issue_title`, `issue_url`, `status`, `tier`, `model`, `t3_project`, `environment_id`, `thread_id`, `error`, `launched_at`, `last_human_comment_at`, `launch_count`, `updated_at` (`UNIQUE(repo, issue_number)` — historique de lancement et persistance `environment_id` + `thread_id` + `launch_count`, sans snapshot complet des issues).
 - **`secrets`** : `name`, `description`, `nonce`, `ciphertext`, `created_at`, `updated_at` (coffre AEAD `AES-256-GCM` intégré lorsque `tools.secrets.provider: builtin`, chiffré par `ZHERMEX_SECRETS_KEY` avec AAD lié au nom ; ou délégué à OpenBao KV v2 via `SecretProvider`).
 - **`content_revisions`** : `id`, `kind` (`memory` | `skill`), `target` (cible mémoire ou slug complet de skill), `action` (`created` | `updated` | `deleted` | `restored`), `actor` (`api` | `tool` | `restore`), `source` (`manual` | `requested` | `proactive` | `restore`), `session_id`, `run_id`, `snapshot_json` (fichiers encodés base64, y compris fichiers annexes et contenu supprimé), `size_bytes`, `files_count`, `created_at`. Rétention intégrée : les 50 révisions les plus récentes par `(kind, target)` sont conservées. Remplace l'ancien dossier plat `skills/.backups/`.
 
@@ -372,6 +399,7 @@ pub trait Notifier: Send + Sync {
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
 - **Versioning mémoire & skills** : `GET /api/v1/revisions?kind=...&target=...` · `GET /api/v1/revision-targets?kind=...` · `GET /api/v1/revisions/{id}` · `GET /api/v1/revisions/{id}/diff` · `POST /api/v1/revisions/{id}/restore` (restauration non destructive : crée une nouvelle révision `restored`)
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`
+- **Code** : `GET /api/v1/code/issues?repo=...` · `POST /api/v1/code/launch` · `POST /api/v1/code/run` · `POST /api/v1/code/cleanup` · `POST /api/v1/code/test` (visibilité pilotée par `code_enabled` sur `/auth/status`, `/auth/me` et `/config`)
 - **Config, Notifs & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `POST /api/v1/notify/test` · `GET/POST /api/v1/devices/apns` · `DELETE /api/v1/devices/apns/{token}` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
 
 ---
@@ -381,6 +409,6 @@ pub trait Notifier: Send + Sync {
 - **Runtime & Package Manager** : **Bun only** (`bun install`, `bun run dev`, `bun run build`).
 - **Stack** : Vite + React 19 + TypeScript + TanStack Router + TanStack Query + Tailwind CSS v4 + shadcn/ui.
 - **Authentification** : page Login (et Setup initial si 0 utilisateur) utilisant les cookies `HttpOnly`, transparente sur les reconnexions SSE.
-- **Vues** : Chat temps réel (streaming markdown via `streamdown`, coloration Shiki, diagrammes Mermaid via `pele`, formules LaTeX inline/bloc via `@streamdown/math` + `katex`, thinking, groupes de tool calls live repliés par défaut via `Trace`, cancel, images), **vue simplifiée centrée plein écran pour les sessions cron** (`prompt` & `script` produisant une sortie ou échouant, avec bascule discrète vers le thread complet), Recherche FTS5, Éditeur Mémoire/Soul avec historique de versions (diff + restauration), Skills avec historique et récupération des skills supprimés, Crons (logs & Run now), Config & Statut MCP.
-- **Client iOS (`mobile/`)** : App SwiftUI native iOS 26+ (`ZhermexCore` SPM + `MarkdownParser` streaming), avec rendu offline des diagrammes Mermaid (`pele`) et des formules LaTeX inline & bloc (`katex` + polices `.woff2` embarquées) via `WKWebView` dans `MermaidDiagramView` et `MathContentView` (ressources générées via `bun mobile/scripts/build-renderers.mjs`).
+- **Vues** : Chat temps réel (streaming markdown via `streamdown`, coloration Shiki, diagrammes Mermaid via `pele`, formules LaTeX inline/bloc via `@streamdown/math` + `katex`, thinking, groupes de tool calls live repliés par défaut via `Trace`, cancel, images), **vue simplifiée centrée plein écran pour les sessions cron** (`prompt`, `script` & `code` produisant une sortie ou échouant, avec bascule discrète vers le thread complet), écran dédié `/code` (masqué lorsque `code_enabled` est `false`), Recherche FTS5, Éditeur Mémoire/Soul avec historique de versions (diff + restauration), Skills avec historique et récupération des skills supprimés, Crons (logs & Run now), Config & Statut MCP.
+- **Client iOS (`mobile/`)** : App SwiftUI native iOS 26+ (`ZhermexCore` SPM + `MarkdownParser` streaming), avec onglet conditionnel `Code` (4e onglet, masqué quand les intégrations ou `code.repos` sont inactifs), rendu offline des diagrammes Mermaid (`pele`) et des formules LaTeX inline & bloc (`katex` + polices `.woff2` embarquées) via `WKWebView` dans `MermaidDiagramView` et `MathContentView` (ressources générées via `bun mobile/scripts/build-renderers.mjs`).
 - **Embed** : `bun run build` produit `web/dist`, embarqué dans `zhermex` via `rust-embed` avec SPA fallback sur `index.html`. En dev, `just dev` lance le serveur Rust + Vite HMR avec proxy `/api`.

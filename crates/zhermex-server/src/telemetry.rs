@@ -84,12 +84,44 @@ pub fn default_env_filter() -> EnvFilter {
         .unwrap_or_else(|_| EnvFilter::new("zhermex=info,tower_http=info"))
 }
 
+#[derive(Clone, Copy, Default)]
+enum LogWriter {
+    #[default]
+    Stdout,
+    Stderr,
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogWriter {
+    type Writer = Box<dyn std::io::Write + 'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        match self {
+            LogWriter::Stdout => Box::new(std::io::stdout()),
+            LogWriter::Stderr => Box::new(std::io::stderr()),
+        }
+    }
+}
+
 /// Initializes `tracing` with either `compact` or `json` output and an optional
 /// opt-in OpenTelemetry OTLP trace exporter (`http_protobuf` or `grpc`).
 ///
 /// When `otlp` is `None` or `enabled == false`, no OTel layer is registered
 /// (zero overhead).
 pub fn init_telemetry(format: LogFormat, otlp: Option<&OtlpConfig>) -> TelemetryGuard {
+    init_telemetry_with_writer(format, otlp, LogWriter::Stdout)
+}
+
+/// Same as [`init_telemetry`], but writes logs to `stderr` so CLI commands can
+/// keep `stdout` clean for machine-readable or markdown output.
+pub fn init_telemetry_stderr(format: LogFormat, otlp: Option<&OtlpConfig>) -> TelemetryGuard {
+    init_telemetry_with_writer(format, otlp, LogWriter::Stderr)
+}
+
+fn init_telemetry_with_writer(
+    format: LogFormat,
+    otlp: Option<&OtlpConfig>,
+    writer: LogWriter,
+) -> TelemetryGuard {
     let filter = default_env_filter();
 
     let (provider, otlp_warn) = match otlp {
@@ -107,6 +139,7 @@ pub fn init_telemetry(format: LogFormat, otlp: Option<&OtlpConfig>) -> Telemetry
                 .map(|p| tracing_opentelemetry::layer().with_tracer(p.tracer("zhermex")));
             let fmt_layer = tracing_subscriber::fmt::layer()
                 .with_target(false)
+                .with_writer(writer)
                 .compact();
             tracing_subscriber::registry()
                 .with(filter)
@@ -121,6 +154,7 @@ pub fn init_telemetry(format: LogFormat, otlp: Option<&OtlpConfig>) -> Telemetry
             let fmt_layer = tracing_subscriber::fmt::layer()
                 .with_target(true)
                 .with_ansi(false)
+                .with_writer(writer)
                 .json()
                 .flatten_event(true)
                 .with_current_span(true)

@@ -5,6 +5,7 @@ use std::time::Instant;
 use chrono::{Duration as ChronoDuration, Utc};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
+use zhermex_core::code::{CodeTracker, CodeWorker};
 use zhermex_core::config::{ProviderConfig, RetentionConfig};
 use zhermex_core::traits::LlmProvider;
 use zhermex_core::{GlobalConfig, HomeLayout, Result, ZhermexError};
@@ -35,6 +36,8 @@ pub struct AppState {
     profile_stores: Arc<RwLock<HashMap<String, ProfileStore>>>,
     provider_cache: Arc<RwLock<ProviderCache>>,
     provider_override: Option<Arc<dyn LlmProvider>>,
+    code_tracker_override: Option<Arc<dyn CodeTracker>>,
+    code_worker_override: Option<Arc<dyn CodeWorker>>,
     memory_reclaim: Option<fn()>,
 }
 
@@ -56,6 +59,8 @@ impl AppState {
             profile_stores: Arc::new(RwLock::new(HashMap::new())),
             provider_cache: Arc::new(RwLock::new(HashMap::new())),
             provider_override: None,
+            code_tracker_override: None,
+            code_worker_override: None,
             memory_reclaim: None,
         };
 
@@ -66,6 +71,23 @@ impl AppState {
     pub fn with_provider_override(mut self, provider: Arc<dyn LlmProvider>) -> Self {
         self.provider_override = Some(provider);
         self
+    }
+
+    pub fn with_code_overrides(
+        mut self,
+        tracker: Arc<dyn CodeTracker>,
+        worker: Arc<dyn CodeWorker>,
+    ) -> Self {
+        self.code_tracker_override = Some(tracker);
+        self.code_worker_override = Some(worker);
+        self
+    }
+
+    pub fn code_overrides(&self) -> Option<(Arc<dyn CodeTracker>, Arc<dyn CodeWorker>)> {
+        Some((
+            self.code_tracker_override.clone()?,
+            self.code_worker_override.clone()?,
+        ))
     }
 
     /// Registers an optional allocator-reclaim callback (e.g. `mi_collect(true)`)

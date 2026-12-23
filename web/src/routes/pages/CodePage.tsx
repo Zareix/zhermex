@@ -1,0 +1,769 @@
+import {
+  ArrowClockwiseIcon,
+  ArrowSquareOutIcon,
+  ChatCircleTextIcon,
+  CheckCircleIcon,
+  CheckIcon,
+  GitBranchIcon,
+  GitPullRequestIcon,
+  MinusCircleIcon,
+  PlayIcon,
+  ProhibitIcon,
+  RocketLaunchIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
+import { useMemo, useState } from "react"
+
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent } from "@/components/ui/card"
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty"
+import { Field, FieldLabel } from "@/components/ui/field"
+import {
+  ResponsiveDialog,
+  ResponsiveDialogBody,
+  ResponsiveDialogContent,
+  ResponsiveDialogDescription,
+  ResponsiveDialogFooter,
+  ResponsiveDialogHeader,
+  ResponsiveDialogTitle,
+} from "@/components/ui/responsive-dialog"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
+import {
+  ApiClientError,
+  type CodeCycleReport,
+  type CodeIssueStatus,
+  type CodeLaunchOutcome,
+  type EvaluatedIssue,
+  type TierPreference,
+  api,
+} from "@/lib/api"
+import { useAuthStatus } from "@/lib/useProfiles"
+
+const TIER_ITEMS: Record<TierPreference, string> = {
+  auto: "Auto (from issue labels)",
+  low: "Low tier",
+  high: "High tier",
+}
+
+function formatTimestamp(iso: string | null): string {
+  if (!iso) return "—"
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+  } catch {
+    return iso
+  }
+}
+
+const STATUS_META: Record<
+  CodeIssueStatus,
+  { label: string; textClass: string; iconClass: string }
+> = {
+  eligible: {
+    label: "Eligible",
+    textClass: "text-emerald-600 dark:text-emerald-400 font-medium",
+    iconClass: "text-emerald-600 dark:text-emerald-400",
+  },
+  relaunch_due: {
+    label: "Relaunch due",
+    textClass: "text-amber-600 dark:text-amber-400 font-medium",
+    iconClass: "text-amber-600 dark:text-amber-400",
+  },
+  launched: {
+    label: "Launched",
+    textClass: "text-sky-600 dark:text-sky-400 font-medium",
+    iconClass: "text-sky-600 dark:text-sky-400",
+  },
+  pr_open: {
+    label: "PR open",
+    textClass: "text-violet-600 dark:text-violet-400 font-medium",
+    iconClass: "text-violet-600 dark:text-violet-400",
+  },
+  failed: {
+    label: "Failed",
+    textClass: "text-destructive font-medium",
+    iconClass: "text-destructive",
+  },
+  skipped: {
+    label: "Skipped",
+    textClass: "text-muted-foreground",
+    iconClass: "text-muted-foreground",
+  },
+  blocked: {
+    label: "Blocked",
+    textClass: "text-muted-foreground",
+    iconClass: "text-muted-foreground",
+  },
+}
+
+function StatusIcon({ status }: { status: CodeIssueStatus }) {
+  const cls = `size-4 shrink-0 ${STATUS_META[status].iconClass}`
+  switch (status) {
+    case "eligible":
+      return <CheckCircleIcon className={cls} weight="fill" />
+    case "relaunch_due":
+      return <ArrowClockwiseIcon className={cls} />
+    case "launched":
+      return <RocketLaunchIcon className={cls} weight="fill" />
+    case "pr_open":
+      return <GitPullRequestIcon className={cls} />
+    case "failed":
+      return <WarningCircleIcon className={cls} weight="fill" />
+    case "skipped":
+      return <MinusCircleIcon className={cls} />
+    case "blocked":
+      return <ProhibitIcon className={cls} />
+  }
+}
+
+function IssueRow({
+  issue,
+  onLaunch,
+}: {
+  issue: EvaluatedIssue
+  onLaunch: (issue: EvaluatedIssue) => void
+}) {
+  const isMuted = issue.status === "skipped" || issue.status === "blocked"
+  const meta = STATUS_META[issue.status]
+  const reasonParts: string[] = []
+  if (issue.status_reason) reasonParts.push(issue.status_reason)
+  if (issue.blocked_by.length > 0) {
+    reasonParts.push(`Blocked by ${issue.blocked_by.map((n) => `#${n}`).join(", ")}`)
+  }
+  const reasonText = reasonParts.join(" · ")
+
+  return (
+    <div className="px-4 py-3 transition-colors hover:bg-muted/30">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <div className="pt-0.5">
+            <StatusIcon status={issue.status} />
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <a
+                href={issue.url}
+                target="_blank"
+                rel="noreferrer"
+                className={`text-sm font-medium hover:text-primary hover:underline ${
+                  isMuted ? "text-muted-foreground" : "text-foreground"
+                }`}
+              >
+                {issue.title}
+              </a>
+              <span className="font-mono text-xs text-muted-foreground">#{issue.number}</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+              <span className={meta.textClass}>{meta.label}</span>
+              {isMuted && reasonText && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{reasonText}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>by {issue.author}</span>
+              {issue.human_comments_count > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <ChatCircleTextIcon className="size-3.5" />
+                    <span>{issue.human_comments_count}</span>
+                  </span>
+                </>
+              )}
+              {issue.open_pr_url && issue.open_pr_number != null && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={issue.open_pr_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 font-medium text-violet-600 hover:underline dark:text-violet-400"
+                  >
+                    <span>PR #{issue.open_pr_number}</span>
+                    <ArrowSquareOutIcon className="size-3" />
+                  </a>
+                </>
+              )}
+              {issue.thread_url && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={issue.thread_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+                  >
+                    <span>Thread</span>
+                    <ArrowSquareOutIcon className="size-3" />
+                  </a>
+                </>
+              )}
+              {issue.launched_at && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Launched {formatTimestamp(issue.launched_at)}
+                    {issue.launch_count > 1 ? ` ×${issue.launch_count}` : ""}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            title={issue.model}
+            className={
+              issue.tier === "high"
+                ? "inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                : "inline-flex items-center rounded-md border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+            }
+          >
+            {issue.tier === "high" ? "High" : "Low"}
+          </span>
+          <Button type="button" variant="outline" size="xs" onClick={() => onLaunch(issue)}>
+            <RocketLaunchIcon className="size-3.5" />
+            <span>Launch</span>
+          </Button>
+        </div>
+      </div>
+
+      {issue.last_error && (
+        <div className="mt-2 ml-6.5 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+          <WarningCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{issue.last_error}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function LaunchIssueDialog({
+  issue,
+  open,
+  onOpenChange,
+  onLaunched,
+}: {
+  issue: EvaluatedIssue | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onLaunched: (outcome: CodeLaunchOutcome) => void
+}) {
+  const queryClient = useQueryClient()
+  const [tier, setTier] = useState<TierPreference>("auto")
+  const [confirmPrOpen, setConfirmPrOpen] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  const hasOpenPr = issue != null && (issue.status === "pr_open" || issue.open_pr_number != null)
+
+  function resetAndClose() {
+    setTier("auto")
+    setConfirmPrOpen(false)
+    setErrorMsg(null)
+    onOpenChange(false)
+  }
+
+  const launchMutation = useMutation({
+    mutationFn: () => {
+      if (!issue) throw new Error("No issue selected")
+      return api.launchCodeIssue({
+        repo: issue.repo,
+        issue_number: issue.number,
+        tier,
+        force: hasOpenPr ? true : undefined,
+      })
+    },
+    onSuccess: (outcome) => {
+      resetAndClose()
+      queryClient.invalidateQueries({ queryKey: ["code-issues"] })
+      onLaunched(outcome)
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to launch issue")
+    },
+  })
+
+  return (
+    <ResponsiveDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          resetAndClose()
+        } else {
+          onOpenChange(true)
+        }
+      }}
+    >
+      <ResponsiveDialogContent className="sm:max-w-lg">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>Launch Code Thread</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
+            {issue ? `${issue.repo}#${issue.number} · ${issue.t3_project}` : ""}
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
+
+        {issue && (
+          <ResponsiveDialogBody className="space-y-4">
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/25 p-3 text-xs">
+              <p className="text-sm font-medium text-foreground">{issue.title}</p>
+              <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  detected tier:{issue.tier}
+                </Badge>
+                <span className="font-mono text-[11px]">{issue.model}</span>
+              </div>
+            </div>
+
+            {hasOpenPr && (
+              <Alert variant="destructive">
+                <WarningCircleIcon className="size-4" />
+                <AlertDescription className="space-y-2 text-xs">
+                  <p>
+                    PR {issue.open_pr_number != null ? `#${issue.open_pr_number}` : ""} is already
+                    open for this issue. Launching another run may create duplicate work.
+                  </p>
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={confirmPrOpen}
+                      onChange={(e) => setConfirmPrOpen(e.target.checked)}
+                      className="size-4 rounded border-border accent-primary"
+                    />
+                    <span>
+                      I confirm launching a new run even though PR{" "}
+                      {issue.open_pr_number != null ? `#${issue.open_pr_number}` : ""} is open
+                    </span>
+                  </label>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <Field>
+              <FieldLabel htmlFor="launch-tier">Tier override</FieldLabel>
+              <Select
+                value={tier}
+                items={TIER_ITEMS}
+                onValueChange={(val) => val && setTier(val as TierPreference)}
+              >
+                <SelectTrigger id="launch-tier" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">Auto (from issue labels)</SelectItem>
+                  <SelectItem value="low">Low tier</SelectItem>
+                  <SelectItem value="high">High tier</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+
+            {errorMsg && (
+              <Alert variant="destructive">
+                <WarningCircleIcon className="size-4" />
+                <AlertDescription>{errorMsg}</AlertDescription>
+              </Alert>
+            )}
+          </ResponsiveDialogBody>
+        )}
+
+        <ResponsiveDialogFooter>
+          <Button type="button" variant="outline" onClick={resetAndClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={launchMutation.isPending || (hasOpenPr && !confirmPrOpen)}
+            onClick={() => launchMutation.mutate()}
+          >
+            <RocketLaunchIcon className="size-4" />
+            <span>{launchMutation.isPending ? "Launching..." : "Launch thread"}</span>
+          </Button>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  )
+}
+
+export function CodePage() {
+  const queryClient = useQueryClient()
+  const authQuery = useAuthStatus()
+  const codeEnabled = Boolean(authQuery.data?.code_enabled)
+
+  const [repoFilter, setRepoFilter] = useState<string>("__all__")
+  const [showIgnored, setShowIgnored] = useState(false)
+  const [selectedIssue, setSelectedIssue] = useState<EvaluatedIssue | null>(null)
+  const [launchOutcome, setLaunchOutcome] = useState<CodeLaunchOutcome | null>(null)
+  const [cycleReport, setCycleReport] = useState<CodeCycleReport | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const issuesQuery = useQuery({
+    queryKey: ["code-issues"],
+    queryFn: () => api.listCodeIssues(),
+    enabled: codeEnabled,
+  })
+
+  const runCycleMutation = useMutation({
+    mutationFn: () => api.runCodeCycle(repoFilter === "__all__" ? undefined : { repo: repoFilter }),
+    onSuccess: (report) => {
+      setActionError(null)
+      setLaunchOutcome(null)
+      setCycleReport(report)
+      queryClient.invalidateQueries({ queryKey: ["code-issues"] })
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiClientError ? err.message : "Failed to run code cycle")
+    },
+  })
+
+  const issues = issuesQuery.data?.issues ?? []
+  const uniqueRepos = useMemo(() => Array.from(new Set(issues.map((i) => i.repo))).sort(), [issues])
+  const repoItems = useMemo(
+    () => ({
+      __all__: "All repositories",
+      ...Object.fromEntries(uniqueRepos.map((r) => [r, r])),
+    }),
+    [uniqueRepos],
+  )
+
+  const repoFilteredIssues = useMemo(
+    () => (repoFilter === "__all__" ? issues : issues.filter((i) => i.repo === repoFilter)),
+    [issues, repoFilter],
+  )
+
+  const activeIssues = useMemo(
+    () => repoFilteredIssues.filter((i) => i.status !== "skipped" && i.status !== "blocked"),
+    [repoFilteredIssues],
+  )
+  const activeCount = activeIssues.length
+  const ignoredCount = repoFilteredIssues.length - activeCount
+
+  const visibleIssues = useMemo(
+    () => (showIgnored ? repoFilteredIssues : activeIssues),
+    [repoFilteredIssues, activeIssues, showIgnored],
+  )
+
+  const groupedIssues = useMemo(() => {
+    const groups = new Map<string, EvaluatedIssue[]>()
+    for (const issue of visibleIssues) {
+      const list = groups.get(issue.repo)
+      if (list) list.push(issue)
+      else groups.set(issue.repo, [issue])
+    }
+    return Array.from(groups.entries())
+  }, [visibleIssues])
+
+  if (!authQuery.isLoading && !codeEnabled) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
+        <div className="mx-auto max-w-4xl">
+          <Card>
+            <CardContent className="py-10">
+              <Empty className="border-0">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <GitBranchIcon className="size-5" />
+                  </EmptyMedia>
+                  <EmptyTitle>Code orchestration is not configured</EmptyTitle>
+                  <EmptyDescription>
+                    Configure T3 Code and GitHub credentials in Integrations, and add at least one
+                    repository in your profile&rsquo;s Code settings.
+                  </EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                  <Button render={<Link to="/settings/$tab" params={{ tab: "integrations" }} />}>
+                    Open Integrations settings
+                  </Button>
+                </EmptyContent>
+              </Empty>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
+      <div className="mx-auto max-w-4xl space-y-4">
+        {/* Header */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h1 className="text-lg font-semibold tracking-tight md:text-xl">Code</h1>
+              <p className="text-xs text-muted-foreground">
+                {issuesQuery.data
+                  ? `Last scanned ${formatTimestamp(issuesQuery.data.scanned_at)}`
+                  : "GitHub issue orchestration via T3 Code"}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(uniqueRepos.length > 1 || repoFilter !== "__all__") && (
+                <Select
+                  value={repoFilter}
+                  items={repoItems}
+                  onValueChange={(val) => val && setRepoFilter(val)}
+                >
+                  <SelectTrigger className="w-44 text-base md:text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__all__">All repositories</SelectItem>
+                    {uniqueRepos.map((repo) => (
+                      <SelectItem key={repo} value={repo}>
+                        {repo}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                aria-label="Refresh"
+                disabled={issuesQuery.isFetching}
+                onClick={() => issuesQuery.refetch()}
+              >
+                <ArrowClockwiseIcon
+                  className={`size-4 ${issuesQuery.isFetching ? "animate-spin" : ""}`}
+                />
+              </Button>
+
+              <Button
+                type="button"
+                size="sm"
+                disabled={runCycleMutation.isPending}
+                onClick={() => runCycleMutation.mutate()}
+              >
+                <PlayIcon className="size-4" weight="fill" />
+                <span>{runCycleMutation.isPending ? "Running..." : "Run auto"}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5">
+            <button
+              type="button"
+              onClick={() => setShowIgnored(false)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                !showIgnored
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Active ({activeCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowIgnored(true)}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                showIgnored
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              All ({repoFilteredIssues.length})
+            </button>
+          </div>
+        </div>
+
+        {/* Errors & Outcome Banners */}
+        {actionError && (
+          <Alert variant="destructive">
+            <WarningCircleIcon className="size-4" />
+            <AlertDescription>{actionError}</AlertDescription>
+          </Alert>
+        )}
+
+        {issuesQuery.isError && (
+          <Alert variant="destructive">
+            <WarningCircleIcon className="size-4" />
+            <AlertDescription>
+              {issuesQuery.error instanceof ApiClientError
+                ? issuesQuery.error.message
+                : "Failed to scan repositories"}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {issuesQuery.data && issuesQuery.data.repo_errors.length > 0 && (
+          <Alert variant="destructive">
+            <WarningCircleIcon className="size-4" />
+            <AlertDescription className="space-y-1 text-xs">
+              {issuesQuery.data.repo_errors.map((err, i) => (
+                <p key={i}>{err}</p>
+              ))}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {launchOutcome && (
+          <Alert>
+            <CheckIcon className="size-4" />
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                Launched{" "}
+                <strong>
+                  {launchOutcome.repo}#{launchOutcome.issue_number}
+                </strong>{" "}
+                ({launchOutcome.tier}, {launchOutcome.model})
+              </span>
+              {launchOutcome.thread_url && (
+                <a
+                  href={launchOutcome.thread_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                >
+                  <span>Open thread</span>
+                  <ArrowSquareOutIcon className="size-3.5" />
+                </a>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {cycleReport && (
+          <Alert>
+            <CheckIcon className="size-4" />
+            <AlertDescription className="space-y-1.5 text-xs">
+              <p>
+                Cycle complete: scanned <strong>{cycleReport.scanned_repos}</strong> repo(s),
+                launched <strong>{cycleReport.launched.length}</strong> issue(s),{" "}
+                <strong>{cycleReport.remaining_eligible.length}</strong> remaining eligible.
+                {cycleReport.cleanup
+                  ? ` Cleanup (${cycleReport.cleanup.mode}): ${cycleReport.cleanup.deleted_count} deleted, ${cycleReport.cleanup.would_delete_count} would delete.`
+                  : ""}
+              </p>
+              {cycleReport.launched.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {cycleReport.launched.map((item) => (
+                    <span
+                      key={`${item.repo}#${item.issue_number}`}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px]"
+                    >
+                      <span>
+                        {item.repo}#{item.issue_number}
+                      </span>
+                      {item.thread_url && (
+                        <a
+                          href={item.thread_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-primary hover:underline"
+                        >
+                          <ArrowSquareOutIcon className="size-3" />
+                        </a>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Issue List */}
+        {issuesQuery.isLoading ? (
+          <div className="space-y-3">
+            <Skeleton className="h-24 w-full rounded-xl" />
+            <Skeleton className="h-24 w-full rounded-xl" />
+            <Skeleton className="h-24 w-full rounded-xl" />
+          </div>
+        ) : visibleIssues.length === 0 ? (
+          <Card>
+            <CardContent className="py-10">
+              <Empty className="border-0">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <GitBranchIcon className="size-5" />
+                  </EmptyMedia>
+                  <EmptyTitle>No issues to show</EmptyTitle>
+                  <EmptyDescription>
+                    {repoFilteredIssues.length > 0
+                      ? "All scanned issues are currently skipped or blocked."
+                      : "No open issues found across your configured repositories."}
+                  </EmptyDescription>
+                </EmptyHeader>
+                {repoFilteredIssues.length > 0 && (
+                  <EmptyContent>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowIgnored(true)}
+                    >
+                      Show ignored ({ignoredCount})
+                    </Button>
+                  </EmptyContent>
+                )}
+              </Empty>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-5">
+            {groupedIssues.map(([repo, repoIssues]) => (
+              <section key={repo} className="space-y-2">
+                <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+                  <GitBranchIcon className="size-3.5" />
+                  <span className="font-mono text-foreground/80">{repo}</span>
+                  <span className="text-muted-foreground/70">({repoIssues.length})</span>
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                  {repoIssues.map((issue) => (
+                    <IssueRow
+                      key={`${issue.repo}#${issue.number}`}
+                      issue={issue}
+                      onLaunch={(item) => setSelectedIssue(item)}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+
+        <LaunchIssueDialog
+          key={selectedIssue ? `${selectedIssue.repo}#${selectedIssue.number}` : "none"}
+          issue={selectedIssue}
+          open={selectedIssue !== null}
+          onOpenChange={(open) => {
+            if (!open) setSelectedIssue(null)
+          }}
+          onLaunched={(outcome) => {
+            setCycleReport(null)
+            setLaunchOutcome(outcome)
+          }}
+        />
+      </div>
+    </div>
+  )
+}

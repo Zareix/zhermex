@@ -51,6 +51,7 @@ export interface AuthStatusResponse {
   authenticated: boolean
   user: UserRecord | null
   active_profile: ProfileRecord | null
+  code_enabled?: boolean
 }
 
 export interface AuthSuccessResponse {
@@ -417,6 +418,22 @@ export const DEFAULT_STORAGE_CONFIG: StorageConfig = {
   },
 }
 
+export interface T3CodeIntegrationConfig {
+  url: string
+  public_url: string
+  thread_url_template?: string | null
+  token: string
+}
+
+export interface GitHubIntegrationConfig {
+  token: string
+}
+
+export interface IntegrationsConfig {
+  t3_code: T3CodeIntegrationConfig
+  github: GitHubIntegrationConfig
+}
+
 export interface GlobalConfig {
   server: ServerConfig
   providers: Record<string, ProviderConfig>
@@ -424,6 +441,7 @@ export interface GlobalConfig {
   observability: ObservabilityConfig
   uploads?: UploadsConfig
   storage?: StorageConfig
+  integrations?: IntegrationsConfig
 }
 
 export interface UsageTotals {
@@ -612,6 +630,31 @@ export interface McpServerConfig {
   enabled: boolean
 }
 
+export interface CodeRepoConfig {
+  repo: string
+  t3_project: string
+  base_ref?: string | null
+}
+
+export type CodeCleanupMode = "off" | "dry_run" | "apply"
+
+export interface CodeProfileConfig {
+  repos: CodeRepoConfig[]
+  max_per_run: number
+  retry_after_days: number
+  skip_labels: string[]
+  tier_high_label: string
+  tier_low_label: string
+  models: {
+    high: string
+    low: string
+  }
+  cleanup: {
+    mode: CodeCleanupMode
+    orphan_after_days: number
+  }
+}
+
 export interface ProfileConfig {
   model: ModelConfig
   vision_model: ModelConfig | null
@@ -648,6 +691,7 @@ export interface ProfileConfig {
     on_long_run_secs: number | null
     on_cron_failure: boolean
   }
+  code?: CodeProfileConfig
 }
 
 export interface ConfigResponse {
@@ -657,6 +701,7 @@ export interface ConfigResponse {
   global_yaml: string
   providers: string[]
   notifiers: string[]
+  code_enabled?: boolean
 }
 
 export interface ProviderModelInfo {
@@ -696,7 +741,7 @@ export interface McpServerStatus {
   error: string | null
 }
 
-export type CronKind = "prompt" | "script"
+export type CronKind = "prompt" | "script" | "code"
 export type CronNotifyPolicy = "never" | "on_error" | "on_output" | "always"
 
 export type CronPayload =
@@ -712,6 +757,117 @@ export type CronPayload =
       command: string
       cwd: string | null
     }
+  | {
+      kind: "code"
+      dry_run?: boolean
+      no_cleanup?: boolean
+      max_per_run?: number | null
+    }
+
+export type CodeTier = "low" | "high"
+export type TierPreference = "auto" | "low" | "high"
+export type CodeIssueStatus =
+  | "eligible"
+  | "relaunch_due"
+  | "launched"
+  | "pr_open"
+  | "failed"
+  | "skipped"
+  | "blocked"
+
+export interface EvaluatedIssue {
+  repo: string
+  t3_project: string
+  base_ref: string
+  number: number
+  title: string
+  url: string
+  author: string
+  labels: string[]
+  status: CodeIssueStatus
+  status_reason: string | null
+  tier: CodeTier
+  model: string
+  human_comments_count: number
+  last_human_comment_author: string | null
+  last_human_comment_at: string | null
+  open_pr_number: number | null
+  open_pr_url: string | null
+  blocked_by: number[]
+  launched_at: string | null
+  launch_count: number
+  environment_id: string | null
+  thread_id: string | null
+  thread_url: string | null
+  last_error: string | null
+  is_relaunch: boolean
+}
+
+export interface CodeIssuesResponse {
+  issues: EvaluatedIssue[]
+  repo_errors: string[]
+  scanned_at: string
+}
+
+export interface CodeLaunchOutcome {
+  repo: string
+  issue_number: number
+  issue_title: string
+  issue_url: string
+  t3_project: string
+  tier: CodeTier
+  model: string
+  dry_run: boolean
+  is_relaunch: boolean
+  human_comments_count: number
+  status: string
+  environment_id: string | null
+  thread_id: string | null
+  thread_url: string | null
+  error: string | null
+}
+
+export type BranchCleanupAction = "deleted" | "would_delete" | "error"
+
+export interface BranchCleanupEntry {
+  repo: string
+  branch: string
+  reason: string
+  action: BranchCleanupAction
+  error: string | null
+}
+
+export interface CleanupReport {
+  mode: string
+  dry_run: boolean
+  deleted_count: number
+  would_delete_count: number
+  error_count: number
+  entries: BranchCleanupEntry[]
+}
+
+export interface CodeCycleReport {
+  dry_run: boolean
+  scanned_repos: number
+  launched: CodeLaunchOutcome[]
+  remaining_eligible: EvaluatedIssue[]
+  repo_errors: string[]
+  cleanup: CleanupReport | null
+  markdown: string
+}
+
+export interface CodeConnectionStatus {
+  ok: boolean
+  kind: string
+  identity?: string | null
+  detail?: string | null
+  error?: string | null
+}
+
+export interface CodeTestResult {
+  tracker: CodeConnectionStatus
+  worker: CodeConnectionStatus
+}
 
 export interface CronRecord {
   id: string
@@ -1138,5 +1294,44 @@ export const api = {
   runCronNow: (id: string) =>
     request<{ triggered: boolean; cron_id: string }>(`/crons/${encodeURIComponent(id)}/run`, {
       method: "POST",
+    }),
+  listCodeIssues: (repo?: string) => {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : ""
+    return request<CodeIssuesResponse>(`/code/issues${qs}`)
+  },
+  launchCodeIssue: (body: {
+    repo: string
+    issue_number: number
+    tier?: TierPreference
+    force?: boolean
+    dry_run?: boolean
+  }) =>
+    request<CodeLaunchOutcome>("/code/launch", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  runCodeCycle: (body?: {
+    dry_run?: boolean
+    no_cleanup?: boolean
+    max_per_run?: number
+    repo?: string
+    tier?: TierPreference
+  }) =>
+    request<CodeCycleReport>("/code/run", {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+  cleanupCodeBranches: (body?: { dry_run?: boolean; repo?: string }) =>
+    request<CleanupReport>("/code/cleanup", {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+  testCodeConnections: (body?: {
+    t3_code?: T3CodeIntegrationConfig
+    github?: GitHubIntegrationConfig
+  }) =>
+    request<CodeTestResult>("/code/test", {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
     }),
 }

@@ -1,8 +1,8 @@
 # Configuration Zhermex (`config.yaml` & `profile.yaml`)
 
 Zhermex sépare la configuration en deux niveaux :
-- **`$ZHERMEX_HOME/config.yaml`** : serveur HTTP, providers LLM partagés, notifiers (iOS APNs natif & webhooks Bark/ntfy).
-- **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** : overrides propres au profil (modèle, modèle vision, budgets de contexte, variables d'env, outils, serveurs MCP, notifications).
+- **`$ZHERMEX_HOME/config.yaml`** : serveur HTTP, providers LLM partagés, notifiers (iOS APNs natif & webhooks Bark/ntfy), intégrations globales (`integrations.t3_code`, `integrations.github`).
+- **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** : overrides propres au profil (modèle, modèle vision, budgets de contexte, variables d'env, outils, serveurs MCP, orchestration `code`, notifications).
 
 ## Variables d'environnement & Secrets
 
@@ -14,7 +14,7 @@ Zhermex sépare la configuration en deux niveaux :
 - `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_AUTH` / `OTEL_SERVICE_NAME` : utilisables via interpolation `${...}` (ou en fallback direct pour l'endpoint/service) lorsque `observability.otlp.enabled: true`.
 - `ZHERMEX_ADMIN_USER` / `ZHERMEX_ADMIN_PASSWORD` : création automatique du premier compte admin si `global.db` est vide.
 - `ZHERMEX_SECRETS_KEY` : clé maître pour le coffre chiffré AES-256-GCM intégré (`tools.secrets.provider: builtin`), utilisée en fallback de `tools.secrets.key`.
-- **Interpolation `${VAR_NAME}` & `${SECRET:name}`** : `${VAR_NAME}` est résolue depuis l'environnement au runtime ; `${SECRET:name}` est résolue depuis le `SecretProvider` du profil (`builtin` ou `openbao`) dans `profile.env`, `mcp_servers` (`url`, `headers`, `env`), `tools.web_fetch`, `tools.web_search`, `crons`, ainsi que les `providers` et `notifiers` utilisés par le profil. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}` et `${SECRET:name}`.
+- **Interpolation `${VAR_NAME}` & `${SECRET:name}`** : `${VAR_NAME}` est résolue depuis l'environnement au runtime (ex : `${T3CODE_TOKEN}`, `${GITHUB_TOKEN}`) ; `${SECRET:name}` est résolue depuis le `SecretProvider` du profil (`builtin` ou `openbao`) dans `profile.env`, `mcp_servers` (`url`, `headers`, `env`), `tools.web_fetch`, `tools.web_search`, `crons`, `integrations` (`integrations.t3_code.token`, `integrations.github.token`), ainsi que les `providers` et `notifiers` utilisés par le profil. Ne jamais écrire de secret en clair dans le YAML ; `config_read` masque automatiquement les secrets littéraux tout en préservant les références `${VAR_NAME}` et `${SECRET:name}`.
 - **Variable spéciale `${SESSION_ID}`** : disponible dans `providers.<name>.default_headers` (injectée aussi automatiquement en `x-opencode-session` pour les endpoints `opencode.ai`).
 
 ## Exemple `config.yaml` (avec OpenCode Go + Bark)
@@ -95,6 +95,15 @@ observability:
     "anthropic/claude-sonnet-4":
       input_per_million_usd: 3.0
       output_per_million_usd: 15.0
+
+integrations:
+  t3_code:
+    url: "http://127.0.0.1:3773"             # URL interne HTTP/RPC du worker T3 Code (supporte ${ENV_VAR})
+    public_url: "https://app.t3.codes"       # défaut : https://app.t3.codes (liens cliquables)
+    # thread_url_template: "{public_url}/threads/{environment_id}/{thread_id}" # optionnel
+    token: "${T3CODE_TOKEN}"                 # supporte ${ENV_VAR} et ${SECRET:...}
+  github:
+    token: "${GITHUB_TOKEN}"                 # supporte ${ENV_VAR} et ${SECRET:...}
 ```
 
 - **Prompt caching (`providers.<name>.prompt_caching`)** : `auto` (défaut) n'émet `prompt_cache_key` que pour les endpoints OpenAI/OpenRouter/OpenCode/Anthropic connus et les breakpoints `cache_control: {"type": "ephemeral"}` que pour OpenRouter/Anthropic ; `enabled` force l'émission, `disabled` la désactive. Les endpoints locaux/stricts ne reçoivent aucun champ inconnu en mode `auto`.
@@ -124,11 +133,30 @@ tools:
     mount: "secret"            # mount KV v2 OpenBao (défaut: "secret")
     path_prefix: ""            # préfixe d'isolation par profil (ex: "zhermex/default")
     namespace: null            # header X-Vault-Namespace optionnel
+
+code:
+  repos:
+    - repo: "owner/my-repo"
+      t3_project: "my-repo"
+      # base_ref: "origin/main" # optionnel (défaut : origin/<defaultBranchRef>)
+  max_per_run: 2               # nombre max d'issues lancées automatiquement par cycle
+  retry_after_days: 7          # délai avant relance sans nouveau commentaire humain
+  skip_labels: ["draft", "renovate", "dependencies", "question", "wontfix", "blocked", "needs-info", "invalid", "duplicate"]
+  tier_high_label: "tier:high"
+  tier_low_label: "tier:low"
+  models:
+    high: "antigravity:gemini-4-neon"
+    low: "opencode:opencode-go/deepseek-v4.1-flash"
+  cleanup:
+    mode: dry_run              # off | dry_run (défaut) | apply
+    orphan_after_days: 7
 ```
 
 ## Backups automatiques & Validation
 
-L'UI `/settings` affiche d'abord les sections **Global** (`/settings/providers`, `notifiers`, `server`, `observability`, `tokens`, `global-yaml`), suivies d'un accordéon repliable de tous les **Profiles** (`/settings/profile`, `web`, `mcp`, `secrets`, `profile-yaml`, éditables directement via `X-Zhermex-Profile` sans changer le profil de chat actif ; redirection des anciens liens `/settings/global` et `/settings/yaml`).
+L'UI `/settings` affiche d'abord les sections **Global** (`/settings/providers`, `notifiers`, `integrations` avec bouton **Test connection**, `server`, `observability`, `tokens`, `global-yaml`), suivies d'un accordéon repliable de tous les **Profiles** (`/settings/profile`, `web`, `mcp`, `secrets`, `code`, `profile-yaml`, éditables directement via `X-Zhermex-Profile` sans changer le profil de chat actif ; redirection des anciens liens `/settings/global` et `/settings/yaml`).
+
+La surface Code (`/code` sur Web, onglet `Code` sur iOS) n'est visible que lorsque `code_enabled` vaut `true` (`integrations.t3_code` + `integrations.github` configurés ET au moins un dépôt dans `profile.code.repos`).
 
 Toute modification via l'UI (`/settings`) ou via l'outil agent `config_patch` :
 1. valide le YAML contre les schémas Rust (`GlobalConfig` / `ProfileConfig`),

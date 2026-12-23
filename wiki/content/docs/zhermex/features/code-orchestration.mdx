@@ -1,0 +1,93 @@
+---
+title: Code Orchestration
+description: Native 0-token orchestration of GitHub issues and T3 Code coding threads across Crons, CLI, Agent Tools, Webapp, and iOS.
+icon: GitPullRequest
+---
+
+Zhermex includes a native **Code Orchestration** pipeline (`CodeEngine`) that scans your GitHub repositories via native GraphQL/REST (`GitHubCodeTracker`, zero `gh` CLI dependency), evaluates open issues, launches coding threads on **T3 Code** (`T3CodeWorker`), persists launch history in SQLite (`code_issue_launches`), and optionally cleans up stale remote branches.
+
+The same `CodeEngine` powers **`CronKind::Code`**, the **`zhermex code`** CLI, the **`code_issues`** agent tool, the **`/api/v1/code/*`** REST API, the **`/code`** webapp view, and the conditional **`Code`** iOS tab.
+
+## Setup (Global Integrations + Profile Repositories)
+
+Code orchestration requires both global credentials and at least one repository configured on the active profile (`code_enabled` becomes `true`):
+
+1. **Global Integrations (`config.yaml` → `integrations`)** — configure in `/settings` under **Global → Integrations** (includes a **Test connection** button) or in `config.yaml`:
+
+```yaml title="$ZHERMEX_HOME/config.yaml"
+integrations:
+  t3_code:
+    url: 'http://127.0.0.1:3773'
+    public_url: 'https://app.t3.codes' # default clickable thread base URL
+    # thread_url_template: '{public_url}/threads/{environment_id}/{thread_id}'
+    token: '${T3CODE_TOKEN}' # supports ${ENV_VAR} and ${SECRET:...}
+  github:
+    token: '${GITHUB_TOKEN}' # supports ${ENV_VAR} and ${SECRET:...}
+```
+
+2. **Profile Repositories (`profile.yaml` → `code`)** — configure in `/settings` under **Profiles → Code** or in `profile.yaml`:
+
+```yaml title="$ZHERMEX_HOME/profiles/default/profile.yaml"
+code:
+  repos:
+    - repo: 'owner/my-repo'
+      t3_project: 'my-repo'
+      # base_ref: 'origin/main' # defaults to origin/<defaultBranchRef>
+  max_per_run: 2
+  retry_after_days: 7
+  skip_labels:
+    [
+      'draft',
+      'renovate',
+      'dependencies',
+      'question',
+      'wontfix',
+      'blocked',
+      'needs-info',
+      'invalid',
+      'duplicate',
+    ]
+  tier_high_label: 'tier:high'
+  tier_low_label: 'tier:low'
+  models:
+    high: 'antigravity:gemini-4-neon'
+    low: 'opencode:opencode-go/deepseek-v4.1-flash'
+  cleanup:
+    mode: dry_run # off | dry_run | apply
+    orphan_after_days: 7
+```
+
+## Automatic Selection Rules
+
+When running an automated cycle (`run_cycle`), `CodeEngine` evaluates every open issue in `code.repos`:
+
+- **Open PR check**: issues already linked to an open pull request are marked `pr_open` and skipped.
+- **Bot & Renovate exclusion**: issues authored by bots (`author_is_bot`) and Renovate "Dependency Dashboard" issues (`is_renovate_dependency_dashboard`) are unconditionally marked `skipped`.
+- **Skip labels**: issues carrying any label in `skip_labels` are marked `skipped`.
+- **Dependency blockers**: issues with still-open `blockedBy` references are marked `blocked`.
+- **Retry cooldown**: previously launched issues are held in `launched` status for `retry_after_days` (default `7` days).
+- **Immediate relaunch on human comment**: if a newer non-bot comment (`last_human_comment_at`) arrives after the last launch, the issue transitions to `relaunch_due` and bypasses the cooldown.
+- **Tier precedence & round-robin**: when an issue carries both `tier:low` and `tier:high`, **`tier:low` takes precedence** for model selection (`models.low` vs `models.high`). Eligible issues are selected **round-robin** across configured repositories in scan order (not sorted by tier) up to `max_per_run` (default `2`).
+
+## Manual Launch & Open PR Guard
+
+You can launch any single issue manually from the `/code` UI, the iOS **Code** tab, `code_issues` (`action: "launch"`), or `POST /api/v1/code/launch`:
+
+- **Tier override**: choose `auto` (from issue labels), `low`, or `high` to pick between `models.low` and `models.high`.
+- **Dry run**: simulate the launch without creating a T3 Code thread or recording a launch row (available via CLI, `code_issues`, and `POST /api/v1/code/launch`).
+- **Open PR confirmation**: if the issue already has an open PR, `POST /api/v1/code/launch` returns `409 Conflict` unless `force: true` is passed (prompting for explicit confirmation in the Webapp and iOS UIs).
+
+## Opt-in Branch Cleanup
+
+`CodeEngine` can clean up stale remote branches (`t3/*` and `screenshots/pr-<N>`) after merged/closed PRs or orphan timeouts (`orphan_after_days`, default `7`):
+
+- **`off`**: disables branch cleanup.
+- **`dry_run`** _(default)_: reports candidate branches (`would_delete`) without deleting anything on GitHub.
+- **`apply`**: deletes qualifying remote branches via the GitHub API (`delete_branch`).
+
+## Daily Cron, CLI, Agent Tool & UI Surfaces
+
+- **Daily `CronKind::Code` workflow**: schedule a `kind: "code"` cron (e.g. `0 9 * * *`) with optional `dry_run`, `no_cleanup`, and `max_per_run` overrides. It runs **in-process with 0 LLM tokens** (`tracing`-only diagnostics), opens a simplified cron session when actions occur, and stays silent under `on_output` when there is nothing to launch or clean up.
+- **CLI**: `zhermex code` exposes the same `CodeEngine` operations directly from the terminal (including `--cleanup-only` for standalone branch cleanup and `--dry-run` on manual launches).
+- **Agent tool (`code_issues`)**: lets the conversational agent inspect issues (`list`), run a cycle (`run`), launch a specific issue (`launch`, with optional `dry_run`), or run standalone branch cleanup (`cleanup`).
+- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Standalone branch cleanup (`--cleanup-only` / `POST /api/v1/code/cleanup` / `code_issues cleanup`) and manual-launch `dry_run` are available via CLI, agent tool, and REST API. Both UI surfaces are automatically hidden whenever `code_enabled` is `false`.

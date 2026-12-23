@@ -5,10 +5,12 @@ import {
   CodeIcon,
   CpuIcon,
   DatabaseIcon,
+  GitBranchIcon,
   GlobeIcon,
   KeyIcon,
   LockKeyIcon,
   PlugsConnectedIcon,
+  PlugsIcon,
   PulseIcon,
   SlidersHorizontalIcon,
   UserCircleIcon,
@@ -21,6 +23,8 @@ import { useRef, useState } from "react"
 
 import { McpSettingsTab } from "@/components/McpSettingsTab"
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
+import { CodeSettingsSection } from "@/components/settings/CodeSettingsSection"
+import { IntegrationsSettingsSection } from "@/components/settings/IntegrationsSettingsSection"
 import { NotifiersSettingsSection } from "@/components/settings/NotifiersSettingsSection"
 import { ObservabilitySettingsSection } from "@/components/settings/ObservabilitySettingsSection"
 import { ProfileSettingsForm } from "@/components/settings/ProfileSettingsForm"
@@ -52,9 +56,11 @@ const TAB_ICONS: Record<SettingsTab, ComponentType<{ className?: string }>> = {
   web: GlobeIcon,
   mcp: PlugsConnectedIcon,
   secrets: LockKeyIcon,
+  code: GitBranchIcon,
   "profile-yaml": CodeIcon,
   providers: CpuIcon,
   notifiers: BellIcon,
+  integrations: PlugsIcon,
   server: DatabaseIcon,
   observability: PulseIcon,
   tokens: KeyIcon,
@@ -125,6 +131,7 @@ export function SettingsPage() {
       return api.putConfig(body, profileSlug)
     },
     onSuccess: (updated, vars) => {
+      queryClient.invalidateQueries({ queryKey: ["auth-status"] })
       if (vars.scope === "global") {
         queryClient.setQueryData(configQueryKey, updated)
         queryClient.invalidateQueries({ queryKey: ["config"] })
@@ -266,6 +273,17 @@ export function SettingsPage() {
             }}
           />
         )
+      case "integrations":
+        return (
+          <IntegrationsSettingsSection
+            key={data.global_yaml}
+            data={data}
+            isSaving={saveConfigMutation.isPending}
+            onSave={async (global) => {
+              await saveConfigMutation.mutateAsync({ scope: "global", global })
+            }}
+          />
+        )
       case "server":
         return (
           <ServerStorageSettingsSection
@@ -367,6 +385,21 @@ export function SettingsPage() {
             onError={(msg) => {
               setStatusMsg(null)
               setErrorMsg(msg)
+            }}
+          />
+        )
+      case "code":
+        return (
+          <CodeSettingsSection
+            key={profileKey}
+            data={data}
+            isSaving={saveConfigMutation.isPending}
+            onSave={async (profile) => {
+              await saveConfigMutation.mutateAsync({
+                scope: "profile",
+                profile,
+                profileSlug: targetProfileSlug,
+              })
             }}
           />
         )

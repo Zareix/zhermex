@@ -10,6 +10,7 @@ export const SCHEDULE_PRESETS = [
 export const KIND_ITEMS: Record<CronKind, string> = {
   prompt: "Prompt (Agent run)",
   script: "Script (Shell · 0 tokens)",
+  code: "Code (Issues · 0 tokens)",
 }
 
 export const NOTIFY_ITEMS: Record<CronNotifyPolicy, string> = {

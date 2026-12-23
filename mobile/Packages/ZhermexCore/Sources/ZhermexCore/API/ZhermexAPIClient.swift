@@ -148,6 +148,78 @@ public struct UpdateCronRequest: Encodable, Sendable {
   }
 }
 
+public struct CodeLaunchRequest: Encodable, Sendable {
+  public let repo: String
+  public let issueNumber: Int
+  /// `nil` (omitted) lets the server resolve the tier from the issue labels.
+  public let tier: CodeTierPreference?
+  /// Required by the server to launch an issue that already has an open PR.
+  public let force: Bool
+
+  public init(repo: String, issueNumber: Int, tier: CodeTierPreference? = nil, force: Bool = false) {
+    self.repo = repo
+    self.issueNumber = issueNumber
+    self.tier = tier
+    self.force = force
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case repo, tier, force
+    case issueNumber = "issue_number"
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(repo, forKey: .repo)
+    try container.encode(issueNumber, forKey: .issueNumber)
+    try container.encodeIfPresent(tier, forKey: .tier)
+    try container.encode(force, forKey: .force)
+  }
+}
+
+public struct CodeRunRequest: Encodable, Sendable {
+  public let dryRun: Bool
+  public let noCleanup: Bool
+
+  public init(dryRun: Bool = false, noCleanup: Bool = false) {
+    self.dryRun = dryRun
+    self.noCleanup = noCleanup
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case dryRun = "dry_run"
+    case noCleanup = "no_cleanup"
+  }
+}
+
+public struct CodeCleanupRequest: Encodable, Sendable {
+  public let dryRun: Bool
+
+  public init(dryRun: Bool = true) {
+    self.dryRun = dryRun
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case dryRun = "dry_run"
+  }
+}
+
+/// Tests the given integrations, or the ones saved in `config.yaml` when omitted.
+public struct CodeTestRequest: Encodable, Sendable {
+  public let t3Code: T3CodeIntegrationConfig?
+  public let github: GitHubIntegrationConfig?
+
+  public init(t3Code: T3CodeIntegrationConfig? = nil, github: GitHubIntegrationConfig? = nil) {
+    self.t3Code = t3Code
+    self.github = github
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case t3Code = "t3_code"
+    case github
+  }
+}
+
 public func formatNetworkError(_ error: Error) -> String {
   if let apiError = error as? APIClientError {
     return apiError.message
@@ -436,6 +508,16 @@ public final class ZhermexAPIClient: Sendable {
     )
   }
 
+  /// Replaces the whole `profile` or `global` config document with `object` (send the object
+  /// from `ConfigFullResponse.profileObject` / `globalObject` with only the edited keys changed).
+  public func putConfig(scope: ConfigScope, object: JSONValue) async throws -> ConfigFullResponse {
+    try await request(
+      path: "/config",
+      method: "PUT",
+      body: PutConfigObjectRequest(scope: scope, object: object)
+    )
+  }
+
   public func listProviderModels(provider: String) async throws -> ProviderModelsResponse {
     try await request(path: "/providers/\(encodePathSegment(provider))/models")
   }
@@ -559,6 +641,30 @@ public final class ZhermexAPIClient: Sendable {
 
   public func runCronNow(id: String) async throws -> TriggerCronResponse {
     try await request(path: "/crons/\(encodePathSegment(id))/run", method: "POST")
+  }
+
+  // MARK: - Code Orchestration
+
+  public func listCodeIssues(repo: String? = nil) async throws -> CodeIssuesResponse {
+    let trimmed = repo?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let query = trimmed.isEmpty ? "" : "?repo=\(encodeQueryValue(trimmed))"
+    return try await request(path: "/code/issues\(query)")
+  }
+
+  public func launchCodeIssue(_ req: CodeLaunchRequest) async throws -> CodeLaunchOutcome {
+    try await request(path: "/code/launch", method: "POST", body: req)
+  }
+
+  public func runCodeCycle(_ req: CodeRunRequest) async throws -> CodeCycleReport {
+    try await request(path: "/code/run", method: "POST", body: req)
+  }
+
+  public func cleanupCodeBranches(_ req: CodeCleanupRequest) async throws -> CleanupReport {
+    try await request(path: "/code/cleanup", method: "POST", body: req)
+  }
+
+  public func testCodeConnections(_ req: CodeTestRequest) async throws -> CodeTestResult {
+    try await request(path: "/code/test", method: "POST", body: req)
   }
 
   // MARK: - Attachments
@@ -959,6 +1065,22 @@ private struct ReorderQueueRequest: Encodable {
 private struct PutConfigYamlRequest: Encodable {
   let scope: ConfigScope
   let yaml: String
+}
+
+// Internal (not private) so tests can assert the wire shape through `@testable import`.
+struct PutConfigObjectRequest: Encodable {
+  let scope: ConfigScope
+  let object: JSONValue
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(scope, forKey: .scope)
+    try container.encode(object, forKey: scope == .profile ? .profile : .global)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case scope, profile, global
+  }
 }
 
 private struct TestNotifyRequest: Encodable {
