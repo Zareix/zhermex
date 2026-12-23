@@ -10,6 +10,8 @@
 		B85AAA02305B23CA002C8DF6 /* ZhermexCore in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA01305B23CA002C8DF6 /* ZhermexCore */; };
 		B85AAA04305B23CA002C8DF6 /* ThinkingOrbsKit in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA03305B23CA002C8DF6 /* ThinkingOrbsKit */; };
 		B85AAA06305B23CA002C8DF6 /* BotAvatarsKit in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA05305B23CA002C8DF6 /* BotAvatarsKit */; };
+		B85AAA40305B3000002C8DF6 /* ZhermexCore in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA42305B3000002C8DF6 /* ZhermexCore */; };
+		B85AAA41305B3000002C8DF6 /* BotAvatarsKit in Frameworks */ = {isa = PBXBuildFile; productRef = B85AAA43305B3000002C8DF6 /* BotAvatarsKit */; };
 		B85AAA26305B3000002C8DF6 /* RunActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B85AAA24305B3000002C8DF6 /* RunActivityAttributes.swift */; };
 		B85AAA27305B3000002C8DF6 /* RunActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = B85AAA24305B3000002C8DF6 /* RunActivityAttributes.swift */; };
 		B85AAA28305B3000002C8DF6 /* ZhermexWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B85AAA21305B3000002C8DF6 /* ZhermexWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -93,6 +95,8 @@
 		B85AAA29305B3000002C8DF6 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				B85AAA40305B3000002C8DF6 /* ZhermexCore in Frameworks */,
+				B85AAA41305B3000002C8DF6 /* BotAvatarsKit in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -169,6 +173,10 @@
 				B85AAA22305B3000002C8DF6 /* ZhermexWidgets */,
 			);
 			name = ZhermexWidgets;
+			packageProductDependencies = (
+				B85AAA42305B3000002C8DF6 /* ZhermexCore */,
+				B85AAA43305B3000002C8DF6 /* BotAvatarsKit */,
+			);
 			productName = ZhermexWidgets;
 			productReference = B85AAA21305B3000002C8DF6 /* ZhermexWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
@@ -553,6 +561,15 @@
 			productName = ThinkingOrbsKit;
 		};
 		B85AAA05305B23CA002C8DF6 /* BotAvatarsKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B85AAA10305B23CA002C8DF6 /* XCRemoteSwiftPackageReference "Libraries.dev" */;
+			productName = BotAvatarsKit;
+		};
+		B85AAA42305B3000002C8DF6 /* ZhermexCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ZhermexCore;
+		};
+		B85AAA43305B3000002C8DF6 /* BotAvatarsKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = B85AAA10305B23CA002C8DF6 /* XCRemoteSwiftPackageReference "Libraries.dev" */;
 			productName = BotAvatarsKit;

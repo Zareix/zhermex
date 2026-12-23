@@ -151,6 +151,7 @@ Les mutations mémoire/skills enregistrent aussi une révision dans `content_rev
 | --- | --- | --- |
 | `notification.sent` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source`, `notifier`, `notifier_kind` (`webhook`), `trigger` (`long_run` \| `cron` \| `test` \| `tool`), `status`, `duration_ms` |
 | `notification.failed` | `warn` | mêmes champs + `error_class`, `error` (`status = 0` si erreur réseau/config) |
+| `notification.skipped` | `debug` | `run_id`, `session_id`, `profile`, `reason` (`live_activity`) |
 | `apns.device_registered` / `apns.device_deleted` / `apns.device_pruned` | `info` | `request_id?`, `user_id`, `profile`, `device_id`, `environment`, `status`, `reason` |
 | `apns.live_activity_registered` | `info` | `request_id`, `user_id`, `profile`, `run_id`, `session_id`, `environment` |
 | `apns.live_activity_sent` | `info` | `run_id`, `session_id`, `profile`, `push_event` (`update` \| `end`), `phase`, `step_count` |

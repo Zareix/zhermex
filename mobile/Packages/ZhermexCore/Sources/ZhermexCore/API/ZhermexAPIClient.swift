@@ -321,8 +321,17 @@ public final class ZhermexAPIClient: Sendable {
     )
   }
 
-  public func getSession(id: String) async throws -> SessionDetailResponse {
-    try await request(path: "/sessions/\(encodePathSegment(id))")
+  public func getSession(id: String, profileSlug: String? = nil) async throws -> SessionDetailResponse {
+    let profile: ProfileOverride =
+      if let profileSlug, !profileSlug.isEmpty {
+        .slug(profileSlug)
+      } else {
+        .stored
+      }
+    return try await request(
+      path: "/sessions/\(encodePathSegment(id))",
+      profile: profile
+    )
   }
 
   public func updateSession(

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use zhermex_core::config::{ApnsConfig, interpolate_env};
 use zhermex_core::traits::Notification;
 use zhermex_core::{Result, ZhermexError};
-use zhermex_storage::{ApnsDeviceRecord, ApnsEnvironment, GlobalStore};
+use zhermex_storage::{ApnsDeviceRecord, ApnsEnvironment, GlobalStore, ProfileAvatar};
 
 const APNS_PRODUCTION_BASE: &str = "https://api.push.apple.com";
 const APNS_SANDBOX_BASE: &str = "https://api.sandbox.push.apple.com";
@@ -332,7 +332,10 @@ pub enum LiveActivityPhase {
 pub struct RunActivityAttributes {
     pub session_id: String,
     pub profile_slug: String,
-    pub session_title: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<ProfileAvatar>,
     pub started_at: f64,
 }
 
@@ -341,6 +344,8 @@ pub struct RunActivityAttributes {
 #[serde(rename_all = "camelCase")]
 pub struct RunActivityContentState {
     pub phase: LiveActivityPhase,
+    #[serde(default)]
+    pub session_title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tool: Option<String>,
     pub step_count: u32,
@@ -348,6 +353,13 @@ pub struct RunActivityContentState {
     pub completed_at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_state: Option<String>,
+}
+
+/// Alert attached to a Live Activity `update` push (ActivityKit ignores alerts on `end`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveActivityAlert {
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,6 +410,7 @@ pub fn build_live_activity_payload(
     state: &RunActivityContentState,
     timestamp: i64,
     dismissal_date: Option<i64>,
+    alert: Option<&LiveActivityAlert>,
 ) -> Value {
     let mut aps = json!({
         "timestamp": timestamp,
@@ -414,6 +427,16 @@ pub fn build_live_activity_payload(
         && let Some(dismissal_date) = dismissal_date
     {
         aps["dismissal-date"] = json!(dismissal_date);
+    }
+    // ActivityKit only honours alert/sound on `update` pushes, never on `end`.
+    if event == LiveActivityPushEvent::Update
+        && let Some(alert) = alert
+    {
+        aps["alert"] = json!({
+            "title": truncate_utf8(&alert.title, 256),
+            "body": truncate_utf8(&alert.body, 512),
+        });
+        aps["sound"] = json!("default");
     }
     json!({ "aps": aps })
 }
@@ -777,11 +800,13 @@ mod tests {
         let attributes = RunActivityAttributes {
             session_id: "sess_1".to_string(),
             profile_slug: "default".to_string(),
-            session_title: "Build report".to_string(),
+            run_id: "run_1".to_string(),
+            avatar: None,
             started_at: 1_700_000_000.0,
         };
         let thinking = RunActivityContentState {
             phase: LiveActivityPhase::Thinking,
+            session_title: "New chat".to_string(),
             active_tool: None,
             step_count: 0,
             completed_at: None,
@@ -794,15 +819,20 @@ mod tests {
             &thinking,
             1_700_000_001,
             None,
+            None,
         );
         assert_eq!(start["aps"]["event"], "start");
         assert_eq!(start["aps"]["attributes-type"], "RunActivityAttributes");
         assert_eq!(start["aps"]["attributes"]["sessionId"], "sess_1");
+        assert_eq!(start["aps"]["attributes"]["runId"], "run_1");
         assert_eq!(start["aps"]["attributes"]["startedAt"], 1_700_000_000.0);
         assert_eq!(start["aps"]["content-state"]["phase"], "thinking");
+        assert_eq!(start["aps"]["content-state"]["sessionTitle"], "New chat");
+        assert!(start["aps"].get("session_title").is_none());
 
         let tool = RunActivityContentState {
             phase: LiveActivityPhase::Tool,
+            session_title: "Build report".to_string(),
             active_tool: Some("write_file".to_string()),
             step_count: 2,
             completed_at: None,
@@ -814,31 +844,63 @@ mod tests {
             &tool,
             1_700_000_002,
             None,
+            None,
         );
         assert_eq!(update["aps"]["event"], "update");
         assert_eq!(update["aps"]["content-state"]["activeTool"], "write_file");
+        assert_eq!(
+            update["aps"]["content-state"]["sessionTitle"],
+            "Build report"
+        );
         assert_eq!(update["aps"]["content-state"]["stepCount"], 2);
         assert!(update["aps"].get("attributes").is_none());
         assert!(update["aps"].get("dismissal-date").is_none());
+        assert!(update["aps"].get("alert").is_none());
 
         let completed = RunActivityContentState {
             phase: LiveActivityPhase::Completed,
+            session_title: "Build report".to_string(),
             active_tool: None,
             step_count: 2,
             completed_at: Some(1_700_000_003.0),
             final_state: Some("Completed".to_string()),
         };
+        let alert = LiveActivityAlert {
+            title: "Zhermex finished: Build report".to_string(),
+            body: "Completed in 42s".to_string(),
+        };
+        let alerting_update = build_live_activity_payload(
+            LiveActivityPushEvent::Update,
+            None,
+            &completed,
+            1_700_000_003,
+            None,
+            Some(&alert),
+        );
+        assert_eq!(alerting_update["aps"]["event"], "update");
+        assert_eq!(
+            alerting_update["aps"]["alert"]["title"],
+            "Zhermex finished: Build report"
+        );
+        assert_eq!(alerting_update["aps"]["sound"], "default");
+        assert_eq!(
+            alerting_update["aps"]["content-state"]["phase"],
+            "completed"
+        );
+
         let end = build_live_activity_payload(
             LiveActivityPushEvent::End,
             Some(&attributes),
             &completed,
             1_700_000_003,
             Some(1_700_000_303),
+            Some(&alert),
         );
         assert_eq!(end["aps"]["event"], "end");
         assert_eq!(end["aps"]["dismissal-date"], 1_700_000_303);
         assert_eq!(end["aps"]["content-state"]["phase"], "completed");
         assert_eq!(end["aps"]["content-state"]["finalState"], "Completed");
+        assert!(end["aps"].get("alert").is_none());
     }
 
     #[tokio::test]
@@ -869,6 +931,7 @@ mod tests {
         let token = "0123456789abcdef0123456789abcdef";
         let state = RunActivityContentState {
             phase: LiveActivityPhase::Streaming,
+            session_title: "Streaming".to_string(),
             active_tool: None,
             step_count: 1,
             completed_at: None,
@@ -879,6 +942,7 @@ mod tests {
             None,
             &state,
             1_700_000_010,
+            None,
             None,
         );
         let outcome =
