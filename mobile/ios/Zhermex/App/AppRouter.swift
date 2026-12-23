@@ -68,9 +68,24 @@ final class AppRouter {
   /// Queued deep link URL received while unauthenticated or booting.
   private var pendingUrl: String?
 
+  /// Chat route to restore after a profile-switch navigation reset (cross-profile session open).
+  private var pendingChatRouteAfterProfileSwitch: ChatRoute?
+
   func openSession(id: String, title: String) {
-    selectedTab = .chats
-    chatPath = [ChatRoute(sessionId: id, title: title)]
+    applyChatRoute(ChatRoute(sessionId: id, title: title))
+  }
+
+  func openSessionInProfile(
+    id: String,
+    title: String,
+    profileSlug: String?,
+    auth: AuthStore
+  ) async {
+    await openChatRoute(
+      ChatRoute(sessionId: id, title: title),
+      profileSlug: profileSlug,
+      auth: auth
+    )
   }
 
   func openNewChat(
@@ -78,8 +93,7 @@ final class AppRouter {
     autoSend: Bool = false,
     modelOverride: String? = nil
   ) {
-    selectedTab = .chats
-    chatPath = [
+    applyChatRoute(
       ChatRoute(
         sessionId: nil,
         title: "New chat",
@@ -87,15 +101,41 @@ final class AppRouter {
         autoSend: autoSend,
         modelOverride: modelOverride
       )
-    ]
+    )
+  }
+
+  private func openChatRoute(
+    _ route: ChatRoute,
+    profileSlug: String?,
+    auth: AuthStore
+  ) async {
+    guard let profileSlug, !profileSlug.isEmpty,
+      profileSlug != auth.activeProfile?.slug,
+      auth.profiles.contains(where: { $0.slug == profileSlug })
+    else {
+      applyChatRoute(route)
+      return
+    }
+    pendingChatRouteAfterProfileSwitch = route
+    await auth.switchProfile(slug: profileSlug)
+  }
+
+  private func applyChatRoute(_ route: ChatRoute) {
+    selectedTab = .chats
+    chatPath = [route]
   }
 
   func resetPathsForProfileSwitch() {
+    let pendingRoute = pendingChatRouteAfterProfileSwitch
+    pendingChatRouteAfterProfileSwitch = nil
     chatPath = []
     cronsPath = []
     settingsPath = []
     sessionsRefreshToken += 1
     cronsRefreshToken += 1
+    if let pendingRoute {
+      applyChatRoute(pendingRoute)
+    }
   }
 
   func notifySessionsChanged() {
@@ -119,16 +159,28 @@ final class AppRouter {
 
     switch action {
     case .openSession(let sessionId, let title, let profileSlug):
-      if let profileSlug, profileSlug != auth.activeProfile?.slug {
-        await auth.switchProfile(slug: profileSlug)
-      }
-      openSession(id: sessionId, title: title ?? "Chat")
+      await openSessionInProfile(
+        id: sessionId,
+        title: title ?? "Chat",
+        profileSlug: profileSlug,
+        auth: auth
+      )
 
     case .newChat(let prompt, let autoSend, let modelOverride, let profileSlug):
-      if let profileSlug, profileSlug != auth.activeProfile?.slug {
+      if let profileSlug, profileSlug != auth.activeProfile?.slug,
+        auth.profiles.contains(where: { $0.slug == profileSlug })
+      {
+        pendingChatRouteAfterProfileSwitch = ChatRoute(
+          sessionId: nil,
+          title: "New chat",
+          initialPrompt: prompt,
+          autoSend: autoSend,
+          modelOverride: modelOverride
+        )
         await auth.switchProfile(slug: profileSlug)
+      } else {
+        openNewChat(prompt: prompt, autoSend: autoSend, modelOverride: modelOverride)
       }
-      openNewChat(prompt: prompt, autoSend: autoSend, modelOverride: modelOverride)
     }
   }
 
