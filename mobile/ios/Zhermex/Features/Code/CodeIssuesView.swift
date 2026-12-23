@@ -7,15 +7,22 @@ struct CodeIssuesView: View {
   @Environment(\.colorScheme) private var colorScheme
 
   @State private var response: CodeIssuesResponse?
+  @State private var threads: [CodeThreadLaunch] = []
+  @State private var codeConfig: ProfileCodeConfig?
   @State private var isLoading = true
   @State private var isRunning = false
   @State private var showIgnored = false
   @State private var errorMessage: String?
   @State private var flashMessage: String?
   @State private var showRunConfirm = false
+  @State private var showNewThread = false
   @State private var cycleReport: CodeCycleReport?
   @State private var launchTarget: EvaluatedIssue?
   @State private var loadGeneration = 0
+
+  private var configuredRepos: [CodeRepoConfig] {
+    codeConfig?.repos ?? []
+  }
 
   private var visibleIssues: [EvaluatedIssue] {
     (response?.issues ?? []).filter { showIgnored || $0.status.isActive }
@@ -125,6 +132,18 @@ struct CodeIssuesView: View {
         }
       }
 
+      Section(threads.isEmpty ? "Launched Threads" : "Launched Threads (\(threads.count))") {
+        if threads.isEmpty && !isLoading {
+          Text("No standalone threads launched yet.")
+            .font(.footnote)
+            .foregroundStyle(palette.textMuted)
+        } else {
+          ForEach(threads) { thread in
+            CodeThreadRow(thread: thread, palette: palette)
+          }
+        }
+      }
+
       if let repoErrors = response?.repoErrors, !repoErrors.isEmpty {
         Section("Repository Scan Errors") {
           ForEach(repoErrors, id: \.self) { message in
@@ -137,6 +156,16 @@ struct CodeIssuesView: View {
     }
     .navigationTitle("Code")
     .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Button {
+          showNewThread = true
+        } label: {
+          Image(systemName: "plus")
+        }
+        .disabled(configuredRepos.isEmpty || isRunning)
+        .accessibilityLabel("New Thread")
+      }
+
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           showRunConfirm = true
@@ -170,10 +199,13 @@ struct CodeIssuesView: View {
     }
     .task(id: auth.profileVersion) {
       response = nil
+      threads = []
+      codeConfig = nil
       flashMessage = nil
       errorMessage = nil
       cycleReport = nil
       launchTarget = nil
+      showNewThread = false
       guard auth.codeEnabled else {
         isLoading = auth.codeAvailable
         return
@@ -210,6 +242,19 @@ struct CodeIssuesView: View {
         CodeCycleReportView(report: cycleReport)
       }
     }
+    .sheet(isPresented: $showNewThread) {
+      CodeNewThreadSheet(
+        repos: configuredRepos,
+        models: codeConfig?.models,
+        onLaunched: { outcome in
+          flashMessage = "Launched \"\(outcome.title)\" on \(outcome.repo) · \(outcome.tier.rawValue) tier."
+          Task { await load(silent: true) }
+        },
+        onRefreshNeeded: {
+          Task { await load(silent: true) }
+        }
+      )
+    }
   }
 
   private var showReportBinding: Binding<Bool> {
@@ -227,18 +272,35 @@ struct CodeIssuesView: View {
     if !silent {
       isLoading = true
     }
-    do {
-      let result = try await ZhermexAPIClient.shared.listCodeIssues()
-      guard !Task.isCancelled, generation == loadGeneration, auth.profileVersion == expectedProfileVersion
-      else { return }
+    async let issuesResult: Result<CodeIssuesResponse, Error> = fetchIssuesResult()
+    async let fetchedThreads: [CodeThreadLaunch]? = try? ZhermexAPIClient.shared.listCodeThreads()
+    async let fetchedConfig: ConfigFullResponse? = try? ZhermexAPIClient.shared.getConfig()
+
+    let (issuesOutcome, threadsList, configResponse) = await (issuesResult, fetchedThreads, fetchedConfig)
+    guard !Task.isCancelled, generation == loadGeneration, auth.profileVersion == expectedProfileVersion
+    else { return }
+    if let threadsList {
+      threads = threadsList
+    }
+    if let configResponse {
+      codeConfig = configResponse.profile.code
+    }
+    switch issuesOutcome {
+    case .success(let result):
       response = result
       errorMessage = nil
-    } catch {
-      guard !Task.isCancelled, generation == loadGeneration, auth.profileVersion == expectedProfileVersion
-      else { return }
+    case .failure(let error):
       errorMessage = formatNetworkError(error)
     }
     isLoading = false
+  }
+
+  private func fetchIssuesResult() async -> Result<CodeIssuesResponse, Error> {
+    do {
+      return .success(try await ZhermexAPIClient.shared.listCodeIssues())
+    } catch {
+      return .failure(error)
+    }
   }
 
   private func runCycle(dryRun: Bool) async {
@@ -702,5 +764,375 @@ private struct CodeCycleReportView: View {
       }
     }
     .presentationDetents([.medium, .large])
+  }
+}
+
+// MARK: - Standalone Thread Row
+
+private struct CodeThreadRow: View {
+  let thread: CodeThreadLaunch
+  let palette: ZhermexPalette
+
+  private var isFailed: Bool {
+    thread.status == "failed"
+  }
+
+  private var threadDestination: URL? {
+    guard let raw = thread.threadUrl, !raw.isEmpty else { return nil }
+    return URL(string: raw)
+  }
+
+  var body: some View {
+    Group {
+      if let destination = threadDestination {
+        Link(destination: destination) {
+          rowContent(hasLink: true)
+        }
+        .buttonStyle(.plain)
+      } else {
+        rowContent(hasLink: false)
+      }
+    }
+    .contextMenu {
+      if let destination = threadDestination {
+        Link(destination: destination) {
+          Label("Open Thread", systemImage: "bubble.left.and.bubble.right")
+        }
+      }
+    }
+  }
+
+  private func rowContent(hasLink: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Image(systemName: isFailed ? "xmark.octagon" : "paperplane")
+          .font(.subheadline)
+          .foregroundStyle(isFailed ? palette.error : palette.link)
+
+        Text(thread.title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(palette.text)
+          .lineLimit(2)
+
+        Spacer(minLength: 6)
+
+        CodeTierBadge(tier: thread.tier, palette: palette)
+
+        if hasLink {
+          Image(systemName: "arrow.up.right.square")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(palette.link)
+        }
+      }
+
+      HStack(spacing: 5) {
+        Text(thread.repo)
+          .font(.caption.monospaced())
+        Text("·")
+        Text(thread.model)
+          .font(.caption2.monospaced())
+          .lineLimit(1)
+        Text("·")
+        Text(CronFormatters.formatDate(thread.launchedAt))
+          .lineLimit(1)
+        if hasLink {
+          Text("·")
+          Text("Thread")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(palette.link)
+        }
+      }
+      .font(.caption)
+      .foregroundStyle(palette.textMuted)
+
+      if let error = thread.error, !error.isEmpty {
+        Label(error, systemImage: "xmark.octagon")
+          .font(.caption)
+          .foregroundStyle(palette.error)
+          .lineLimit(2)
+      }
+    }
+    .padding(.vertical, 2)
+    .contentShape(Rectangle())
+  }
+}
+
+// MARK: - Standalone New Thread Sheet
+
+private struct CodeNewThreadSheet: View {
+  let repos: [CodeRepoConfig]
+  let models: CodeModelsConfig?
+  let onLaunched: (CodeThreadLaunchOutcome) -> Void
+  let onRefreshNeeded: () -> Void
+
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
+
+  @State private var repo: String
+  @State private var title = ""
+  @State private var prompt = ""
+  @State private var tier: CodeTier = .low
+  @State private var dryRun = false
+  @State private var availableSkills: [WorkerSkillInfo] = []
+  @State private var isLaunching = false
+  @State private var errorMessage: String?
+  @State private var dryRunPreview: CodeThreadLaunchOutcome?
+
+  init(
+    repos: [CodeRepoConfig],
+    models: CodeModelsConfig?,
+    onLaunched: @escaping (CodeThreadLaunchOutcome) -> Void,
+    onRefreshNeeded: @escaping () -> Void
+  ) {
+    self.repos = repos
+    self.models = models
+    self.onLaunched = onLaunched
+    self.onRefreshNeeded = onRefreshNeeded
+    _repo = State(initialValue: repos.first?.repo ?? "")
+  }
+
+  private var selectedRepoConfig: CodeRepoConfig? {
+    repos.first { $0.repo == repo }
+  }
+
+  private var resolvedModelLabel: String {
+    switch tier {
+    case .low: return models?.low ?? "models.low"
+    case .high: return models?.high ?? "models.high"
+    }
+  }
+
+  private var activeMention: CodeSkillMention? {
+    CodeSkillMention.findTrailingMention(in: prompt)
+  }
+
+  private var filteredSkills: [WorkerSkillInfo] {
+    guard let mention = activeMention, !availableSkills.isEmpty else { return [] }
+    let query = mention.query.lowercased()
+    if query.isEmpty {
+      return availableSkills
+    }
+    return availableSkills
+      .filter {
+        $0.name.lowercased().contains(query) || $0.description.lowercased().contains(query)
+      }
+      .sorted { lhs, rhs in
+        let lStarts = lhs.name.lowercased().hasPrefix(query)
+        let rStarts = rhs.name.lowercased().hasPrefix(query)
+        if lStarts != rStarts {
+          return lStarts
+        }
+        return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+      }
+  }
+
+  private var canSubmit: Bool {
+    !repo.isEmpty
+      && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !isLaunching
+  }
+
+  var body: some View {
+    let palette = ZhermexPalette.forScheme(colorScheme)
+
+    NavigationStack {
+      Form {
+        Section {
+          Picker("Repository", selection: $repo) {
+            ForEach(repos, id: \.repo) { item in
+              Text(item.repo).tag(item.repo)
+            }
+          }
+        } header: {
+          Text("Repository")
+        } footer: {
+          if let cfg = selectedRepoConfig {
+            Text("T3 project: \(cfg.t3Project) · base \(cfg.baseRef ?? "origin/main")")
+          }
+        }
+
+        Section {
+          TextField("Title", text: $title)
+
+          ZStack(alignment: .topLeading) {
+            if prompt.isEmpty {
+              Text("Describe the task… Type $ to mention a T3 skill (e.g. $commit-release)")
+                .font(.body)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 8)
+                .padding(.leading, 4)
+                .allowsHitTesting(false)
+            }
+            TextEditor(text: $prompt)
+              .frame(minHeight: 110)
+          }
+
+          if !filteredSkills.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              ForEach(filteredSkills) { skill in
+                Button {
+                  prompt = CodeSkillMention.apply(skillName: skill.name, to: prompt)
+                } label: {
+                  HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("$\(skill.name)")
+                      .font(.caption.monospaced().weight(.semibold))
+                      .foregroundStyle(palette.link)
+                    if !skill.description.isEmpty {
+                      Text(skill.description)
+                        .font(.caption)
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                  }
+                  .padding(.vertical, 4)
+                  .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+              }
+            }
+          } else if !availableSkills.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(spacing: 6) {
+                ForEach(availableSkills) { skill in
+                  Button {
+                    prompt = CodeSkillMention.apply(skillName: skill.name, to: prompt)
+                  } label: {
+                    Text("$\(skill.name)")
+                      .font(.caption.monospaced().weight(.medium))
+                      .foregroundStyle(palette.link)
+                      .padding(.horizontal, 8)
+                      .padding(.vertical, 4)
+                      .background(palette.surfaceMuted, in: Capsule())
+                  }
+                  .buttonStyle(.plain)
+                }
+              }
+              .padding(.vertical, 2)
+            }
+          }
+        } header: {
+          Text("Thread")
+        } footer: {
+          if !availableSkills.isEmpty {
+            Text("Type $ or tap a skill to insert a T3 skill mention (\(availableSkills.count) loaded).")
+          }
+        }
+
+        Section {
+          Picker("Tier", selection: $tier) {
+            Text("Low").tag(CodeTier.low)
+            Text("High").tag(CodeTier.high)
+          }
+          .pickerStyle(.segmented)
+
+          Toggle("Dry Run", isOn: $dryRun)
+        } header: {
+          Text("Execution")
+        } footer: {
+          Text("Model: \(resolvedModelLabel). Dry run previews the assembled prompt without calling T3.")
+        }
+
+        if let preview = dryRunPreview {
+          Section("Dry-Run Preview") {
+            LabeledContent("Project", value: preview.t3Project)
+            LabeledContent("Base Ref", value: preview.baseRef)
+            LabeledContent("Model", value: preview.model)
+            Text(preview.prompt)
+              .font(.caption.monospaced())
+              .textSelection(.enabled)
+              .padding(.vertical, 4)
+          }
+        }
+
+        if let errorMessage {
+          Section {
+            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+              .font(.subheadline)
+              .foregroundStyle(palette.error)
+          }
+        }
+      }
+      .navigationTitle("New Thread")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") {
+            dismiss()
+          }
+          .disabled(isLaunching)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button {
+            Task { await submit() }
+          } label: {
+            if isLaunching {
+              ProgressView()
+            } else {
+              Text(dryRun ? "Preview" : "Launch")
+                .fontWeight(.semibold)
+            }
+          }
+          .disabled(!canSubmit)
+        }
+      }
+      .task(id: "\(repo)|\(tier.rawValue)") {
+        guard !repo.isEmpty else {
+          availableSkills = []
+          return
+        }
+        let fetched = (try? await ZhermexAPIClient.shared.listCodeSkills(repo: repo, tier: tier)) ?? []
+        guard !Task.isCancelled else { return }
+        availableSkills = fetched
+      }
+      .onChange(of: repo) { _, _ in
+        dryRunPreview = nil
+      }
+      .onChange(of: title) { _, _ in
+        dryRunPreview = nil
+      }
+      .onChange(of: prompt) { _, _ in
+        dryRunPreview = nil
+      }
+      .onChange(of: tier) { _, _ in
+        dryRunPreview = nil
+      }
+      .onChange(of: dryRun) { _, _ in
+        dryRunPreview = nil
+      }
+    }
+  }
+
+  private func submit() async {
+    isLaunching = true
+    errorMessage = nil
+    do {
+      let outcome = try await ZhermexAPIClient.shared.launchCodeThread(
+        CodeThreadLaunchRequest(
+          repo: repo,
+          title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+          prompt: prompt,
+          tier: tier,
+          dryRun: dryRun
+        )
+      )
+      if outcome.dryRun {
+        dryRunPreview = outcome
+        isLaunching = false
+        return
+      }
+      if let launchError = outcome.error {
+        errorMessage = launchError
+        isLaunching = false
+        onRefreshNeeded()
+        return
+      }
+      onLaunched(outcome)
+      dismiss()
+    } catch {
+      errorMessage = formatNetworkError(error)
+      isLaunching = false
+    }
   }
 }

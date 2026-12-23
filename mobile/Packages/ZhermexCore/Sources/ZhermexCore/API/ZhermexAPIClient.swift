@@ -189,6 +189,55 @@ public struct CodeRunRequest: Encodable, Sendable {
   }
 }
 
+public struct CodeThreadLaunchRequest: Encodable, Sendable {
+  public let repo: String
+  public let title: String
+  public let prompt: String
+  public let tier: CodeTier
+  public let baseRef: String?
+  public let skills: [String]
+  public let dryRun: Bool
+
+  public init(
+    repo: String,
+    title: String,
+    prompt: String,
+    tier: CodeTier = .low,
+    baseRef: String? = nil,
+    skills: [String] = [],
+    dryRun: Bool = false
+  ) {
+    self.repo = repo
+    self.title = title
+    self.prompt = prompt
+    self.tier = tier
+    self.baseRef = baseRef
+    self.skills = skills
+    self.dryRun = dryRun
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case repo, title, prompt, tier, skills
+    case baseRef = "base_ref"
+    case dryRun = "dry_run"
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(repo, forKey: .repo)
+    try container.encode(title, forKey: .title)
+    try container.encode(prompt, forKey: .prompt)
+    try container.encode(tier, forKey: .tier)
+    if let baseRef, !baseRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      try container.encode(baseRef, forKey: .baseRef)
+    }
+    if !skills.isEmpty {
+      try container.encode(skills, forKey: .skills)
+    }
+    try container.encode(dryRun, forKey: .dryRun)
+  }
+}
+
 /// Tests the given integrations, or the ones saved in `config.yaml` when omitted.
 public struct CodeTestRequest: Encodable, Sendable {
   public let t3Code: T3CodeIntegrationConfig?
@@ -638,6 +687,36 @@ public final class ZhermexAPIClient: Sendable {
 
   public func launchCodeIssue(_ req: CodeLaunchRequest) async throws -> CodeLaunchOutcome {
     try await request(path: "/code/launch", method: "POST", body: req)
+  }
+
+  public func listCodeThreads(repo: String? = nil, limit: Int? = nil) async throws -> [CodeThreadLaunch] {
+    var parts: [String] = []
+    let trimmed = repo?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !trimmed.isEmpty {
+      parts.append("repo=\(encodeQueryValue(trimmed))")
+    }
+    if let limit {
+      parts.append("limit=\(limit)")
+    }
+    let query = parts.isEmpty ? "" : "?\(parts.joined(separator: "&"))"
+    return try await request(path: "/code/threads\(query)")
+  }
+
+  public func launchCodeThread(_ req: CodeThreadLaunchRequest) async throws -> CodeThreadLaunchOutcome {
+    try await request(path: "/code/threads", method: "POST", body: req)
+  }
+
+  public func listCodeSkills(repo: String? = nil, tier: CodeTier? = nil) async throws -> [WorkerSkillInfo] {
+    var parts: [String] = []
+    let trimmed = repo?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !trimmed.isEmpty {
+      parts.append("repo=\(encodeQueryValue(trimmed))")
+    }
+    if let tier {
+      parts.append("tier=\(encodeQueryValue(tier.rawValue))")
+    }
+    let query = parts.isEmpty ? "" : "?\(parts.joined(separator: "&"))"
+    return try await request(path: "/code/skills\(query)")
   }
 
   public func runCodeCycle(_ req: CodeRunRequest) async throws -> CodeCycleReport {

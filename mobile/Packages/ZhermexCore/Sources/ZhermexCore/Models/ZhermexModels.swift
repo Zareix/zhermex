@@ -1374,9 +1374,11 @@ public struct TriggerCronResponse: Codable, Sendable, Equatable {
 
 // MARK: - Code Orchestration (GitHub issues → T3 Code)
 
-public enum CodeTier: String, Codable, Sendable, Equatable {
+public enum CodeTier: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
   case low
   case high
+
+  public var id: String { rawValue }
 }
 
 /// Optional tier override for a manual launch; `auto` keeps the label-based resolution.
@@ -1537,6 +1539,131 @@ public struct CodeCycleReport: Codable, Sendable, Equatable {
     case scannedRepos = "scanned_repos"
     case remainingEligible = "remaining_eligible"
     case repoErrors = "repo_errors"
+  }
+}
+
+public struct CodeThreadLaunchOutcome: Codable, Sendable, Equatable {
+  public let id: String?
+  public let repo: String
+  public let t3Project: String
+  public let title: String
+  public let prompt: String
+  public let tier: CodeTier
+  public let model: String
+  public let baseRef: String
+  public let dryRun: Bool
+  public let status: String
+  public let environmentId: String?
+  public let threadId: String?
+  public let threadUrl: String?
+  public let error: String?
+  public let launchedAt: String?
+
+  enum CodingKeys: String, CodingKey {
+    case id, repo, title, prompt, tier, model, status, error
+    case t3Project = "t3_project"
+    case baseRef = "base_ref"
+    case dryRun = "dry_run"
+    case environmentId = "environment_id"
+    case threadId = "thread_id"
+    case threadUrl = "thread_url"
+    case launchedAt = "launched_at"
+  }
+}
+
+public struct CodeThreadLaunch: Codable, Sendable, Equatable, Identifiable {
+  public let id: String
+  public let repo: String
+  public let t3Project: String
+  public let title: String
+  public let prompt: String
+  public let status: String
+  public let tier: CodeTier
+  public let model: String
+  public let baseRef: String
+  public let environmentId: String?
+  public let threadId: String?
+  public let threadUrl: String?
+  public let error: String?
+  public let launchedAt: String
+  public let updatedAt: String
+
+  enum CodingKeys: String, CodingKey {
+    case id, repo, title, prompt, status, tier, model, error
+    case t3Project = "t3_project"
+    case baseRef = "base_ref"
+    case environmentId = "environment_id"
+    case threadId = "thread_id"
+    case threadUrl = "thread_url"
+    case launchedAt = "launched_at"
+    case updatedAt = "updated_at"
+  }
+}
+
+public struct WorkerSkillInfo: Codable, Sendable, Equatable, Identifiable {
+  public var id: String { name }
+
+  public let name: String
+  public let description: String
+
+  public init(name: String, description: String = "") {
+    self.name = name
+    self.description = description
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case name, description
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    name = try container.decode(String.self, forKey: .name)
+    description = (try? container.decode(String.self, forKey: .description)) ?? ""
+  }
+}
+
+/// Helper for detecting and inserting `$skill` mentions in standalone Code thread prompts.
+public struct CodeSkillMention: Sendable, Equatable {
+  public let range: Range<String.Index>
+  public let query: String
+
+  /// Finds an active `$query` mention at the end of `text` preceded by start-of-string or whitespace.
+  public static func findTrailingMention(in text: String) -> CodeSkillMention? {
+    var cursor = text.endIndex
+    while cursor > text.startIndex {
+      let prev = text.index(before: cursor)
+      let ch = text[prev]
+      if ch.isASCII, ch.isLetter || ch.isNumber || ch == "_" || ch == "-" {
+        cursor = prev
+      } else {
+        break
+      }
+    }
+    guard cursor > text.startIndex else { return nil }
+    let dollarIdx = text.index(before: cursor)
+    guard text[dollarIdx] == "$" else { return nil }
+    if dollarIdx > text.startIndex {
+      let beforeDollar = text[text.index(before: dollarIdx)]
+      guard beforeDollar.isWhitespace else { return nil }
+    }
+    return CodeSkillMention(range: dollarIdx..<text.endIndex, query: String(text[cursor..<text.endIndex]))
+  }
+
+  /// Replaces a trailing `$query` mention with `$skillName `, or appends `$skillName ` cleanly.
+  public static func apply(skillName: String, to text: String) -> String {
+    let inserted = "$\(skillName) "
+    if let match = findTrailingMention(in: text) {
+      var updated = text
+      updated.replaceSubrange(match.range, with: inserted)
+      return updated
+    }
+    if text.isEmpty {
+      return inserted
+    }
+    if let last = text.last, last.isWhitespace {
+      return "\(text)\(inserted)"
+    }
+    return "\(text) \(inserted)"
   }
 }
 
