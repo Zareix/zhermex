@@ -181,6 +181,7 @@ export type ResolvedToolGroupStep =
       kind: "thinking"
       id: string
       text: string
+      streaming?: boolean
     }
   | {
       kind: "tool_call"
@@ -270,8 +271,8 @@ export function ToolCallTrace({
 
 /**
  * Chain-of-thought style collapsible group built on shadcn/ui's `Trace` primitives.
- * Single-tool groups render flat without a redundant wrapper; 2+ tools fold under
- * a single collapsed-by-default summary line.
+ * A lone step renders flat; thinking + tools (or 2+ tools) fold under a single
+ * collapsed-by-default summary line so reasoning never reads as a separate node.
  */
 export function ToolCallGroupTrace({ steps }: { steps: ResolvedToolGroupStep[] }) {
   const toolSteps = useMemo(
@@ -282,12 +283,12 @@ export function ToolCallGroupTrace({ steps }: { steps: ResolvedToolGroupStep[] }
     [steps],
   )
 
-  if (toolSteps.length <= 1) {
+  if (toolSteps.length === 0 || steps.length <= 1) {
     return (
       <Trace>
         {steps.map((step) =>
           step.kind === "thinking" ? (
-            <ReasoningTraceItem key={step.id} text={step.text} />
+            <ReasoningTraceItem key={step.id} text={step.text} streaming={step.streaming} />
           ) : (
             <ToolCallTraceItem
               key={step.id}
@@ -318,10 +319,14 @@ export function ToolCallGroupTrace({ steps }: { steps: ResolvedToolGroupStep[] }
     ? runningTools.length === 1 && activeTool
       ? summarizeToolCall(activeTool.name, activeTool.args)
       : `Running ${runningTools.length} tools`
-    : summarizeToolGroupNames(toolSteps.map((t) => t.name))
+    : toolSteps.length === 1
+      ? summarizeToolCall(toolSteps[0].name, toolSteps[0].args)
+      : summarizeToolGroupNames(toolSteps.map((t) => t.name))
 
   const description = isRunning
-    ? `${completedCount}/${toolSteps.length} tools`
+    ? toolSteps.length > 1
+      ? `${completedCount}/${toolSteps.length} tools`
+      : undefined
     : errorCount > 0
       ? `${errorCount} failed`
       : undefined
@@ -348,7 +353,7 @@ export function ToolCallGroupTrace({ steps }: { steps: ResolvedToolGroupStep[] }
           <Trace>
             {steps.map((step) =>
               step.kind === "thinking" ? (
-                <ReasoningTraceItem key={step.id} text={step.text} />
+                <ReasoningTraceItem key={step.id} text={step.text} streaming={step.streaming} />
               ) : (
                 <ToolCallTraceItem
                   key={step.id}

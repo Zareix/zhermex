@@ -6,6 +6,7 @@ export type ToolGroupStep =
       kind: "thinking"
       id: string
       text: string
+      streaming?: boolean
     }
   | {
       kind: "tool_call"
@@ -40,8 +41,6 @@ export type ChatTimelineItem =
 
 export interface BuildChatTimelineResult {
   items: ChatTimelineItem[]
-  consumedLiveTools: boolean
-  consumedLiveThinking: boolean
 }
 
 function hasVisibleAssistantReply(msg: MessageRecord): boolean {
@@ -65,13 +64,14 @@ export function buildChatTimeline({
   compactionsAfterMessage,
   liveUncommittedTools = [],
   liveThinking = "",
-  includeLiveTools = false,
+  includeLiveActivity = false,
 }: {
   messages: MessageRecord[]
   compactionsAfterMessage: Map<string, SessionCompactionRecord[]>
   liveUncommittedTools?: LiveToolCall[]
   liveThinking?: string
-  includeLiveTools?: boolean
+  /** Absorb live thinking/tools into the trailing tool group while the run is active. */
+  includeLiveActivity?: boolean
 }): BuildChatTimelineResult {
   const items: ChatTimelineItem[] = []
   let pendingSteps: ToolGroupStep[] = []
@@ -80,7 +80,9 @@ export function buildChatTimeline({
   let pendingLastMessageId: string | null = null
 
   const flushGroup = () => {
-    if (pendingToolCount === 0 || !pendingFirstToolId) {
+    const firstStepId =
+      pendingFirstToolId ?? pendingSteps.find((step) => step.kind === "thinking")?.id ?? null
+    if (pendingSteps.length === 0 || !firstStepId) {
       pendingSteps = []
       pendingFirstToolId = null
       pendingToolCount = 0
@@ -89,7 +91,7 @@ export function buildChatTimeline({
     }
     items.push({
       kind: "tool_group",
-      id: `tool-group-${pendingFirstToolId}`,
+      id: `tool-group-${firstStepId}`,
       steps: pendingSteps,
       toolCount: pendingToolCount,
       lastMessageId: pendingLastMessageId,
@@ -180,13 +182,14 @@ export function buildChatTimeline({
     emitCompactions(msg.id)
   }
 
-  let consumedLiveTools = false
-  let consumedLiveThinking = false
-
-  if (includeLiveTools && liveUncommittedTools.length > 0) {
+  if (includeLiveActivity && (liveThinking || liveUncommittedTools.length > 0)) {
     if (liveThinking) {
-      pendingSteps.push({ kind: "thinking", id: "live-thinking", text: liveThinking })
-      consumedLiveThinking = true
+      pendingSteps.push({
+        kind: "thinking",
+        id: "live-thinking",
+        text: liveThinking,
+        streaming: true,
+      })
     }
     for (const tc of liveUncommittedTools) {
       if (!pendingFirstToolId) pendingFirstToolId = tc.id
@@ -199,12 +202,11 @@ export function buildChatTimeline({
         live: tc,
       })
     }
-    consumedLiveTools = true
   }
 
   flushGroup()
 
-  return { items, consumedLiveTools, consumedLiveThinking }
+  return { items }
 }
 
 type ToolCategory = "reads" | "edits" | "searches" | "commands" | "fetches" | "other"
