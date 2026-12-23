@@ -15,7 +15,7 @@ use uuid::Uuid;
 use zhermex_core::config::{
     GlobalConfig, NotifierKind, ProfileConfig, SecretsProviderKind, UploadsConfig,
 };
-use zhermex_core::context::ContextBuilder;
+use zhermex_core::context::{ContextBuilder, PreloadedSkill};
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::profile::ProfileLayout;
 use zhermex_core::secrets::{PendingSecretRequest, RunSecretBroker, SecretProvider};
@@ -40,6 +40,7 @@ use zhermex_tools::secrets::{
     resolve_provider_config_secrets,
 };
 use zhermex_tools::sessions::SessionLifecycleHook;
+use zhermex_tools::skills::{MAX_PRELOADED_SKILLS_TOTAL_BYTES, resolve_preloaded_skills};
 
 use crate::state::AppState;
 use crate::telemetry::{MAX_CAPTURED_CONTENT_CHARS, clip_trace_content, extract_mcp_server};
@@ -70,6 +71,7 @@ type SecretBrokerMap = HashMap<String, (String, Arc<RunSecretBroker>)>;
 struct SteerRequest {
     message_id: String,
     parts: Vec<ContentPart>,
+    preloaded_skills: Vec<PreloadedSkill>,
 }
 
 /// What the agent is currently doing in an active run, surfaced in the sessions
@@ -853,6 +855,29 @@ impl RunManager {
         parts: Vec<ContentPart>,
         trace: RunTraceContext,
     ) -> Result<(String, String)> {
+        self.steer_session_traced_with_skills(
+            state,
+            profile_slug,
+            session_id,
+            parts,
+            Vec::new(),
+            trace,
+        )
+        .await
+    }
+
+    pub async fn steer_session_traced_with_skills(
+        &self,
+        state: AppState,
+        profile_slug: &str,
+        session_id: &str,
+        parts: Vec<ContentPart>,
+        explicit_skills: Vec<String>,
+        trace: RunTraceContext,
+    ) -> Result<(String, String)> {
+        let layout = state.home.profile(profile_slug)?;
+        let preloaded_skills = resolve_preloaded_skills(&layout, &parts, &explicit_skills)?;
+
         let key = (profile_slug.to_string(), session_id.to_string());
         let run_id = self
             .active_sessions
@@ -874,6 +899,7 @@ impl RunManager {
             let req = SteerRequest {
                 message_id: message_id.clone(),
                 parts,
+                preloaded_skills,
             };
             match tx.send(req) {
                 Ok(()) => {
@@ -903,6 +929,7 @@ impl RunManager {
                             profile_slug.to_string(),
                             session_id.to_string(),
                             back.0.parts,
+                            explicit_skills,
                             trace,
                             "steer",
                         )
@@ -957,6 +984,7 @@ impl RunManager {
                 profile_slug,
                 session_id,
                 None,
+                Vec::new(),
                 trace_ctx,
                 key.clone(),
                 "retry",
@@ -999,11 +1027,32 @@ impl RunManager {
         parts: Vec<ContentPart>,
         trace_ctx: RunTraceContext,
     ) -> Result<(RunRecord, MessageRecord)> {
+        self.start_user_message_run_traced_with_skills(
+            state,
+            profile_slug,
+            session_id,
+            parts,
+            Vec::new(),
+            trace_ctx,
+        )
+        .await
+    }
+
+    pub async fn start_user_message_run_traced_with_skills(
+        &self,
+        state: AppState,
+        profile_slug: String,
+        session_id: String,
+        parts: Vec<ContentPart>,
+        explicit_skills: Vec<String>,
+        trace_ctx: RunTraceContext,
+    ) -> Result<(RunRecord, MessageRecord)> {
         self.start_user_message_run_inner(
             state,
             profile_slug,
             session_id,
             parts,
+            explicit_skills,
             trace_ctx,
             "message",
         )
@@ -1020,16 +1069,26 @@ impl RunManager {
         parts: Vec<ContentPart>,
         trace_ctx: RunTraceContext,
     ) -> Result<(RunRecord, MessageRecord)> {
-        self.start_user_message_run_inner(state, profile_slug, session_id, parts, trace_ctx, "cron")
-            .await
+        self.start_user_message_run_inner(
+            state,
+            profile_slug,
+            session_id,
+            parts,
+            Vec::new(),
+            trace_ctx,
+            "cron",
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn start_user_message_run_inner(
         &self,
         state: AppState,
         profile_slug: String,
         session_id: String,
         parts: Vec<ContentPart>,
+        explicit_skills: Vec<String>,
         trace_ctx: RunTraceContext,
         trigger: &'static str,
     ) -> Result<(RunRecord, MessageRecord)> {
@@ -1069,6 +1128,7 @@ impl RunManager {
                 profile_slug,
                 session_id,
                 Some(parts),
+                explicit_skills,
                 trace_ctx,
                 key.clone(),
                 trigger,
@@ -1095,6 +1155,7 @@ impl RunManager {
         // `None` = retry: no new user message, the run re-sends the last
         // persisted user prompt as-is.
         parts: Option<Vec<ContentPart>>,
+        explicit_skills: Vec<String>,
         trace_ctx: RunTraceContext,
         key: SessionKey,
         trigger: &'static str,
@@ -1103,6 +1164,14 @@ impl RunManager {
         let session = store
             .get_session(&session_id)?
             .ok_or_else(|| ZhermexError::NotFound(format!("session '{session_id}' not found")))?;
+
+        let profile_layout = state.home.profile(&profile_slug)?;
+        // Validate & load preloaded skills before inserting any user message so
+        // ambiguous/missing/oversized skills fail cleanly without leaving orphans.
+        let preloaded_skills = match &parts {
+            Some(parts) => resolve_preloaded_skills(&profile_layout, parts, &explicit_skills)?,
+            None => Vec::new(),
+        };
 
         let run_source: &'static str = if is_cron_session(Some(&session)) {
             "cron"
@@ -1145,6 +1214,12 @@ impl RunManager {
                 .find(|m| m.role == MessageRole::User)
                 .ok_or_else(|| ZhermexError::Validation("no user message to retry".to_string()))?,
         };
+        // Retry path: re-extract any inline `/slug` tokens from the retried message.
+        let preloaded_skills = if parts.is_none() {
+            resolve_preloaded_skills(&profile_layout, &user_msg.parts, &[])?
+        } else {
+            preloaded_skills
+        };
 
         // Attachment-only first message: fall back to the first filename so the
         // thread still gets a usable placeholder title and auto-rename seed.
@@ -1179,7 +1254,6 @@ impl RunManager {
             }
         }
 
-        let profile_layout = state.home.profile(&profile_slug)?;
         let profile_cfg = ProfileConfig::load_or_create(&profile_layout.config_path())?;
         let model_name = session
             .model_override
@@ -1297,6 +1371,7 @@ impl RunManager {
             run_model: model_name,
             run_source,
             profile_cfg,
+            preloaded_skills,
             cancel,
             steer_rx,
             key,
@@ -1321,6 +1396,7 @@ struct SpawnRunTaskArgs {
     run_model: String,
     run_source: &'static str,
     profile_cfg: ProfileConfig,
+    preloaded_skills: Vec<PreloadedSkill>,
     cancel: CancellationToken,
     steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
     key: SessionKey,
@@ -1344,6 +1420,7 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
         run_model,
         run_source,
         profile_cfg,
+        preloaded_skills,
         cancel,
         steer_rx,
         key,
@@ -1368,6 +1445,7 @@ fn spawn_run_task(args: SpawnRunTaskArgs) {
                     &run_model,
                     run_source,
                     &profile_cfg,
+                    preloaded_skills,
                     &trace,
                     cancel,
                     steer_rx,
@@ -1636,6 +1714,7 @@ async fn execute_run(
     model_name: &str,
     run_source: &str,
     initial_profile_cfg: &ProfileConfig,
+    mut preloaded_skills: Vec<PreloadedSkill>,
     trace: &RunTraceContext,
     cancel: CancellationToken,
     mut steer_rx: mpsc::UnboundedReceiver<SteerRequest>,
@@ -1657,6 +1736,21 @@ async fn execute_run(
         model = %model_name,
         "run.started"
     );
+
+    for skill in &preloaded_skills {
+        tracing::info!(
+            event = "skill.preloaded",
+            request_id = %req_id_str,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            skill_slug = %skill.slug,
+            size_bytes = skill.content.len(),
+            "skill.preloaded"
+        );
+    }
 
     emit_event(
         manager,
@@ -1708,6 +1802,15 @@ async fn execute_run(
                 run_source,
             )
             .await?;
+            merge_preloaded_skills(
+                &mut preloaded_skills,
+                req.preloaded_skills,
+                trace,
+                run_id,
+                session_id,
+                profile_slug,
+                run_source,
+            );
             steered = true;
         }
 
@@ -1831,8 +1934,11 @@ async fn execute_run(
             .iter()
             .map(MessageRecord::to_chat_message)
             .collect();
-        let mut messages = ContextBuilder::new(&layout, &profile_cfg)
-            .build_messages_with_summary(current_summary.as_deref(), active_history)?;
+        let mut messages = ContextBuilder::new(&layout, &profile_cfg).build_messages_with_context(
+            current_summary.as_deref(),
+            &preloaded_skills,
+            active_history,
+        )?;
 
         let uploads_limits = state.config.read().await.uploads;
         let tool_defs = registry.definitions();
@@ -1951,8 +2057,9 @@ async fn execute_run(
                                 .map(MessageRecord::to_chat_message)
                                 .collect();
                             messages = ContextBuilder::new(&layout, &profile_cfg)
-                                .build_messages_with_summary(
+                                .build_messages_with_context(
                                     current_summary.as_deref(),
+                                    &preloaded_skills,
                                     remaining_history,
                                 )?;
                         }
@@ -2134,6 +2241,15 @@ async fn execute_run(
                             trace, run_source,
                         )
                         .await?;
+                        merge_preloaded_skills(
+                            &mut preloaded_skills,
+                            req.preloaded_skills,
+                            trace,
+                            run_id,
+                            session_id,
+                            profile_slug,
+                            run_source,
+                        );
                         steered = true;
                     }
                     return Ok(());
@@ -2157,6 +2273,15 @@ async fn execute_run(
                                 trace, run_source,
                             )
                             .await?;
+                            merge_preloaded_skills(
+                                &mut preloaded_skills,
+                                req.preloaded_skills,
+                                trace,
+                                run_id,
+                                session_id,
+                                profile_slug,
+                                run_source,
+                            );
                             steered = true;
                         }
                         break;
@@ -3204,6 +3329,46 @@ async fn maybe_notify_long_run(
     }
 }
 
+/// Merges additional preloaded skills introduced mid-run (via steering) while
+/// preserving deduplication and the combined `MAX_PRELOADED_SKILLS_TOTAL_BYTES`
+/// cap, emitting a `skill.preloaded` log for each newly added skill.
+fn merge_preloaded_skills(
+    existing: &mut Vec<PreloadedSkill>,
+    incoming: Vec<PreloadedSkill>,
+    trace: &RunTraceContext,
+    run_id: &str,
+    session_id: &str,
+    profile_slug: &str,
+    run_source: &str,
+) {
+    let mut total_bytes: usize = existing.iter().map(|s| s.content.len()).sum();
+    let req_id_str = trace.request_id.as_deref().unwrap_or("");
+    let user_id_str = trace.user_id.as_deref().unwrap_or("");
+    for skill in incoming {
+        if existing.iter().any(|s| s.slug == skill.slug) {
+            continue;
+        }
+        let next_total = total_bytes.saturating_add(skill.content.len());
+        if next_total > MAX_PRELOADED_SKILLS_TOTAL_BYTES {
+            continue;
+        }
+        total_bytes = next_total;
+        tracing::info!(
+            event = "skill.preloaded",
+            request_id = %req_id_str,
+            run_id = %run_id,
+            session_id = %session_id,
+            profile = %profile_slug,
+            user_id = %user_id_str,
+            source = %run_source,
+            skill_slug = %skill.slug,
+            size_bytes = skill.content.len(),
+            "skill.preloaded"
+        );
+        existing.push(skill);
+    }
+}
+
 /// Persists a steering user message and emits the convergence events. Called
 /// from the run loop when a steer request reaches a turn boundary.
 #[allow(clippy::too_many_arguments)]
@@ -3321,6 +3486,7 @@ async fn drain_session_queue(
         profile_slug.to_string(),
         session_id.to_string(),
         queued.parts.clone(),
+        queued.skills.clone(),
         trace.clone(),
         "queue_drain",
     ))
@@ -3358,7 +3524,11 @@ async fn drain_session_queue(
         Err(err) => {
             // The session row (and its queue) may be gone after a delete.
             if store.get_session(session_id)?.is_some() {
-                store.enqueue_message_front(session_id, &queued.parts)?;
+                store.enqueue_message_front_with_skills(
+                    session_id,
+                    &queued.parts,
+                    &queued.skills,
+                )?;
                 tracing::info!(
                     event = "message.queued",
                     reason = "dispatch_failed",
@@ -5362,5 +5532,125 @@ mod steer_tests {
             .unwrap();
         assert!(active.is_none());
         let _ = run;
+    }
+
+    struct CaptureProvider {
+        captured: Arc<std::sync::Mutex<Vec<Vec<ChatMessage>>>>,
+    }
+
+    #[async_trait]
+    impl LlmProvider for CaptureProvider {
+        async fn stream_chat(&self, request: ChatRequest) -> Result<LlmEventStream> {
+            self.captured.lock().unwrap().push(request.messages);
+            let stream: LlmEventStream = Box::pin(async_stream::stream! {
+                yield Ok(LlmEvent::TextDelta { delta: "ok".to_string() });
+                yield Ok(LlmEvent::Done { finish_reason: Some("stop".to_string()) });
+            });
+            Ok(stream)
+        }
+    }
+
+    #[tokio::test]
+    async fn slash_and_explicit_skills_preload_in_dynamic_context_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = AppState::init(zhermex_core::profile::HomeLayout::from_root(dir.path()))
+            .unwrap()
+            .with_provider_override(Arc::new(CaptureProvider {
+                captured: captured.clone(),
+            }));
+        let store = state.profile_store("default").await.unwrap();
+        let layout = state.home.profile("default").unwrap();
+
+        let skill_dir = layout.skills_dir().join("devops").join("dockstack-api");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: dockstack-api\ndescription: Manage Docker stacks\n---\n# Dockstack Procedure\nRun healthcheck first.",
+        )
+        .unwrap();
+
+        let run_and_wait = |session_id: String, text: &str, skills: Vec<String>| {
+            let state = state.clone();
+            let text = text.to_string();
+            async move {
+                let (_run, msg) = state
+                    .run_manager
+                    .start_user_message_run_traced_with_skills(
+                        state.clone(),
+                        "default".to_string(),
+                        session_id.clone(),
+                        vec![ContentPart::Text { text }],
+                        skills,
+                        RunTraceContext::default(),
+                    )
+                    .await
+                    .unwrap();
+                wait_until(std::time::Duration::from_secs(10), || {
+                    let state = state.clone();
+                    let sid = session_id.clone();
+                    async move { !state.run_manager.is_session_running("default", &sid).await }
+                })
+                .await
+                .unwrap();
+                msg
+            }
+        };
+
+        let first_text = |m: &ChatMessage| match &m.parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+
+        // 1. Baseline: unknown `/etc/hosts` does not alter message or preload anything.
+        let s1 = store.create_session("Baseline", "chat").unwrap();
+        let m1 = run_and_wait(s1.id.clone(), "/etc/hosts /unknown check", Vec::new()).await;
+        assert_eq!(user_text(&m1), "/etc/hosts /unknown check");
+
+        // 2. Slash short name: `/dockstack-api répare la stack` preloads full SKILL.md.
+        let s2 = store.create_session("Slash", "chat").unwrap();
+        let m2 = run_and_wait(s2.id.clone(), "/dockstack-api répare la stack", Vec::new()).await;
+        assert_eq!(user_text(&m2), "/dockstack-api répare la stack");
+
+        // 3. Explicit `skills` field: preloads without any `/slug` in message text.
+        let s3 = store.create_session("Explicit", "chat").unwrap();
+        let _m3 = run_and_wait(
+            s3.id.clone(),
+            "répare la stack",
+            vec!["devops/dockstack-api".to_string()],
+        )
+        .await;
+
+        let reqs = captured.lock().unwrap();
+        // Filter out any auto-title calls (which don't have two system messages).
+        let chat_reqs: Vec<&Vec<ChatMessage>> = reqs
+            .iter()
+            .filter(|msgs| {
+                msgs.len() >= 3
+                    && msgs[0].role == MessageRole::System
+                    && msgs[1].role == MessageRole::System
+            })
+            .collect();
+        assert_eq!(chat_reqs.len(), 3);
+
+        let baseline_static = first_text(&chat_reqs[0][0]);
+        let baseline_dynamic = first_text(&chat_reqs[0][1]);
+        assert!(!baseline_dynamic.contains("<preloaded_skills>"));
+
+        let slash_static = first_text(&chat_reqs[1][0]);
+        let slash_dynamic = first_text(&chat_reqs[1][1]);
+        assert_eq!(
+            baseline_static, slash_static,
+            "static system prefix must remain byte-identical"
+        );
+        assert!(slash_dynamic.contains("<preloaded_skills>"));
+        assert!(slash_dynamic.contains("slug=\"devops/dockstack-api\""));
+        assert!(slash_dynamic.contains("# Dockstack Procedure\nRun healthcheck first."));
+
+        let explicit_static = first_text(&chat_reqs[2][0]);
+        let explicit_dynamic = first_text(&chat_reqs[2][1]);
+        assert_eq!(baseline_static, explicit_static);
+        assert!(explicit_dynamic.contains("<preloaded_skills>"));
+        assert!(explicit_dynamic.contains("# Dockstack Procedure\nRun healthcheck first."));
     }
 }

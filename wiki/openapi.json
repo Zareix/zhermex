@@ -5605,6 +5605,12 @@
           },
           "session_id": {
             "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -6509,6 +6515,13 @@
               "null"
             ],
             "description": "Queue the message instead of failing with 409 when a run is active."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional list of skill slugs (or unique short names) to preload into the\nrun's mutable system context (`<preloaded_skills>`)."
           }
         }
       },

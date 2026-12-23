@@ -58,7 +58,7 @@ use zhermex_tools::secrets::{
 };
 use zhermex_tools::skills::{
     SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
-    read_skill_detail, skill_exists, write_skill_content,
+    read_skill_detail, resolve_preloaded_skills, skill_exists, write_skill_content,
 };
 use zhermex_tools::versioning::{
     RevisionOrigin, capture_memory_baseline, record_memory_baseline, record_memory_revision,
@@ -1396,6 +1396,10 @@ pub struct SendMessageRequest {
     /// Queue the message instead of failing with 409 when a run is active.
     #[serde(default)]
     pub queue: Option<bool>,
+    /// Optional list of skill slugs (or unique short names) to preload into the
+    /// run's mutable system context (`<preloaded_skills>`).
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -1452,6 +1456,11 @@ async fn send_message(
     let uploads = state.config.read().await.uploads;
     let (parts, attachment_ids) = validate_and_normalize_parts(&store, parts, &uploads)?;
 
+    // Validate skill references upfront (both explicit `skills` and inline `/slug`
+    // tokens) so ambiguous/missing/oversized skills fail before queueing or spawning.
+    let layout = state.home.profile(&slug)?;
+    let _ = resolve_preloaded_skills(&layout, &parts, &req.skills)?;
+
     // Durable queue path (#17): while a run is active, `queue: true` persists
     // the message instead of returning 409. The queue is drained automatically
     // when the run reaches a terminal state.
@@ -1461,7 +1470,7 @@ async fn send_message(
                 "session '{id}' not found"
             ))));
         }
-        let queued = store.enqueue_message(&id, &parts)?;
+        let queued = store.enqueue_message_with_skills(&id, &parts, &req.skills)?;
         if !attachment_ids.is_empty() {
             store.link_attachments_to_session(&attachment_ids, &id)?;
         }
@@ -1506,11 +1515,12 @@ async fn send_message(
 
     let (run, msg) = state
         .run_manager
-        .start_user_message_run_traced(
+        .start_user_message_run_traced_with_skills(
             state.clone(),
             slug,
             id,
             parts,
+            req.skills,
             RunTraceContext {
                 request_id: auth.request_id,
                 user_id: Some(auth.user.id),

@@ -1104,7 +1104,7 @@ export const api = {
   deleteSession: (id: string) => request<void>(`/sessions/${id}`, { method: "DELETE" }),
   sendMessage: (
     sessionId: string,
-    body: string | { content?: string; parts?: ContentPart[] },
+    body: string | { content?: string; parts?: ContentPart[]; skills?: string[] },
     opts?: { queue?: boolean },
   ) =>
     request<SendMessageResponse>(`/sessions/${sessionId}/messages`, {

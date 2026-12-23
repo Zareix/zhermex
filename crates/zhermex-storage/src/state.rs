@@ -82,6 +82,8 @@ pub struct QueuedMessageRecord {
     pub session_id: String,
     pub position: i64,
     pub parts: Vec<ContentPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     pub created_at: String,
 }
 
@@ -437,6 +439,7 @@ impl ProfileStore {
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL,
                 parts_json TEXT NOT NULL,
+                skills_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL
             );
 
@@ -566,6 +569,11 @@ impl ProfileStore {
             "crons",
             "hide_from_sessions",
             "ALTER TABLE crons ADD COLUMN hide_from_sessions INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_column(
+            "queued_messages",
+            "skills_json",
+            "ALTER TABLE queued_messages ADD COLUMN skills_json TEXT NOT NULL DEFAULT '[]'",
         )?;
         Ok(())
     }
@@ -1023,12 +1031,14 @@ impl ProfileStore {
 
     fn map_queued_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedMessageRecord> {
         let parts_json: String = row.get(3)?;
+        let skills_json: String = row.get(4)?;
         Ok(QueuedMessageRecord {
             id: row.get(0)?,
             session_id: row.get(1)?,
             position: row.get(2)?,
             parts: serde_json::from_str(&parts_json).unwrap_or_default(),
-            created_at: row.get(4)?,
+            skills: serde_json::from_str(&skills_json).unwrap_or_default(),
+            created_at: row.get(5)?,
         })
     }
 
@@ -1038,8 +1048,21 @@ impl ProfileStore {
         session_id: &str,
         parts: &[ContentPart],
     ) -> Result<QueuedMessageRecord> {
+        self.enqueue_message_with_skills(session_id, parts, &[])
+    }
+
+    /// Appends a message (with optional explicit skill slugs to preload) to the
+    /// end of the session queue.
+    pub fn enqueue_message_with_skills(
+        &self,
+        session_id: &str,
+        parts: &[ContentPart],
+        skills: &[String],
+    ) -> Result<QueuedMessageRecord> {
         let parts_json =
             serde_json::to_string(parts).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let skills_json =
+            serde_json::to_string(skills).map_err(|e| ZhermexError::Storage(e.to_string()))?;
         if parts_json.len() > Self::MAX_QUEUED_PARTS_JSON_BYTES {
             return Err(ZhermexError::Validation(
                 "queued message is too large (64 KiB of serialized content max)".to_string(),
@@ -1075,9 +1098,9 @@ impl ProfileStore {
             )));
         }
         conn.execute(
-            "INSERT INTO queued_messages (id, session_id, position, parts_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, session_id, position, parts_json, now],
+            "INSERT INTO queued_messages (id, session_id, position, parts_json, skills_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, session_id, position, parts_json, skills_json, now],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
@@ -1086,6 +1109,7 @@ impl ProfileStore {
             session_id: session_id.to_string(),
             position,
             parts: parts.to_vec(),
+            skills: skills.to_vec(),
             created_at: now,
         })
     }
@@ -1096,8 +1120,21 @@ impl ProfileStore {
         session_id: &str,
         parts: &[ContentPart],
     ) -> Result<QueuedMessageRecord> {
+        self.enqueue_message_front_with_skills(session_id, parts, &[])
+    }
+
+    /// Puts a message (with optional explicit skill slugs) back at the front of
+    /// the queue when a drain fails.
+    pub fn enqueue_message_front_with_skills(
+        &self,
+        session_id: &str,
+        parts: &[ContentPart],
+        skills: &[String],
+    ) -> Result<QueuedMessageRecord> {
         let parts_json =
             serde_json::to_string(parts).map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        let skills_json =
+            serde_json::to_string(skills).map_err(|e| ZhermexError::Storage(e.to_string()))?;
         let id = Uuid::now_v7().to_string();
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().expect("state db mutex poisoned");
@@ -1109,9 +1146,9 @@ impl ProfileStore {
             )
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         conn.execute(
-            "INSERT INTO queued_messages (id, session_id, position, parts_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, session_id, position, parts_json, now],
+            "INSERT INTO queued_messages (id, session_id, position, parts_json, skills_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, session_id, position, parts_json, skills_json, now],
         )
         .map_err(|e| ZhermexError::Storage(e.to_string()))?;
 
@@ -1120,6 +1157,7 @@ impl ProfileStore {
             session_id: session_id.to_string(),
             position,
             parts: parts.to_vec(),
+            skills: skills.to_vec(),
             created_at: now,
         })
     }
@@ -1128,7 +1166,7 @@ impl ProfileStore {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let mut stmt = conn
             .prepare(
-                "SELECT id, session_id, position, parts_json, created_at
+                "SELECT id, session_id, position, parts_json, skills_json, created_at
                  FROM queued_messages
                  WHERE session_id = ?1
                  ORDER BY position ASC, rowid ASC",
@@ -1152,7 +1190,7 @@ impl ProfileStore {
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
         let record = tx
             .query_row(
-                "SELECT id, session_id, position, parts_json, created_at
+                "SELECT id, session_id, position, parts_json, skills_json, created_at
                  FROM queued_messages
                  WHERE session_id = ?1
                  ORDER BY position ASC, rowid ASC

@@ -15,6 +15,15 @@ pub struct SkillSummary {
     pub category: Option<String>,
 }
 
+/// A skill explicitly invoked for a run whose full `SKILL.md` is injected into
+/// the mutable system context block (`<preloaded_skills>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreloadedSkill {
+    pub slug: String,
+    pub content: String,
+    pub files: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct SkillFrontmatter {
     name: Option<String>,
@@ -152,9 +161,17 @@ Secret names have no imposed prefix (`ZHERMEX_*` is reserved exclusively for Zhe
     }
 
     /// Mutable context appended after the stable prefix: user context, memory,
-    /// skills index and the session summary. Changes here never invalidate the
-    /// cached static prefix.
+    /// skills index, any preloaded skills for this run, and the session summary.
+    /// Changes here never invalidate the cached static prefix.
     pub fn build_dynamic_system_prompt(&self, session_summary: Option<&str>) -> String {
+        self.build_dynamic_system_prompt_with_skills(session_summary, &[])
+    }
+
+    pub fn build_dynamic_system_prompt_with_skills(
+        &self,
+        session_summary: Option<&str>,
+        preloaded_skills: &[PreloadedSkill],
+    ) -> String {
         let mut sections = Vec::new();
 
         let user_md = read_trimmed(&self.layout.user_path());
@@ -179,6 +196,27 @@ Secret names have no imposed prefix (`ZHERMEX_*` is reserved exclusively for Zhe
             }
             list.push_str("</available_skills>");
             sections.push(list);
+        }
+
+        if !preloaded_skills.is_empty() {
+            let mut block = String::from(
+                "<preloaded_skills>\nThe user explicitly invoked the following skill(s) for this run. Their full SKILL.md content is already loaded below — follow them directly without calling `skill_view` unless you need a supporting file.\n",
+            );
+            for skill in preloaded_skills {
+                if skill.files.is_empty() {
+                    block.push_str(&format!("\n<skill slug=\"{}\">\n", skill.slug));
+                } else {
+                    block.push_str(&format!(
+                        "\n<skill slug=\"{}\" files=\"{}\">\n",
+                        skill.slug,
+                        skill.files.join(", ")
+                    ));
+                }
+                block.push_str(skill.content.trim_end());
+                block.push_str("\n</skill>\n");
+            }
+            block.push_str("</preloaded_skills>");
+            sections.push(block);
         }
 
         if let Some(summary) = session_summary.map(str::trim).filter(|s| !s.is_empty()) {
@@ -211,8 +249,18 @@ Secret names have no imposed prefix (`ZHERMEX_*` is reserved exclusively for Zhe
         session_summary: Option<&str>,
         history: Vec<ChatMessage>,
     ) -> Result<Vec<ChatMessage>> {
+        self.build_messages_with_context(session_summary, &[], history)
+    }
+
+    pub fn build_messages_with_context(
+        &self,
+        session_summary: Option<&str>,
+        preloaded_skills: &[PreloadedSkill],
+        history: Vec<ChatMessage>,
+    ) -> Result<Vec<ChatMessage>> {
         let static_prompt = self.build_static_system_prompt();
-        let dynamic_prompt = self.build_dynamic_system_prompt(session_summary);
+        let dynamic_prompt =
+            self.build_dynamic_system_prompt_with_skills(session_summary, preloaded_skills);
         let mut messages = Vec::with_capacity(history.len() + 2);
         if !static_prompt.is_empty() {
             messages.push(ChatMessage {
@@ -357,6 +405,48 @@ mod tests {
         assert!(dynamic_after.contains("new-skill"));
         assert!(dynamic_after.contains("<conversation_summary>"));
         assert!(!static_prefix_after.contains("Remember the new project codename."));
+    }
+
+    #[test]
+    fn static_system_prefix_is_stable_when_skills_are_preloaded() {
+        let dir = tempdir().unwrap();
+        let home = HomeLayout::from_root(dir.path());
+        home.ensure_initialized().unwrap();
+        let profile = home.profile("default").unwrap();
+        let cfg = profile.ensure_initialized().unwrap();
+        let builder = ContextBuilder::new(&profile, &cfg);
+
+        let before = builder.build_messages(Vec::new()).unwrap();
+        let static_before = match &before[0].parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+
+        let preloaded = vec![PreloadedSkill {
+            slug: "devops/dockstack-api".to_string(),
+            content: "---\nname: dockstack-api\ndescription: Manage stacks\n---\n# Steps\n1. Check"
+                .to_string(),
+            files: vec!["SKILL.md".to_string(), "references/api.md".to_string()],
+        }];
+        let after = builder
+            .build_messages_with_context(None, &preloaded, Vec::new())
+            .unwrap();
+        let static_after = match &after[0].parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+        let dynamic_after = match &after[1].parts[0] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("unexpected part: {other:?}"),
+        };
+
+        assert_eq!(static_before, static_after);
+        assert!(!static_after.contains("<preloaded_skills>"));
+        assert!(dynamic_after.contains("<preloaded_skills>"));
+        assert!(dynamic_after.contains(
+            "<skill slug=\"devops/dockstack-api\" files=\"SKILL.md, references/api.md\">"
+        ));
+        assert!(dynamic_after.contains("# Steps\n1. Check"));
     }
 
     #[test]

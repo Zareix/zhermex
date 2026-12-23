@@ -1040,6 +1040,14 @@ public struct SkillInfo: Codable, Sendable, Equatable, Identifiable {
   public let slug: String
   public let name: String
   public let description: String
+  public let category: String?
+
+  public init(slug: String, name: String, description: String, category: String? = nil) {
+    self.slug = slug
+    self.name = name
+    self.description = description
+    self.category = category
+  }
 }
 
 public struct SkillDetail: Codable, Sendable, Equatable, Identifiable {

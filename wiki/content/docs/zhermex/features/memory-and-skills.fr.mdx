@@ -39,6 +39,15 @@ description: Compiler un briefing matinal concis à partir du calendrier, des fl
 
 Pour économiser les tokens, `ContextBuilder` n'injecte que l'**index léger** (`name` + `description`) dans le prompt système. Lorsqu'une tâche correspond à un skill, l'agent charge le `SKILL.md` complet (ou un fichier annexe) à la demande via `skill_view` — et peut créer ou faire évoluer ses skills via `skill_manage`.
 
+### Appel natif par `/` et autocomplétion
+
+Vous pouvez forcer explicitement le chargement d'un ou plusieurs skills pour un tour sans attendre que le modèle appelle `skill_view` :
+
+- **Autocomplétion dans les composers (Web & iOS)** : tapez `/` en début de message ou après un espace (jamais dans une URL ou un chemin relatif) pour ouvrir la liste des skills du profil actif. Filtrez au fil de la frappe par slug, nom ou description, naviguez avec `↑` / `↓`, insérez avec `Tab` ou `Entrée`, ou fermez avec `Échap` (`Entrée` envoie le message normalement lorsque le menu est fermé ou sans résultat).
+- **Slugs catégorisés & noms courts** : les slugs complets (`/devops/dockstack-api`) et les noms courts non ambigus (`/dockstack-api`) sont résolus côté serveur. Un nom court ambigu renvoie une erreur de validation listant les candidats ; un `/token` inconnu (comme `/etc/hosts` ou `/api/v1`) est conservé tel quel comme texte normal.
+- **Préchargement respectueux du prompt caching** : les `SKILL.md` résolus sont injectés dans le bloc système mutable du run (`<preloaded_skills>`), laissant le préfixe système statique caché identique octet pour octet. Chaque skill préchargé est plafonné à 64 Kio (256 Kio cumulés par run) et tracé via l'événement `skill.preloaded`.
+- **Support API** : `POST /api/v1/sessions/{id}/messages` accepte également un champ optionnel `skills: ["..."]` pour précharger explicitement des skills sans passer par la syntaxe `/slug`.
+
 ### Réflexion asynchrone sur les skills
 
 L'agent de chat principal ne crée ni ne modifie jamais de skill de lui-même : pendant une réponse, il n'appelle `skill_manage` que si l'utilisateur le demande explicitement (`source: "requested"`). Les écritures mémoire restent synchrones dans le process principal de l'agent.

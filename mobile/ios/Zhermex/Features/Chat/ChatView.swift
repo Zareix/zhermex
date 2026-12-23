@@ -137,6 +137,9 @@ struct ChatView: View {
         onSessionDeleted: { dismiss() }
       )
     }
+    .onChange(of: auth.profileVersion) { _, _ in
+      Task { await controller.refreshSkills() }
+    }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         controller.handleForegroundResume()
@@ -538,6 +541,7 @@ struct ChatView: View {
       ChatComposerView(
         text: $controller.draftText,
         draftAttachments: controller.draftAttachments,
+        availableSkills: controller.availableSkills,
         modelLabel: controller.activeModel ?? controller.defaultModelLabel,
         statusColor: statusDotColor(palette: palette),
         isRunning: controller.isRunActive,
@@ -687,6 +691,7 @@ final class ChatSessionController {
 
   var draftText = ""
   var draftAttachments: [DraftAttachment] = []
+  var availableSkills: [SkillInfo] = []
   var attachmentNotice: String?
 
   var defaultModelLabel = "Default model"
@@ -861,6 +866,7 @@ final class ChatSessionController {
   // MARK: - Session Loading & Stream
 
   private func loadConfig() async {
+    async let skillsTask: [SkillInfo]? = try? ZhermexAPIClient.shared.listSkills()
     do {
       let cfg = try await ZhermexAPIClient.shared.getConfig()
       defaultModelLabel = cfg.profile.model.name
@@ -873,6 +879,15 @@ final class ChatSessionController {
       await refreshVisionCapability(cfg: cfg, modelOverride: activeModel)
     } catch {
       // Non-fatal
+    }
+    if let fetchedSkills = await skillsTask {
+      availableSkills = fetchedSkills
+    }
+  }
+
+  func refreshSkills() async {
+    if let fetchedSkills = try? await ZhermexAPIClient.shared.listSkills() {
+      availableSkills = fetchedSkills
     }
   }
 

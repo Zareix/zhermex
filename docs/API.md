@@ -71,7 +71,7 @@ export const zhermex = createClient<paths>({
 | | `POST /sessions` | Crée une session (`title?`, `model_override?`). |
 | | `GET /sessions/{id}` · `PATCH /sessions/{id}` · `DELETE /sessions/{id}` | Détail (`session`, `estimated_context_tokens`, `messages`, `runs`, `compactions`, `active_run`, `latest_seq`), renommage / changement de modèle, suppression. `runs` liste tous les tours de la session (du plus ancien au plus récent) avec `duration_ms`. `compactions` liste les checkpoints de compaction (`after_message_id`, `through_message_id`, `compacted_messages`, `summary_chars`, `mode`, `created_at`). |
 | | `GET /sessions/search?q=...&limit=20` | Recherche full-text SQLite FTS5 sur l'historique du profil. |
-| | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). Avec `queue: true` (défaut `false`) : si un run est actif, le message est placé dans la file d'attente durable (`202 { queued: true, message_id, position }`) au lieu d'échouer en `409` ; il sera envoyé automatiquement à la fin du run (voir "File d'attente" plus bas). |
+| | `POST /sessions/{id}/messages` | Enregistre le message utilisateur (texte + pièces jointes image base64) et démarre un run Tokio détaché (`202 Accepted`). Accepte un champ optionnel `skills: string[]` et détecte aussi les appels natifs `/slug` (ou `/categorie/slug`) dans le message pour précharger les `SKILL.md` complets dans le bloc système mutable `<preloaded_skills>` (plafonné à 64 Kio/skill, 256 Kio total ; un `/token` inconnu reste du texte normal, un nom court ambigu renvoie `400`). Avec `queue: true` (défaut `false`) : si un run est actif, le message (et ses `skills`) est placé dans la file d'attente durable (`202 { queued: true, message_id, position }`) au lieu d'échouer en `409` ; il sera envoyé automatiquement à la fin du run (voir "File d'attente" plus bas). |
 | | `POST /sessions/{id}/steer` | **Steering (#16)** : injecte un message utilisateur dans le run actif (`{ content }`), interrompt la génération courante, préserve la sortie partielle et poursuit le même run avec la nouvelle instruction (`202 { run_id, message_id }`). `409` si aucun run actif. |
 | | `GET /sessions/{id}/queue` | File d'attente durable de la session (#17), messages ordonnés par `position`. |
 | | `PATCH /sessions/{id}/queue/{message_id}` | Réordonne un message en file (`{ position }`, index 0-based). |
@@ -126,7 +126,7 @@ export const zhermex = createClient<paths>({
 
 ### File d'attente durable (#17)
 
-- Table SQLite `queued_messages` (`id`, `session_id`, `position`, `parts_json`, `created_at`) par profil ; maximum 20 messages, 64 KiB par message.
+- Table SQLite `queued_messages` (`id`, `session_id`, `position`, `parts_json`, `skills_json`, `created_at`) par profil ; maximum 20 messages, 64 KiB par message.
 - Drain automatique : à l'état terminal `completed` ou `cancelled` d'un run, le premier message en file est retiré atomiquement et un nouveau run démarre dans la même session. Après `run_failed` (ou après un crash du serveur), le drain est **en pause** : la file est conservée et l'utilisateur peut réessayer via un envoi manuel ou `POST /sessions/{id}/queue`.
 - Les sessions cron ne sont jamais drainées.
 
