@@ -7,6 +7,7 @@ import { AuthGate } from "@/components/AuthGate"
 import { ProfileFavicon } from "@/components/ProfileFavicon"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
+import { ToastProvider } from "@/components/ui/toast"
 import { UpdateBanner } from "@/components/UpdateBanner"
 import { api, setActiveProfileSlug } from "@/lib/api"
 import { isDesktopApp } from "@/lib/desktop"
@@ -147,29 +148,31 @@ export function AppShell() {
   const desktop = isDesktopApp()
 
   return (
-    <SidebarProvider className="h-dvh overflow-hidden">
-      <ProfileFavicon />
-      {desktop && (
-        // macOS hiddenInset: thin full-width drag strip replacing the removed title bar.
-        <div
-          aria-hidden
-          className="fixed inset-x-0 top-0 z-50 h-3"
-          style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+    <ToastProvider>
+      <SidebarProvider className="h-dvh overflow-hidden">
+        <ProfileFavicon />
+        {desktop && (
+          // macOS hiddenInset: thin full-width drag strip replacing the removed title bar.
+          <div
+            aria-hidden
+            className="fixed inset-x-0 top-0 z-50 h-3"
+            style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
+          />
+        )}
+        <AppSidebar
+          username={user?.username ?? ""}
+          profileSlug={activeProfile?.slug ?? "default"}
+          onLogout={() => logoutMutation.mutate()}
         />
-      )}
-      <AppSidebar
-        username={user?.username ?? ""}
-        profileSlug={activeProfile?.slug ?? "default"}
-        onLogout={() => logoutMutation.mutate()}
-      />
-      <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
-        <MobileHeader />
-        <UpdateBanner />
-        {mismatchBanner}
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <Outlet />
-        </main>
-      </SidebarInset>
-    </SidebarProvider>
+        <SidebarInset className="flex h-dvh min-h-0 flex-col overflow-hidden">
+          <MobileHeader />
+          <UpdateBanner />
+          {mismatchBanner}
+          <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <Outlet />
+          </main>
+        </SidebarInset>
+      </SidebarProvider>
+    </ToastProvider>
   )
 }

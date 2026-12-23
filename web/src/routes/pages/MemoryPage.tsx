@@ -1,4 +1,4 @@
-import { CheckIcon, FloppyDiskIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { FloppyDiskIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 
@@ -11,6 +11,7 @@ import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
+import { useToast } from "@/components/ui/toast"
 import { ApiClientError, type MemoryTarget, api } from "@/lib/api"
 
 const TARGETS: { id: MemoryTarget; label: string; file: string; description: string }[] = [
@@ -37,10 +38,10 @@ const TARGETS: { id: MemoryTarget; label: string; file: string; description: str
 ]
 
 function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number]) {
+  const toast = useToast()
   const queryClient = useQueryClient()
   const [content, setContent] = useState("")
   const [dirty, setDirty] = useState(false)
-  const [savedToast, setSavedToast] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const query = useQuery({
@@ -59,11 +60,10 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
     onSuccess: (updated) => {
       setDirty(false)
       setError(null)
-      setSavedToast(true)
+      toast.success(`${file} saved.`)
       queryClient.setQueryData(["memory", target], updated)
       queryClient.invalidateQueries({ queryKey: ["revisions", "memory", target] })
       queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
-      setTimeout(() => setSavedToast(false), 2000)
     },
     onError: (err) => {
       setError(err instanceof ApiClientError ? err.message : "Failed to save")
@@ -93,17 +93,8 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
               disabled={!dirty || saveMutation.isPending}
               onClick={() => saveMutation.mutate()}
             >
-              {savedToast ? (
-                <>
-                  <CheckIcon className="size-4" />
-                  <span>Saved</span>
-                </>
-              ) : (
-                <>
-                  <FloppyDiskIcon className="size-4" />
-                  <span>{saveMutation.isPending ? "Saving..." : "Save"}</span>
-                </>
-              )}
+              <FloppyDiskIcon className="size-4" />
+              <span>{saveMutation.isPending ? "Saving..." : "Save"}</span>
             </Button>
           </div>
 
@@ -143,7 +134,6 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
             onChange={(e) => {
               setContent(e.target.value)
               setDirty(true)
-              setSavedToast(false)
             }}
             rows={18}
             className="min-h-80 font-mono text-base md:text-xs"

@@ -1,7 +1,6 @@
 import {
   BellIcon,
   CaretRightIcon,
-  CheckIcon,
   CodeIcon,
   CpuIcon,
   DatabaseIcon,
@@ -38,6 +37,7 @@ import { Badge } from "@/components/ui/badge"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useToast } from "@/components/ui/toast"
 import { WebSettingsTab } from "@/components/WebSettingsTab"
 import { ApiClientError, type ProfileRecord, api } from "@/lib/api"
 import {
@@ -68,6 +68,7 @@ const TAB_ICONS: Record<SettingsTab, ComponentType<{ className?: string }>> = {
 }
 
 export function SettingsPage() {
+  const toast = useToast()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { tab } = useParams({ strict: false }) as { tab?: string }
@@ -104,7 +105,6 @@ export function SettingsPage() {
   })
   lastTabByScope.current[activeScope] = activeTab
 
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const configQueryKey = ["config", targetProfileSlug ?? "__active__"] as const
@@ -115,8 +115,7 @@ export function SettingsPage() {
 
   const flashSuccess = (msg: string) => {
     setErrorMsg(null)
-    setStatusMsg(msg)
-    setTimeout(() => setStatusMsg(null), 3500)
+    toast.success(msg)
   }
 
   const saveConfigMutation = useMutation({
@@ -149,7 +148,6 @@ export function SettingsPage() {
       }
     },
     onError: (err) => {
-      setStatusMsg(null)
       setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to save config")
     },
   })
@@ -160,7 +158,6 @@ export function SettingsPage() {
       flashSuccess(`Test notification sent via '${res.notifier}'.`)
     },
     onError: (err) => {
-      setStatusMsg(null)
       setErrorMsg(err instanceof ApiClientError ? err.message : "Notification failed")
     },
   })
@@ -362,7 +359,6 @@ export function SettingsPage() {
             }}
             onFlash={flashSuccess}
             onError={(msg) => {
-              setStatusMsg(null)
               setErrorMsg(msg)
             }}
           />
@@ -383,7 +379,6 @@ export function SettingsPage() {
             }}
             onFlash={flashSuccess}
             onError={(msg) => {
-              setStatusMsg(null)
               setErrorMsg(msg)
             }}
           />
@@ -669,12 +664,6 @@ export function SettingsPage() {
               <Alert variant="destructive">
                 <WarningCircleIcon className="size-4" />
                 <AlertDescription>{errorMsg}</AlertDescription>
-              </Alert>
-            )}
-            {statusMsg && (
-              <Alert>
-                <CheckIcon className="size-4" />
-                <AlertDescription>{statusMsg}</AlertDescription>
               </Alert>
             )}
 

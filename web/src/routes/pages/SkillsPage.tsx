@@ -1,6 +1,5 @@
 import {
   BookOpenIcon,
-  CheckIcon,
   FloppyDiskIcon,
   PlusIcon,
   TrashIcon,
@@ -29,14 +28,15 @@ import {
 } from "@/components/ui/responsive-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
+import { useToast } from "@/components/ui/toast"
 import { ApiClientError, api, type SkillInfo } from "@/lib/api"
 
 export function SkillsPage() {
+  const toast = useToast()
   const queryClient = useQueryClient()
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
   const [editorContent, setEditorContent] = useState("")
   const [dirty, setDirty] = useState(false)
-  const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   // Create dialog state
@@ -93,13 +93,12 @@ export function SkillsPage() {
     onSuccess: (updated) => {
       setDirty(false)
       setError(null)
-      setSaved(true)
+      toast.success(`${selectedSlug}/SKILL.md saved.`)
       queryClient.setQueryData(["skill", selectedSlug], updated)
       queryClient.invalidateQueries({ queryKey: ["skills"] })
       queryClient.invalidateQueries({ queryKey: ["revisions", "skill", selectedSlug] })
       queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
       queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
-      setTimeout(() => setSaved(false), 2000)
     },
     onError: (err) => {
       setError(err instanceof ApiClientError ? err.message : "Failed to save skill")
@@ -254,7 +253,6 @@ export function SkillsPage() {
                         onClick={() => {
                           setSelectedSlug(skill.slug)
                           setDirty(false)
-                          setSaved(false)
                         }}
                         className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
                           active
@@ -289,7 +287,6 @@ export function SkillsPage() {
                         onClick={() => {
                           setSelectedSlug(slug)
                           setDirty(false)
-                          setSaved(false)
                         }}
                         className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
                           active
@@ -330,17 +327,8 @@ export function SkillsPage() {
                         disabled={!dirty || saveMutation.isPending}
                         onClick={() => saveMutation.mutate()}
                       >
-                        {saved ? (
-                          <>
-                            <CheckIcon className="size-4" />
-                            <span>Saved</span>
-                          </>
-                        ) : (
-                          <>
-                            <FloppyDiskIcon className="size-4" />
-                            <span>Save</span>
-                          </>
-                        )}
+                        <FloppyDiskIcon className="size-4" />
+                        <span>Save</span>
                       </Button>
                       <Button
                         variant="ghost"
@@ -362,7 +350,6 @@ export function SkillsPage() {
                       onChange={(e) => {
                         setEditorContent(e.target.value)
                         setDirty(true)
-                        setSaved(false)
                       }}
                       rows={18}
                       className="min-h-80 font-mono text-base md:text-xs"
