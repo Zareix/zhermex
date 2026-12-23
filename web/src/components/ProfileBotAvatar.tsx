@@ -43,6 +43,7 @@ export function ProfileBotAvatar({
   size = 20,
   paused = false,
   state = "default",
+  interactive = false,
   title,
   className,
   ref,
@@ -51,6 +52,8 @@ export function ProfileBotAvatar({
   size?: number
   paused?: boolean
   state?: ComponentProps<typeof BotAvatar>["state"]
+  /** Enable pointer play and default hop/spin timing (large New chat avatar). */
+  interactive?: boolean
   title?: string
   className?: string
   /** React 19: forwarded to the underlying canvas (favicon capture, etc.). */
@@ -63,12 +66,11 @@ export function ProfileBotAvatar({
       state={state}
       size={size}
       paused={paused}
-      interactive={false}
-      // Saut sans tour complet, et plus de saut spontané en idle : le spin
-      // et le hop toutes les ~8 s font trop d'agitation pour un avatar
-      // de 20 px dans la sidebar.
-      jumpSpin={0}
-      jumpEvery={0}
+      interactive={interactive}
+      // Par défaut, saut sans tour complet et pas de saut spontané en idle :
+      // trop d'agitation pour un avatar de 20 px dans la sidebar.
+      jumpSpin={interactive ? undefined : 0}
+      jumpEvery={interactive ? undefined : 0}
       title={title}
       className={cn("shrink-0", className)}
     />

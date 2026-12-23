@@ -85,6 +85,7 @@ export function NewChatPage() {
               <ProfileBotAvatar
                 profile={activeProfile}
                 size={72}
+                interactive
                 title={`Profil ${activeProfile.slug}`}
                 className="mb-2"
               />
