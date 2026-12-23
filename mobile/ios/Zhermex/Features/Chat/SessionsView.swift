@@ -308,10 +308,12 @@ struct SessionsView: View {
 
     Button {
       Task {
-        if let slug = session.profileSlug, !slug.isEmpty, slug != auth.activeProfile?.slug {
-          await auth.switchProfile(slug: slug)
-        }
-        router.openSession(id: session.id, title: session.title.isEmpty ? "Chat" : session.title)
+        await router.openSessionInProfile(
+          id: session.id,
+          title: session.title.isEmpty ? "Chat" : session.title,
+          profileSlug: session.profileSlug,
+          auth: auth
+        )
       }
     } label: {
       HStack(spacing: 12) {
