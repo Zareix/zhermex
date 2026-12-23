@@ -3,7 +3,6 @@ import {
   ArrowSquareOutIcon,
   ChatCircleTextIcon,
   CheckCircleIcon,
-  CheckIcon,
   GitBranchIcon,
   GitPullRequestIcon,
   MinusCircleIcon,
@@ -46,9 +45,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useToast } from "@/components/ui/toast"
 import {
   ApiClientError,
-  type CodeCycleReport,
   type CodeIssueStatus,
   type CodeLaunchOutcome,
   type EvaluatedIssue,
@@ -411,6 +410,7 @@ function LaunchIssueDialog({
 }
 
 export function CodePage() {
+  const toast = useToast()
   const queryClient = useQueryClient()
   const authQuery = useAuthStatus()
   const codeEnabled = Boolean(authQuery.data?.code_enabled)
@@ -418,9 +418,6 @@ export function CodePage() {
   const [repoFilter, setRepoFilter] = useState<string>("__all__")
   const [showIgnored, setShowIgnored] = useState(false)
   const [selectedIssue, setSelectedIssue] = useState<EvaluatedIssue | null>(null)
-  const [launchOutcome, setLaunchOutcome] = useState<CodeLaunchOutcome | null>(null)
-  const [cycleReport, setCycleReport] = useState<CodeCycleReport | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
 
   const issuesQuery = useQuery({
     queryKey: ["code-issues"],
@@ -431,13 +428,42 @@ export function CodePage() {
   const runCycleMutation = useMutation({
     mutationFn: () => api.runCodeCycle(repoFilter === "__all__" ? undefined : { repo: repoFilter }),
     onSuccess: (report) => {
-      setActionError(null)
-      setLaunchOutcome(null)
-      setCycleReport(report)
       queryClient.invalidateQueries({ queryKey: ["code-issues"] })
+      const launched = report.launched
+      toast.success(
+        `Cycle complete: scanned ${report.scanned_repos} repo(s), launched ${launched.length} issue(s), ${report.remaining_eligible.length} remaining eligible.`,
+        launched.length > 0
+          ? {
+              description: (
+                <span className="flex flex-wrap gap-2">
+                  {launched.map((item) => (
+                    <span
+                      key={`${item.repo}#${item.issue_number}`}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px]"
+                    >
+                      <span>
+                        {item.repo}#{item.issue_number}
+                      </span>
+                      {item.thread_url && (
+                        <a
+                          href={item.thread_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-primary hover:underline"
+                        >
+                          <ArrowSquareOutIcon className="size-3" />
+                        </a>
+                      )}
+                    </span>
+                  ))}
+                </span>
+              ),
+            }
+          : undefined,
+      )
     },
     onError: (err) => {
-      setActionError(err instanceof ApiClientError ? err.message : "Failed to run code cycle")
+      toast.error(err instanceof ApiClientError ? err.message : "Failed to run code cycle")
     },
   })
 
@@ -595,14 +621,7 @@ export function CodePage() {
           </div>
         </div>
 
-        {/* Errors & Outcome Banners */}
-        {actionError && (
-          <Alert variant="destructive">
-            <WarningCircleIcon className="size-4" />
-            <AlertDescription>{actionError}</AlertDescription>
-          </Alert>
-        )}
-
+        {/* Errors Banners */}
         {issuesQuery.isError && (
           <Alert variant="destructive">
             <WarningCircleIcon className="size-4" />
@@ -621,69 +640,6 @@ export function CodePage() {
               {issuesQuery.data.repo_errors.map((err, i) => (
                 <p key={i}>{err}</p>
               ))}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {launchOutcome && (
-          <Alert>
-            <CheckIcon className="size-4" />
-            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span>
-                Launched{" "}
-                <strong>
-                  {launchOutcome.repo}#{launchOutcome.issue_number}
-                </strong>{" "}
-                ({launchOutcome.tier}, {launchOutcome.model})
-              </span>
-              {launchOutcome.thread_url && (
-                <a
-                  href={launchOutcome.thread_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                >
-                  <span>Open thread</span>
-                  <ArrowSquareOutIcon className="size-3.5" />
-                </a>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {cycleReport && (
-          <Alert>
-            <CheckIcon className="size-4" />
-            <AlertDescription className="space-y-1.5 text-xs">
-              <p>
-                Cycle complete: scanned <strong>{cycleReport.scanned_repos}</strong> repo(s),
-                launched <strong>{cycleReport.launched.length}</strong> issue(s),{" "}
-                <strong>{cycleReport.remaining_eligible.length}</strong> remaining eligible.
-              </p>
-              {cycleReport.launched.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {cycleReport.launched.map((item) => (
-                    <span
-                      key={`${item.repo}#${item.issue_number}`}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px]"
-                    >
-                      <span>
-                        {item.repo}#{item.issue_number}
-                      </span>
-                      {item.thread_url && (
-                        <a
-                          href={item.thread_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-primary hover:underline"
-                        >
-                          <ArrowSquareOutIcon className="size-3" />
-                        </a>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              )}
             </AlertDescription>
           </Alert>
         )}
@@ -756,8 +712,12 @@ export function CodePage() {
             if (!open) setSelectedIssue(null)
           }}
           onLaunched={(outcome) => {
-            setCycleReport(null)
-            setLaunchOutcome(outcome)
+            toast.success(
+              `Launched ${outcome.repo}#${outcome.issue_number} (${outcome.tier}, ${outcome.model})`,
+              outcome.thread_url
+                ? { action: { label: "Open thread", href: outcome.thread_url } }
+                : undefined,
+            )
           }}
         />
       </div>

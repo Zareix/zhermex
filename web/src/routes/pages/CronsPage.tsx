@@ -1,4 +1,4 @@
-import { CheckIcon, ClockIcon, PlusIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { ClockIcon, PlusIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 
@@ -9,13 +9,14 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useToast } from "@/components/ui/toast"
 import { type CronRecord, api } from "@/lib/api"
 
 export function CronsPage() {
+  const toast = useToast()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [formSession, setFormSession] = useState(0)
   const [editing, setEditing] = useState<CronRecord | null>(null)
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const cronsQuery = useQuery({
@@ -32,8 +33,7 @@ export function CronsPage() {
 
   const flashSuccess = (msg: string) => {
     setErrorMsg(null)
-    setStatusMsg(msg)
-    setTimeout(() => setStatusMsg(null), 3500)
+    toast.success(msg)
   }
 
   const crons = cronsQuery.data ?? []
@@ -66,12 +66,6 @@ export function CronsPage() {
           <Alert variant="destructive">
             <WarningCircleIcon className="size-4" />
             <AlertDescription>{errorMsg}</AlertDescription>
-          </Alert>
-        )}
-        {statusMsg && (
-          <Alert>
-            <CheckIcon className="size-4" />
-            <AlertDescription>{statusMsg}</AlertDescription>
           </Alert>
         )}
 
@@ -109,7 +103,6 @@ export function CronsPage() {
                 }}
                 onFlash={flashSuccess}
                 onError={(msg) => {
-                  setStatusMsg(null)
                   setErrorMsg(msg)
                 }}
               />
