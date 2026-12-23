@@ -163,7 +163,7 @@ function ResponsiveDialogBody({ className, ...props }: React.ComponentProps<"div
     return (
       <div
         data-slot="responsive-dialog-body"
-        className={cn("min-h-0 flex-1 overflow-y-auto px-4 py-3", className)}
+        className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-3", className)}
         {...props}
       />
     )
@@ -172,7 +172,7 @@ function ResponsiveDialogBody({ className, ...props }: React.ComponentProps<"div
   return (
     <div
       data-slot="responsive-dialog-body"
-      className={cn("-mx-1 min-h-0 flex-1 overflow-y-auto px-1", className)}
+      className={cn("-mx-1 min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1", className)}
       {...props}
     />
   )
