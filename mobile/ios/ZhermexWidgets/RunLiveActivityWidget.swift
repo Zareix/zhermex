@@ -14,24 +14,12 @@ struct RunLiveActivityWidget: Widget {
     } dynamicIsland: { context in
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          HStack(spacing: 6) {
-            RunProfileAvatarView(
-              slug: context.attributes.profileSlug,
-              avatar: context.attributes.avatar,
-              size: 24
-            )
-            HStack(spacing: 4) {
-              Text(phaseLabel(context.state))
-                .lineLimit(1)
-              if context.state.stepCount > 0 {
-                Text("· \(context.state.stepCount) steps")
-                  .foregroundStyle(.white.opacity(0.7))
-                  .lineLimit(1)
-              }
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
-          }
+          RunProfileAvatarView(
+            slug: context.attributes.profileSlug,
+            avatar: context.attributes.avatar,
+            size: 26
+          )
+          .padding(.leading, 6)
         }
         DynamicIslandExpandedRegion(.trailing) {
           RunTimerView(
@@ -39,16 +27,14 @@ struct RunLiveActivityWidget: Widget {
             state: context.state,
             isStale: context.isStale
           )
-          .font(.caption.monospacedDigit())
+          .font(.subheadline.monospacedDigit().weight(.semibold))
           .foregroundStyle(.white)
-          .frame(maxWidth: .infinity, alignment: .trailing)
+          .padding(.trailing, 6)
         }
-        DynamicIslandExpandedRegion(.center) {
-          Text(context.state.sessionTitle)
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.85))
-            .lineLimit(1)
-            .truncationMode(.tail)
+        DynamicIslandExpandedRegion(.bottom) {
+          RunDetailsView(state: context.state)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
         }
       } compactLeading: {
         RunProfileAvatarView(
@@ -60,11 +46,11 @@ struct RunLiveActivityWidget: Widget {
         RunTimerView(
           attributes: context.attributes,
           state: context.state,
-          isStale: context.isStale
+          isStale: context.isStale,
+          compact: true
         )
         .font(.caption2.monospacedDigit())
         .foregroundStyle(.white)
-        .frame(width: 46)
       } minimal: {
         RunProfileAvatarView(
           slug: context.attributes.profileSlug,
@@ -88,26 +74,7 @@ private struct RunLockScreenView: View {
         size: 32
       )
 
-      VStack(alignment: .leading, spacing: 3) {
-        Text(context.state.sessionTitle)
-          .font(.headline)
-          .foregroundStyle(.white)
-          .lineLimit(1)
-          .truncationMode(.tail)
-        HStack(spacing: 6) {
-          Text(phaseLabel(context.state))
-            .lineLimit(1)
-          if context.state.stepCount > 0 {
-            Text("· \(context.state.stepCount) steps")
-              .foregroundStyle(.white.opacity(0.7))
-              .lineLimit(1)
-          }
-        }
-        .font(.subheadline)
-        .foregroundStyle(.white.opacity(0.85))
-      }
-
-      Spacer(minLength: 4)
+      RunDetailsView(state: context.state)
 
       RunTimerView(
         attributes: context.attributes,
@@ -119,6 +86,34 @@ private struct RunLockScreenView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 12)
+  }
+}
+
+private struct RunDetailsView: View {
+  let state: RunActivityAttributes.ContentState
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(state.sessionTitle)
+        .font(.headline)
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .truncationMode(.tail)
+      HStack(spacing: 6) {
+        Text(phaseLabel(state))
+          .lineLimit(1)
+          .truncationMode(.tail)
+        if state.stepCount > 0 {
+          Text("· \(state.stepCount) steps")
+            .foregroundStyle(.white.opacity(0.7))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+      }
+      .font(.subheadline)
+      .foregroundStyle(.white.opacity(0.85))
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -188,15 +183,31 @@ private struct RunTimerView: View {
   let attributes: RunActivityAttributes
   let state: RunActivityAttributes.ContentState
   let isStale: Bool
+  var compact: Bool = false
 
   var body: some View {
     if state.phase.isTerminal {
       Text(state.finalState ?? phaseLabel(phase: state.phase))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     } else if isStale {
       Text("Stale")
         .foregroundStyle(.orange)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     } else {
-      Text(Date(timeIntervalSince1970: attributes.startedAt), style: .timer)
+      // `Text(_, style: .timer)` expands greedily and left-aligns in WidgetKit;
+      // overlaying it onto a hidden template keeps it compact and trailing-aligned.
+      let elapsed = Date().timeIntervalSince1970 - attributes.startedAt
+      let template = (compact && elapsed < 3600) ? "00:00" : "0:00:00"
+      Text(template)
+        .hidden()
+        .overlay(alignment: .trailing) {
+          Text(Date(timeIntervalSince1970: attributes.startedAt), style: .timer)
+            .multilineTextAlignment(.trailing)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+        }
     }
   }
 }
