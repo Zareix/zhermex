@@ -8,14 +8,12 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState, useCallback } from "react"
-import { ThinkingOrb } from "thinking-orbs"
 
 import { CompactionCheckpoint } from "@/components/chat/CompactionCheckpoint"
 import { CronResultView } from "@/components/chat/CronResultView"
 import { MessageRow } from "@/components/chat/MessageRow"
 import { PromptComposer } from "@/components/chat/PromptComposer"
 import { QueuedMessages } from "@/components/chat/QueuedMessages"
-import { ReasoningTrace } from "@/components/chat/ReasoningTrace"
 import { SecretPromptBar } from "@/components/chat/SecretPromptCard"
 import { SessionInfoButton } from "@/components/chat/SessionInfoButton"
 import { ToolCallGroupTrace, type ResolvedToolGroupStep } from "@/components/chat/ToolCallTrace"
@@ -39,7 +37,6 @@ import {
   useMessageScroller,
 } from "@/components/ui/message-scroller"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace"
 import { ApiClientError, type ContentPart, type SessionCompactionRecord, api } from "@/lib/api"
 import {
   type CronViewMode,
@@ -480,21 +477,30 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
         compactionsAfterMessage,
         liveUncommittedTools,
         liveThinking: stream.thinking,
-        includeLiveTools: isRunning && !liveTurnRendered && !failedRun && !stream.text,
+        includeLiveActivity: isRunning && !liveTurnRendered && !failedRun,
       }),
     [
       messages,
       compactionsAfterMessage,
       liveUncommittedTools,
       stream.thinking,
-      stream.text,
       isRunning,
       liveTurnRendered,
       failedRun,
     ],
   )
-  const remainingLiveTools = timeline.consumedLiveTools ? [] : liveUncommittedTools
-  const remainingLiveThinking = timeline.consumedLiveThinking ? "" : stream.thinking
+  const liveStartedAt = stream.runStartedAt ?? detailQuery.data?.active_run?.started_at ?? null
+  const showLiveText = isRunning && !liveTurnRendered && stream.text.length > 0
+  const lastTimelineItem = timeline.items.at(-1)
+  const lastGroupIsFinished =
+    lastTimelineItem?.kind === "tool_group" &&
+    lastTimelineItem.lastMessageId !== null &&
+    turnDurationByMessageId.has(lastTimelineItem.lastMessageId)
+  const activeGroupId =
+    isRunning && !showLiveText && !lastGroupIsFinished && lastTimelineItem?.kind === "tool_group"
+      ? lastTimelineItem.id
+      : null
+  const showTrailingLiveTimer = isRunning && !showLiveText && !activeGroupId
 
   if (detailQuery.isLoading) {
     return (
@@ -635,18 +641,26 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                       const groupDuration = item.lastMessageId
                         ? turnDurationByMessageId.get(item.lastMessageId)
                         : undefined
+                      const showLiveGroupTimer = item.id === activeGroupId
                       return (
                         <MessageScrollerItem key={item.id} messageId={item.id}>
                           <Message align="start">
                             <MessageContent>
                               <ToolCallGroupTrace steps={resolvedSteps} />
-                              {groupDuration && (
+                              {(groupDuration || showLiveGroupTimer) && (
                                 <MessageFooter className="gap-1 tabular-nums">
-                                  <TurnDurationFooter
-                                    duration={groupDuration}
-                                    profile={turnProfile}
-                                    paused={item.lastMessageId !== lastAssistantMessageId}
-                                  />
+                                  {groupDuration ? (
+                                    <TurnDurationFooter
+                                      duration={groupDuration}
+                                      profile={turnProfile}
+                                      paused={item.lastMessageId !== lastAssistantMessageId}
+                                    />
+                                  ) : (
+                                    <LiveTurnTimer
+                                      startedAt={liveStartedAt}
+                                      profile={turnProfile}
+                                    />
+                                  )}
                                 </MessageFooter>
                               )}
                             </MessageContent>
@@ -715,50 +729,30 @@ function SessionChatInner({ sessionId }: { sessionId: string }) {
                   </MessageScrollerItem>
                 )}
 
-                {isRunning && !liveTurnRendered && (
+                {showLiveText && (
                   <MessageScrollerItem
                     messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
                   >
                     <Message align="start">
                       <MessageContent>
-                        {remainingLiveThinking && (
-                          <ReasoningTrace text={remainingLiveThinking} streaming />
-                        )}
-                        {remainingLiveTools.length > 0 && (
-                          <ToolCallGroupTrace
-                            steps={remainingLiveTools.map<ResolvedToolGroupStep>((tc) => ({
-                              kind: "tool_call",
-                              id: tc.id,
-                              name: tc.name,
-                              args: tc.arguments,
-                              output: tc.output,
-                              status: tc.status,
-                            }))}
-                          />
-                        )}
-                        {!stream.thinking && !stream.text && liveUncommittedTools.length === 0 && (
-                          <Trace>
-                            <TraceLine status="running">
-                              <TraceIcon>
-                                <ThinkingOrb state="composing" size={20} />
-                              </TraceIcon>
-                              <TraceTitle>Thinking</TraceTitle>
-                            </TraceLine>
-                          </Trace>
-                        )}
-                        {stream.text && (
-                          <Bubble variant="ghost">
-                            <BubbleContent className="w-full">
-                              <MarkdownMessage content={stream.text} isStreaming={isRunning} />
-                            </BubbleContent>
-                          </Bubble>
-                        )}
-                        <LiveTurnTimer
-                          startedAt={
-                            stream.runStartedAt ?? detailQuery.data.active_run?.started_at ?? null
-                          }
-                          profile={turnProfile}
-                        />
+                        <Bubble variant="ghost">
+                          <BubbleContent className="w-full">
+                            <MarkdownMessage content={stream.text} isStreaming={isRunning} />
+                          </BubbleContent>
+                        </Bubble>
+                        <LiveTurnTimer startedAt={liveStartedAt} profile={turnProfile} />
+                      </MessageContent>
+                    </Message>
+                  </MessageScrollerItem>
+                )}
+
+                {showTrailingLiveTimer && (
+                  <MessageScrollerItem
+                    messageId={effectiveRunId ? `streaming-${effectiveRunId}` : "streaming"}
+                  >
+                    <Message align="start">
+                      <MessageContent>
+                        <LiveTurnTimer startedAt={liveStartedAt} profile={turnProfile} />
                       </MessageContent>
                     </Message>
                   </MessageScrollerItem>

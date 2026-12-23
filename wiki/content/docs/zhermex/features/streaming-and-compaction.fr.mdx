@@ -30,6 +30,8 @@ Zhermex découple totalement l'exécution de l'agent des connexions HTTP cliente
 
 L'`usage` d'un run inclut les compteurs de cache du provider (`cached_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`). Ils sont persistés dans SQLite et exposés dans le panneau d'infos de session (taux de cache hit, tokens lus/créés) et le tableau de bord Usage & Health.
 
+Dans le chat web, le reasoning live est fondu dans le groupe de tool calls dépliable courant au lieu d'afficher une ligne « Thinking » séparée, et l'avatar du profil + le chrono écoulé restent visibles pendant tout le run (thinking seul, outils en cours et streaming texte). Le bloc d'activité live bascule proprement vers le groupe commité sans dupliquer le timer, puis seul le footer de durée finale subsiste à la fin du run.
+
 ## Compaction automatique & manuelle
 
 Avant chaque appel LLM, Zhermex calcule la taille du contexte actif à partir du `prompt_tokens` réel remonté par le provider sur le dernier tour assistant post-compaction plus le delta des messages ajoutés depuis (avec repli heuristique sur le prompt système, le résumé, l'historique hors `thinking`, les pièces jointes texte inlinées et les schémas d'outils). Lorsque la limite est atteinte (`profile.context.compaction_percent` % de la fenêtre modèle, ou `profile.context.compaction_threshold_tokens`, défaut `100 000`) :
