@@ -2707,7 +2707,8 @@
         "required": [
           "needs_setup",
           "authenticated",
-          "code_enabled"
+          "code_enabled",
+          "code_enabled_by_profile"
         ],
         "properties": {
           "active_profile": {
@@ -2725,6 +2726,15 @@
           },
           "code_enabled": {
             "type": "boolean"
+          },
+          "code_enabled_by_profile": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "needs_setup": {
             "type": "boolean"
@@ -4561,7 +4571,8 @@
           "user",
           "active_profile",
           "profiles",
-          "code_enabled"
+          "code_enabled",
+          "code_enabled_by_profile"
         ],
         "properties": {
           "active_profile": {
@@ -4569,6 +4580,15 @@
           },
           "code_enabled": {
             "type": "boolean"
+          },
+          "code_enabled_by_profile": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "profiles": {
             "type": "array",

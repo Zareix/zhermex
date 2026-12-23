@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/sidebar"
 import { isDesktopApp } from "@/lib/desktop"
 import { type ThemeMode, useTheme } from "@/lib/theme"
-import { useAuthStatus } from "@/lib/useProfiles"
+import { isCodeAvailable, useAuthStatus } from "@/lib/useProfiles"
 
 import { SidebarSessions } from "./SidebarSessions"
 
@@ -67,9 +67,9 @@ export function AppSidebar({
   const { setOpenMobile } = useSidebar()
   const { mode, cycleMode } = useTheme()
   const authQuery = useAuthStatus()
-  const codeEnabled = Boolean(authQuery.data?.code_enabled)
+  const codeAvailable = isCodeAvailable(authQuery.data)
 
-  const navItems = codeEnabled
+  const navItems = codeAvailable
     ? [
         ...configNavItems.slice(0, 3),
         { to: "/code" as const, label: "Code", icon: GitBranchIcon },

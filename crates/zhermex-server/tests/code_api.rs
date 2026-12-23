@@ -169,6 +169,10 @@ async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
     )
     .unwrap();
     assert_eq!(status_json["code_enabled"], false);
+    assert_eq!(
+        status_json["code_enabled_by_profile"],
+        serde_json::json!({ "default": false })
+    );
 
     // Enable global integrations + profile repos
     {
@@ -205,6 +209,74 @@ async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
     )
     .unwrap();
     assert_eq!(me_json["code_enabled"], true);
+    assert_eq!(
+        me_json["code_enabled_by_profile"],
+        serde_json::json!({ "default": true })
+    );
+
+    // Create a second profile without code.repos and check per-profile availability.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/profiles")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"slug":"personal","display_name":"Personal"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/auth/status")
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-zhermex-profile", "personal")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let personal_status: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(personal_status["active_profile"]["slug"], "personal");
+    assert_eq!(personal_status["code_enabled"], false);
+    assert_eq!(
+        personal_status["code_enabled_by_profile"],
+        serde_json::json!({ "default": true, "personal": false })
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/auth/me")
+                .header("authorization", format!("Bearer {token}"))
+                .header("x-zhermex-profile", "personal")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let personal_me: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(personal_me["active_profile"]["slug"], "personal");
+    assert_eq!(personal_me["code_enabled"], false);
+    assert_eq!(
+        personal_me["code_enabled_by_profile"],
+        serde_json::json!({ "default": true, "personal": false })
+    );
 
     // GET /api/v1/code/issues
     let res = app

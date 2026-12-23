@@ -171,7 +171,7 @@ notifications:
 
 ## Validation, backups automatiques & rechargement à chaud
 
-L'interface `/settings` reflète directement cette séparation en deux portées : **Global** en premier (`LLM Providers`, `Notifiers`, `Integrations` avec bouton **Test connection**, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`), suivi d'un accordéon repliable listant tous les profils (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `Code`, `profile.yaml`). La page `/code` (et l'onglet iOS `Code`) n'apparaît que lorsque `code_enabled` vaut `true` (`integrations.t3_code` et `integrations.github` configurés + au moins un dépôt dans `profile.code.repos`).
+L'interface `/settings` reflète directement cette séparation en deux portées : **Global** en premier (`LLM Providers`, `Notifiers`, `Integrations` avec bouton **Test connection**, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`), suivi d'un accordéon repliable listant tous les profils (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `Code`, `profile.yaml`). La page `/code` (et l'onglet iOS `Code`) reste visible tant qu'au moins un profil est `code_enabled` (`integrations.t3_code` et `integrations.github` configurés + au moins un dépôt dans `profile.code.repos`), et bascule automatiquement vers un profil compatible à l'ouverture depuis un profil non compatible.
 
 Toute modification via `/settings` (formulaire structuré ou éditeur YAML brut) ou via l'outil agent `config_patch` :
 

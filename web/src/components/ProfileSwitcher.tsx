@@ -6,7 +6,6 @@ import {
   UserCircleIcon,
 } from "@phosphor-icons/react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useState } from "react"
 
 import {
@@ -52,7 +51,6 @@ export function ProfileSwitcher({
   activeProfileSlug: string
   onSwitched?: () => void
 }) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [dialog, setDialog] = useState<ProfileDialogState | null>(null)
   const [slug, setSlug] = useState("")
@@ -70,7 +68,6 @@ export function ProfileSwitcher({
     if (nextSlug === activeProfileSlug) return
     setActiveProfileSlug(nextSlug)
     onSwitched?.()
-    await navigate({ to: "/" })
     await queryClient.invalidateQueries()
   }
 

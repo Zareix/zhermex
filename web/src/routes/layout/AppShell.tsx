@@ -9,7 +9,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { ToastProvider } from "@/components/ui/toast"
 import { UpdateBanner } from "@/components/UpdateBanner"
-import { api, setActiveProfileSlug } from "@/lib/api"
+import { api, setActiveProfileSlug, setLastCodeProfileSlug } from "@/lib/api"
 import { isDesktopApp } from "@/lib/desktop"
 import { versionMismatch } from "@/lib/version"
 
@@ -60,6 +60,7 @@ export function AppShell() {
     mutationFn: api.logout,
     onSuccess: () => {
       setActiveProfileSlug(null)
+      setLastCodeProfileSlug(null)
       queryClient.clear()
       queryClient.invalidateQueries({ queryKey: ["auth-status"] })
       // Desktop shell: drop the keychain token and reopen onboarding.

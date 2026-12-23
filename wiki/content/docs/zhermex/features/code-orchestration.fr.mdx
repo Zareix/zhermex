@@ -10,7 +10,7 @@ Le même moteur `CodeEngine` alimente **`CronKind::Code`**, la CLI **`zhermex co
 
 ## Configuration (Intégrations globales + Dépôts du profil)
 
-L'orchestration Code requiert à la fois les identifiants globaux et au moins un dépôt configuré sur le profil actif (`code_enabled` passe alors à `true`) :
+L'orchestration Code requiert à la fois les identifiants globaux et au moins un dépôt configuré sur un profil (`code_enabled` passe alors à `true` pour ce profil, et `code_enabled_by_profile` expose la disponibilité par profil) :
 
 1. **Intégrations globales (`config.yaml` → `integrations`)** — à configurer dans `/settings` sous **Global → Integrations** (avec bouton **Test connection**) ou dans `config.yaml` :
 
@@ -79,4 +79,4 @@ Vous pouvez lancer une issue manuellement depuis l'écran `/code`, l'onglet iOS 
 - **Workflow cron quotidien (`CronKind::Code`)** : planifiez un cron `kind: "code"` (ex : `0 9 * * *`) avec les options `dry_run` et `max_per_run`. Il s'exécute **in-process à 0 token LLM** (diagnostics `tracing` uniquement), crée une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer.
 - **CLI** : `zhermex code` expose les mêmes opérations `CodeEngine` depuis le terminal (y compris `--dry-run` sur les lancements manuels).
 - **Outil agent (`code_issues`)** : permet à l'agent conversationnel de lister les issues (`list`), lancer un cycle (`run`) ou lancer une issue précise (`launch`, avec `dry_run` optionnel).
-- **Webapp (`/code`) & iOS (onglet `Code`)** : vues dédiées prenant en charge le scan en direct, le filtre actives/ignorées, le lancement manuel d'une issue (override de tier + confirmation si PR ouverte) avec liens cliquables vers T3 Code, et le déclenchement d'un cycle automatique (`Run auto` ; iOS propose aussi Dry Run vs Live). Le `dry_run` sur lancement manuel est disponible via CLI, outil agent et API REST. Les deux surfaces UI sont automatiquement masquées lorsque `code_enabled` vaut `false`.
+- **Webapp (`/code`) & iOS (onglet `Code`)** : vues dédiées prenant en charge le scan en direct, le filtre actives/ignorées, le lancement manuel d'une issue (override de tier + confirmation si PR ouverte) avec liens cliquables vers T3 Code, et le déclenchement d'un cycle automatique (`Run auto` ; iOS propose aussi Dry Run vs Live). Le `dry_run` sur lancement manuel est disponible via CLI, outil agent et API REST. Les deux surfaces UI restent visibles tant qu'au moins un profil de l'utilisateur est `code_enabled` (ouvrir `/code` ou sélectionner l'onglet `Code` depuis un profil non compatible bascule automatiquement vers un profil compatible), et ne sont masquées que lorsqu'aucun profil n'est compatible.

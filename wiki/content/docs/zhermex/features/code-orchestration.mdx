@@ -10,7 +10,7 @@ The same `CodeEngine` powers **`CronKind::Code`**, the **`zhermex code`** CLI, t
 
 ## Setup (Global Integrations + Profile Repositories)
 
-Code orchestration requires both global credentials and at least one repository configured on the active profile (`code_enabled` becomes `true`):
+Code orchestration requires both global credentials and at least one repository configured on a profile (`code_enabled` becomes `true` for that profile, and `code_enabled_by_profile` exposes per-profile availability):
 
 1. **Global Integrations (`config.yaml` → `integrations`)** — configure in `/settings` under **Global → Integrations** (includes a **Test connection** button) or in `config.yaml`:
 
@@ -79,4 +79,4 @@ You can launch any single issue manually from the `/code` UI, the iOS **Code** t
 - **Daily `CronKind::Code` workflow**: schedule a `kind: "code"` cron (e.g. `0 9 * * *`) with optional `dry_run` and `max_per_run` overrides. It runs **in-process with 0 LLM tokens** (`tracing`-only diagnostics), opens a simplified cron session when actions occur, and stays silent under `on_output` when there is nothing to launch.
 - **CLI**: `zhermex code` exposes the same `CodeEngine` operations directly from the terminal (including `--dry-run` on manual launches).
 - **Agent tool (`code_issues`)**: lets the conversational agent inspect issues (`list`), run a cycle (`run`), or launch a specific issue (`launch`, with optional `dry_run`).
-- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Manual-launch `dry_run` is available via CLI, agent tool, and REST API. Both UI surfaces are automatically hidden whenever `code_enabled` is `false`.
+- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Manual-launch `dry_run` is available via CLI, agent tool, and REST API. Both UI surfaces remain visible as long as at least one of the user's profiles is `code_enabled` (opening `/code` or selecting the `Code` tab from an incompatible profile automatically switches to a compatible profile), and are hidden only when no profile is compatible.

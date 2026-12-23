@@ -13,7 +13,7 @@ import {
 } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -53,8 +53,10 @@ import {
   type EvaluatedIssue,
   type TierPreference,
   api,
+  setActiveProfileSlug,
+  setLastCodeProfileSlug,
 } from "@/lib/api"
-import { useAuthStatus } from "@/lib/useProfiles"
+import { pickCompatibleCodeProfile, useAuthStatus, useProfiles } from "@/lib/useProfiles"
 
 const TIER_ITEMS: Record<TierPreference, string> = {
   auto: "Auto (from issue labels)",
@@ -413,14 +415,68 @@ export function CodePage() {
   const toast = useToast()
   const queryClient = useQueryClient()
   const authQuery = useAuthStatus()
+  const profilesQuery = useProfiles()
+  const activeProfileSlug = authQuery.data?.active_profile?.slug
   const codeEnabled = Boolean(authQuery.data?.code_enabled)
+  const compatibleProfile = useMemo(
+    () => pickCompatibleCodeProfile(authQuery.data, profilesQuery.data),
+    [authQuery.data, profilesQuery.data],
+  )
+  const entryResolvedRef = useRef(false)
+  const [autoSwitchingTo, setAutoSwitchingTo] = useState<string | null>(null)
 
   const [repoFilter, setRepoFilter] = useState<string>("__all__")
   const [showIgnored, setShowIgnored] = useState(false)
   const [selectedIssue, setSelectedIssue] = useState<EvaluatedIssue | null>(null)
 
+  // Remember the most recently used Code-enabled profile for future auto-switches.
+  useEffect(() => {
+    if (codeEnabled && activeProfileSlug) {
+      setLastCodeProfileSlug(activeProfileSlug)
+    }
+  }, [codeEnabled, activeProfileSlug])
+
+  // Auto-switch once on entry when opening /code from a non-Code profile while another profile is compatible.
+  useEffect(() => {
+    if (entryResolvedRef.current) return
+    if (authQuery.isLoading || authQuery.isFetching || !authQuery.data) return
+    if (profilesQuery.isLoading) return
+    entryResolvedRef.current = true
+    if (codeEnabled) return
+    if (compatibleProfile && compatibleProfile !== activeProfileSlug) {
+      setAutoSwitchingTo(compatibleProfile)
+      setActiveProfileSlug(compatibleProfile)
+      void queryClient.invalidateQueries().finally(() => {
+        setAutoSwitchingTo(null)
+      })
+    }
+  }, [
+    authQuery.data,
+    authQuery.isLoading,
+    authQuery.isFetching,
+    profilesQuery.isLoading,
+    codeEnabled,
+    compatibleProfile,
+    activeProfileSlug,
+    queryClient,
+  ])
+
+  // Reset per-profile filter & modal selection when switching profiles while on /code.
+  const prevProfileRef = useRef<string | undefined>(activeProfileSlug)
+  useEffect(() => {
+    if (
+      prevProfileRef.current &&
+      activeProfileSlug &&
+      prevProfileRef.current !== activeProfileSlug
+    ) {
+      setRepoFilter("__all__")
+      setSelectedIssue(null)
+    }
+    prevProfileRef.current = activeProfileSlug
+  }, [activeProfileSlug])
+
   const issuesQuery = useQuery({
-    queryKey: ["code-issues"],
+    queryKey: ["code-issues", activeProfileSlug ?? "__active__"],
     queryFn: () => api.listCodeIssues(),
     enabled: codeEnabled,
   })
@@ -503,6 +559,21 @@ export function CodePage() {
     }
     return Array.from(groups.entries())
   }, [visibleIssues])
+
+  const pendingAutoSwitch =
+    Boolean(autoSwitchingTo) ||
+    (!entryResolvedRef.current && !codeEnabled && Boolean(compatibleProfile))
+
+  if (pendingAutoSwitch) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:p-6">
+        <div className="mx-auto max-w-4xl space-y-3">
+          <Skeleton className="h-8 w-40" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      </div>
+    )
+  }
 
   if (!authQuery.isLoading && !codeEnabled) {
     return (

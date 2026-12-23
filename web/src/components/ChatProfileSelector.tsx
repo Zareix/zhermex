@@ -1,6 +1,5 @@
 import { CaretDownIcon, CheckIcon } from "@phosphor-icons/react"
 import { useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
 
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
 import {
@@ -21,7 +20,6 @@ import { useAuthStatus, useProfiles } from "@/lib/useProfiles"
  * next message starts a session in that profile's own memory & skills.
  */
 export function ChatProfileSelector() {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
 
   // Same keys as AppShell / ProfileSwitcher: reactive to profile switches and
@@ -38,7 +36,6 @@ export function ChatProfileSelector() {
   const switchToProfile = async (slug: string) => {
     if (slug === activeSlug) return
     setActiveProfileSlug(slug)
-    await navigate({ to: "/" })
     await queryClient.invalidateQueries()
   }
 

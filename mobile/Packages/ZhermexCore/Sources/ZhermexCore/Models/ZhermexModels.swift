@@ -509,12 +509,15 @@ public struct AuthStatusResponse: Codable, Sendable, Equatable {
   public let activeProfile: ProfileRecord?
   /// `nil` on servers predating Code orchestration.
   public let codeEnabled: Bool?
+  /// `nil` on servers predating per-profile Code availability.
+  public let codeEnabledByProfile: [String: Bool]?
 
   enum CodingKeys: String, CodingKey {
     case authenticated, user
     case needsSetup = "needs_setup"
     case activeProfile = "active_profile"
     case codeEnabled = "code_enabled"
+    case codeEnabledByProfile = "code_enabled_by_profile"
   }
 }
 
@@ -534,11 +537,14 @@ public struct AuthMeResponse: Codable, Sendable, Equatable {
   public let activeProfile: ProfileRecord
   /// `nil` on servers predating Code orchestration.
   public let codeEnabled: Bool?
+  /// `nil` on servers predating per-profile Code availability.
+  public let codeEnabledByProfile: [String: Bool]?
 
   enum CodingKeys: String, CodingKey {
     case user
     case activeProfile = "active_profile"
     case codeEnabled = "code_enabled"
+    case codeEnabledByProfile = "code_enabled_by_profile"
   }
 }
 
