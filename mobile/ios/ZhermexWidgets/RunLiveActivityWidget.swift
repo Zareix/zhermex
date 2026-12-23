@@ -136,13 +136,13 @@ private struct RunProfileAvatarView: View {
     let face = resolved.face.flatMap(BotAvatarFace.init(rawValue:)) ?? .eyes
     let picked = resolved.color.flatMap(BotColor.init(_:)) ?? botType.preset.color
     let bodyColor = picked.shade(0, 0.25)
-
-    var cfg = BotAvatarDrawConfig(type: botType, face: face, color: bodyColor)
-    cfg.shading = shading
-    cfg.theme = colorScheme
-    cfg.scale = 2
-    // Live Activities only render one static snapshot: no animated Canvas.
-    cfg.still = true
+    let cfg = Self.drawingConfig(
+      botType: botType,
+      face: face,
+      color: bodyColor,
+      shading: shading,
+      colorScheme: colorScheme
+    )
 
     let box = Double(size)
     let full = box * BOT_AVATAR_OVERSCAN
@@ -159,6 +159,22 @@ private struct RunProfileAvatarView: View {
         .offset(y: -BOT_AVATAR_RISE * box)
       }
       .accessibilityHidden(true)
+  }
+
+  private static func drawingConfig(
+    botType: BotAvatarType,
+    face: BotAvatarFace,
+    color: BotColor,
+    shading: BotAvatarShading,
+    colorScheme: ColorScheme
+  ) -> BotAvatarDrawConfig {
+    var cfg = BotAvatarDrawConfig(type: botType, face: face, color: color)
+    cfg.shading = shading
+    cfg.theme = colorScheme
+    cfg.scale = 2
+    // Live Activities only render one static snapshot: no animated Canvas.
+    cfg.still = true
+    return cfg
   }
 
   private static func mappedShading(_ raw: String?) -> BotAvatarShading {
