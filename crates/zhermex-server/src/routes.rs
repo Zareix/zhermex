@@ -21,17 +21,15 @@ use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::code::{
-    BranchCleanupAction, BranchCleanupEntry, CleanupReport, CodeCycleReport, CodeIssueStatus,
-    CodeLaunchOutcome, CodeTestResult, CodeTier, EvaluatedIssue, TierPreference,
-    TrackerConnectionStatus, WorkerConnectionStatus,
+    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTestResult, CodeTier, EvaluatedIssue,
+    TierPreference, TrackerConnectionStatus, WorkerConnectionStatus,
 };
 use zhermex_core::config::{
-    ApnsConfig, CodeCleanupConfig, CodeCleanupMode, CodeModelsConfig, CodeRepoConfig,
-    GitHubIntegrationConfig, GlobalConfig, IntegrationsConfig, LogFormat, ModelPricing,
-    NotifierKind, NotifierLinkMode, ObservabilityConfig, OtlpConfig, OtlpProtocol,
-    ProfileCodeConfig, ProfileConfig, RetentionConfig, SecretsProviderKind, SecretsToolConfig,
-    StorageConfig, T3CodeIntegrationConfig, UploadsConfig, diff_json_keys, is_code_enabled,
-    normalize_public_url,
+    ApnsConfig, CodeModelsConfig, CodeRepoConfig, GitHubIntegrationConfig, GlobalConfig,
+    IntegrationsConfig, LogFormat, ModelPricing, NotifierKind, NotifierLinkMode,
+    ObservabilityConfig, OtlpConfig, OtlpProtocol, ProfileCodeConfig, ProfileConfig,
+    RetentionConfig, SecretsProviderKind, SecretsToolConfig, StorageConfig,
+    T3CodeIntegrationConfig, UploadsConfig, diff_json_keys, is_code_enabled, normalize_public_url,
 };
 use zhermex_core::events::{RunEventKind, SessionEvent};
 use zhermex_core::secrets::{
@@ -153,7 +151,6 @@ use crate::telemetry::RequestId;
         crate::code::list_code_issues,
         crate::code::launch_code_issue,
         crate::code::run_code_cycle,
-        crate::code::cleanup_code_branches,
         crate::code::test_code_connections,
         crate::attachments::upload_attachment,
         crate::attachments::get_attachment,
@@ -275,16 +272,11 @@ use crate::telemetry::RequestId;
         ProfileCodeConfig,
         CodeRepoConfig,
         CodeModelsConfig,
-        CodeCleanupMode,
-        CodeCleanupConfig,
         CodeTier,
         TierPreference,
         CodeIssueStatus,
         EvaluatedIssue,
         CodeLaunchOutcome,
-        BranchCleanupAction,
-        BranchCleanupEntry,
-        CleanupReport,
         CodeCycleReport,
         TrackerConnectionStatus,
         WorkerConnectionStatus,
@@ -292,7 +284,6 @@ use crate::telemetry::RequestId;
         crate::code::CodeIssuesResponse,
         crate::code::CodeLaunchRequest,
         crate::code::CodeRunRequest,
-        crate::code::CodeCleanupRequest,
         crate::code::CodeTestRequest,
         UploadsConfig,
         StorageConfig,
@@ -384,7 +375,6 @@ pub fn api_router() -> Router<AppState> {
         .route("/code/issues", get(crate::code::list_code_issues))
         .route("/code/launch", post(crate::code::launch_code_issue))
         .route("/code/run", post(crate::code::run_code_cycle))
-        .route("/code/cleanup", post(crate::code::cleanup_code_branches))
         .route("/code/test", post(crate::code::test_code_connections))
         // Only the upload route drops axum's fixed 2 MiB body limit; it
         // enforces `uploads.max_file_bytes` itself while streaming chunks.

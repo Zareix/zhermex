@@ -316,7 +316,6 @@ async fn execute_cron(
     match &cron.payload {
         CronPayload::Code {
             dry_run,
-            no_cleanup,
             max_per_run,
         } => {
             let engine = match crate::code::build_server_code_engine(state, profile_slug).await {
@@ -356,7 +355,6 @@ async fn execute_cron(
             let cycle_res = engine
                 .run_cycle(RunCycleOptions {
                     dry_run: *dry_run,
-                    no_cleanup: *no_cleanup,
                     max_per_run: *max_per_run,
                     ..Default::default()
                 })
@@ -366,8 +364,7 @@ async fn execute_cron(
                 Ok(report) => {
                     let any_succeeded = report.launched.iter().any(|o| o.status == "launched");
                     let has_failures = !report.repo_errors.is_empty()
-                        || report.launched.iter().any(|o| o.status == "failed")
-                        || report.cleanup.as_ref().is_some_and(|c| c.error_count > 0);
+                        || report.launched.iter().any(|o| o.status == "failed");
                     let status = if has_failures && !any_succeeded {
                         "failed"
                     } else {

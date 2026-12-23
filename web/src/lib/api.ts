@@ -638,8 +638,6 @@ export interface CodeRepoConfig {
   base_ref?: string | null
 }
 
-export type CodeCleanupMode = "off" | "dry_run" | "apply"
-
 export interface CodeProfileConfig {
   repos: CodeRepoConfig[]
   max_per_run: number
@@ -650,10 +648,6 @@ export interface CodeProfileConfig {
   models: {
     high: string
     low: string
-  }
-  cleanup: {
-    mode: CodeCleanupMode
-    orphan_after_days: number
   }
 }
 
@@ -762,7 +756,6 @@ export type CronPayload =
   | {
       kind: "code"
       dry_run?: boolean
-      no_cleanup?: boolean
       max_per_run?: number | null
     }
 
@@ -829,32 +822,12 @@ export interface CodeLaunchOutcome {
   error: string | null
 }
 
-export type BranchCleanupAction = "deleted" | "would_delete" | "error"
-
-export interface BranchCleanupEntry {
-  repo: string
-  branch: string
-  reason: string
-  action: BranchCleanupAction
-  error: string | null
-}
-
-export interface CleanupReport {
-  mode: string
-  dry_run: boolean
-  deleted_count: number
-  would_delete_count: number
-  error_count: number
-  entries: BranchCleanupEntry[]
-}
-
 export interface CodeCycleReport {
   dry_run: boolean
   scanned_repos: number
   launched: CodeLaunchOutcome[]
   remaining_eligible: EvaluatedIssue[]
   repo_errors: string[]
-  cleanup: CleanupReport | null
   markdown: string
 }
 
@@ -1315,17 +1288,11 @@ export const api = {
     }),
   runCodeCycle: (body?: {
     dry_run?: boolean
-    no_cleanup?: boolean
     max_per_run?: number
     repo?: string
     tier?: TierPreference
   }) =>
     request<CodeCycleReport>("/code/run", {
-      method: "POST",
-      body: JSON.stringify(body ?? {}),
-    }),
-  cleanupCodeBranches: (body?: { dry_run?: boolean; repo?: string }) =>
-    request<CleanupReport>("/code/cleanup", {
       method: "POST",
       body: JSON.stringify(body ?? {}),
     }),

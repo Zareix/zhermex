@@ -77,7 +77,6 @@ struct CronManageArgs {
     enabled: Option<bool>,
     limit: Option<i64>,
     dry_run: Option<bool>,
-    no_cleanup: Option<bool>,
     max_per_run: Option<usize>,
 }
 
@@ -110,17 +109,15 @@ fn build_payload(
             })
         }
         "code" => {
-            let (prev_dry_run, prev_no_cleanup, prev_max) = match existing {
+            let (prev_dry_run, prev_max) = match existing {
                 Some(CronPayload::Code {
                     dry_run,
-                    no_cleanup,
                     max_per_run,
-                }) => (*dry_run, *no_cleanup, *max_per_run),
-                _ => (false, false, None),
+                }) => (*dry_run, *max_per_run),
+                _ => (false, None),
             };
             Ok(CronPayload::Code {
                 dry_run: args.dry_run.unwrap_or(prev_dry_run),
-                no_cleanup: args.no_cleanup.unwrap_or(prev_no_cleanup),
                 max_per_run: args.max_per_run.or(prev_max),
             })
         }
@@ -154,8 +151,7 @@ impl Tool for CronManageTool {
                     "model_override": { "type": "string", "description": "Optional model ID override for kind='prompt'" },
                     "command": { "type": "string", "description": "Shell command for kind='script'" },
                     "cwd": { "type": "string", "description": "Optional working directory for kind='script'" },
-                    "dry_run": { "type": "boolean", "description": "For kind='code': simulate without launching issues or deleting branches" },
-                    "no_cleanup": { "type": "boolean", "description": "For kind='code': skip remote branch cleanup" },
+                    "dry_run": { "type": "boolean", "description": "For kind='code': simulate without launching issues" },
                     "max_per_run": { "type": "integer", "minimum": 1, "description": "For kind='code': max issues to launch per run" },
                     "notify_policy": { "type": "string", "enum": ["never", "on_error", "on_output", "always"] },
                     "notifier_name": { "type": ["string", "null"], "description": "Optional notifier name override (e.g. 'bark'). Pass null or '' on update to reset to default." },
@@ -213,7 +209,6 @@ impl Tool for CronManageTool {
                     || parsed.preflight.is_some()
                     || parsed.skills.is_some()
                     || parsed.dry_run.is_some()
-                    || parsed.no_cleanup.is_some()
                     || parsed.max_per_run.is_some()
                 {
                     let existing_kind = existing_cron.as_ref().map(|c| match &c.payload {
@@ -449,7 +444,6 @@ mod tests {
                 timezone: "UTC".to_string(),
                 payload: CronPayload::Code {
                     dry_run: true,
-                    no_cleanup: true,
                     max_per_run: Some(2),
                 },
                 notify_policy: CronNotifyPolicy::default(),
@@ -482,7 +476,6 @@ mod tests {
             store.get_cron(&created.id).unwrap().unwrap().payload,
             CronPayload::Code {
                 dry_run: true,
-                no_cleanup: true,
                 max_per_run: Some(5),
             }
         );
@@ -499,7 +492,6 @@ mod tests {
             store.get_cron(&created.id).unwrap().unwrap().payload,
             CronPayload::Code {
                 dry_run: false,
-                no_cleanup: true,
                 max_per_run: Some(5),
             }
         );

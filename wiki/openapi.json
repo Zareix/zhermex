@@ -344,46 +344,6 @@
         }
       }
     },
-    "/api/v1/code/cleanup": {
-      "post": {
-        "tags": [
-          "crate::code"
-        ],
-        "operationId": "cleanup_code_branches",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CodeCleanupRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CleanupReport"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/code/issues": {
       "get": {
         "tags": [
@@ -2835,45 +2795,6 @@
           }
         }
       },
-      "BranchCleanupAction": {
-        "type": "string",
-        "description": "Action taken (or proposed) for a single remote branch during cleanup.",
-        "enum": [
-          "deleted",
-          "would_delete",
-          "error"
-        ]
-      },
-      "BranchCleanupEntry": {
-        "type": "object",
-        "description": "Single branch cleanup entry.",
-        "required": [
-          "repo",
-          "branch",
-          "reason",
-          "action"
-        ],
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/BranchCleanupAction"
-          },
-          "branch": {
-            "type": "string"
-          },
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "reason": {
-            "type": "string"
-          },
-          "repo": {
-            "type": "string"
-          }
-        }
-      },
       "CancelRunResponse": {
         "type": "object",
         "required": [
@@ -2882,87 +2803,6 @@
         "properties": {
           "cancelled": {
             "type": "boolean"
-          }
-        }
-      },
-      "CleanupReport": {
-        "type": "object",
-        "description": "Result of a branch cleanup pass.",
-        "required": [
-          "mode",
-          "dry_run",
-          "deleted_count",
-          "would_delete_count",
-          "error_count",
-          "entries"
-        ],
-        "properties": {
-          "deleted_count": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "dry_run": {
-            "type": "boolean"
-          },
-          "entries": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BranchCleanupEntry"
-            }
-          },
-          "error_count": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "mode": {
-            "type": "string"
-          },
-          "would_delete_count": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "CodeCleanupConfig": {
-        "type": "object",
-        "description": "Remote branch cleanup settings (`code.cleanup`).",
-        "properties": {
-          "mode": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/CodeCleanupMode"
-              }
-            ],
-            "default": "dry_run"
-          },
-          "orphan_after_days": {
-            "type": "integer",
-            "format": "int32",
-            "default": 7,
-            "minimum": 0
-          }
-        }
-      },
-      "CodeCleanupMode": {
-        "type": "string",
-        "description": "Opt-in remote branch cleanup policy (`code.cleanup.mode`).",
-        "enum": [
-          "off",
-          "dry_run",
-          "apply"
-        ]
-      },
-      "CodeCleanupRequest": {
-        "type": "object",
-        "properties": {
-          "dry_run": {
-            "type": "boolean"
-          },
-          "repo": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         }
       },
@@ -2978,16 +2818,6 @@
           "markdown"
         ],
         "properties": {
-          "cleanup": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/CleanupReport"
-              }
-            ]
-          },
           "dry_run": {
             "type": "boolean"
           },
@@ -3212,9 +3042,6 @@
               "null"
             ],
             "minimum": 0
-          },
-          "no_cleanup": {
-            "type": "boolean"
           },
           "repo": {
             "type": [
@@ -3838,9 +3665,6 @@
                   "null"
                 ],
                 "minimum": 0
-              },
-              "no_cleanup": {
-                "type": "boolean"
               }
             }
           }
@@ -5236,17 +5060,6 @@
         "type": "object",
         "description": "Per-profile code orchestration settings (`profile.yaml` -> `code`).",
         "properties": {
-          "cleanup": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/CodeCleanupConfig"
-              }
-            ],
-            "default": {
-              "mode": "dry_run",
-              "orphan_after_days": 7
-            }
-          },
           "max_per_run": {
             "type": "integer",
             "default": 2,
@@ -5313,10 +5126,6 @@
               }
             ],
             "default": {
-              "cleanup": {
-                "mode": "dry_run",
-                "orphan_after_days": 7
-              },
               "max_per_run": 2,
               "models": {
                 "high": "antigravity:gemini-4-neon",

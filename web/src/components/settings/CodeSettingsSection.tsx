@@ -8,25 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import {
-  type CodeCleanupMode,
-  type CodeProfileConfig,
-  type ConfigResponse,
-  type ProfileConfig,
-} from "@/lib/api"
-
-const CLEANUP_MODE_ITEMS: Record<CodeCleanupMode, string> = {
-  off: "Off",
-  dry_run: "Dry run (report only)",
-  apply: "Apply (delete remote branches)",
-}
+import { type CodeProfileConfig, type ConfigResponse, type ProfileConfig } from "@/lib/api"
 
 interface RepoRow {
   repo: string
@@ -43,8 +25,6 @@ interface CodeFormValues {
   tierLowLabel: string
   modelHigh: string
   modelLow: string
-  cleanupMode: CodeCleanupMode
-  orphanAfterDays: string
 }
 
 function profileToCodeForm(p: ProfileConfig): CodeFormValues {
@@ -62,8 +42,6 @@ function profileToCodeForm(p: ProfileConfig): CodeFormValues {
     tierLowLabel: c?.tier_low_label ?? "tier:low",
     modelHigh: c?.models.high ?? "",
     modelLow: c?.models.low ?? "",
-    cleanupMode: c?.cleanup.mode ?? "dry_run",
-    orphanAfterDays: String(c?.cleanup.orphan_after_days ?? 7),
   }
 }
 
@@ -95,18 +73,12 @@ function validateCodeForm(v: CodeFormValues): string | null {
     return "Low tier model is required."
   }
 
-  const orphanAfterDays = Number(v.orphanAfterDays.trim())
-  if (!v.orphanAfterDays.trim() || !Number.isInteger(orphanAfterDays) || orphanAfterDays < 0) {
-    return "Orphan branch age (days) must be a non-negative integer."
-  }
-
   return null
 }
 
 function codeFormToConfig(v: CodeFormValues): CodeProfileConfig {
   const maxPerRun = Number(v.maxPerRun.trim())
   const retryAfterDays = Number(v.retryAfterDays.trim())
-  const orphanAfterDays = Number(v.orphanAfterDays.trim())
 
   return {
     repos: v.repos
@@ -127,10 +99,6 @@ function codeFormToConfig(v: CodeFormValues): CodeProfileConfig {
     models: {
       high: v.modelHigh.trim(),
       low: v.modelLow.trim(),
-    },
-    cleanup: {
-      mode: v.cleanupMode,
-      orphan_after_days: orphanAfterDays,
     },
   }
 }
@@ -408,57 +376,6 @@ export function CodeSettingsSection({
               )}
             </form.Field>
           </FieldGroup>
-        </CardContent>
-      </Card>
-
-      {/* Branch Cleanup */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Branch Cleanup</CardTitle>
-          <CardDescription>
-            Automatically clean up merged, closed, or orphaned remote feature branches.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <form.Field name="cleanupMode">
-              {(field) => (
-                <Field>
-                  <FieldLabel htmlFor="code-cleanup-mode">Cleanup mode</FieldLabel>
-                  <Select
-                    value={field.state.value}
-                    items={CLEANUP_MODE_ITEMS}
-                    onValueChange={(val) => val && field.handleChange(val as CodeCleanupMode)}
-                  >
-                    <SelectTrigger id="code-cleanup-mode" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="off">Off</SelectItem>
-                      <SelectItem value="dry_run">Dry run (report only)</SelectItem>
-                      <SelectItem value="apply">Apply (delete remote branches)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-            </form.Field>
-
-            <form.Field name="orphanAfterDays">
-              {(field) => (
-                <Field>
-                  <FieldLabel htmlFor="code-orphan-days">Orphan branch age (days)</FieldLabel>
-                  <Input
-                    id="code-orphan-days"
-                    type="number"
-                    min={0}
-                    value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    className="font-mono text-base md:text-sm"
-                  />
-                </Field>
-              )}
-            </form.Field>
-          </div>
         </CardContent>
       </Card>
 

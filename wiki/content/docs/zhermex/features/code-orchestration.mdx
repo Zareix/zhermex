@@ -4,7 +4,7 @@ description: Native 0-token orchestration of GitHub issues and T3 Code coding th
 icon: GitPullRequest
 ---
 
-Zhermex includes a native **Code Orchestration** pipeline (`CodeEngine`) that scans your GitHub repositories via native GraphQL/REST (`GitHubCodeTracker`, zero `gh` CLI dependency), evaluates open issues, launches coding threads on **T3 Code** (`T3CodeWorker`), persists launch history in SQLite (`code_issue_launches`), and optionally cleans up stale remote branches.
+Zhermex includes a native **Code Orchestration** pipeline (`CodeEngine`) that scans your GitHub repositories via native GraphQL/REST (`GitHubCodeTracker`, zero `gh` CLI dependency), evaluates open issues, launches coding threads on **T3 Code** (`T3CodeWorker`), and persists launch history in SQLite (`code_issue_launches`).
 
 The same `CodeEngine` powers **`CronKind::Code`**, the **`zhermex code`** CLI, the **`code_issues`** agent tool, the **`/api/v1/code/*`** REST API, the **`/code`** webapp view, and the conditional **`Code`** iOS tab.
 
@@ -52,9 +52,6 @@ code:
   models:
     high: 'antigravity:gemini-4-neon'
     low: 'opencode:opencode-go/deepseek-v4.1-flash'
-  cleanup:
-    mode: dry_run # off | dry_run | apply
-    orphan_after_days: 7
 ```
 
 ## Automatic Selection Rules
@@ -77,17 +74,9 @@ You can launch any single issue manually from the `/code` UI, the iOS **Code** t
 - **Dry run**: simulate the launch without creating a T3 Code thread or recording a launch row (available via CLI, `code_issues`, and `POST /api/v1/code/launch`).
 - **Open PR confirmation**: if the issue already has an open PR, `POST /api/v1/code/launch` returns `409 Conflict` unless `force: true` is passed (prompting for explicit confirmation in the Webapp and iOS UIs).
 
-## Opt-in Branch Cleanup
-
-Worker prompts attach PR screenshots natively via `gh pr create --attach <file>` followed by `link_pull_request` (no dedicated screenshot branch is created). `CodeEngine` can still clean up stale remote `t3/*` branches and legacy `screenshots/pr-<N>` branches after merged/closed PRs or orphan timeouts (`orphan_after_days`, default `7`):
-
-- **`off`**: disables branch cleanup.
-- **`dry_run`** _(default)_: reports candidate branches (`would_delete`) without deleting anything on GitHub.
-- **`apply`**: deletes qualifying remote branches via the GitHub API (`delete_branch`).
-
 ## Daily Cron, CLI, Agent Tool & UI Surfaces
 
-- **Daily `CronKind::Code` workflow**: schedule a `kind: "code"` cron (e.g. `0 9 * * *`) with optional `dry_run`, `no_cleanup`, and `max_per_run` overrides. It runs **in-process with 0 LLM tokens** (`tracing`-only diagnostics), opens a simplified cron session when actions occur, and stays silent under `on_output` when there is nothing to launch or clean up.
-- **CLI**: `zhermex code` exposes the same `CodeEngine` operations directly from the terminal (including `--cleanup-only` for standalone branch cleanup and `--dry-run` on manual launches).
-- **Agent tool (`code_issues`)**: lets the conversational agent inspect issues (`list`), run a cycle (`run`), launch a specific issue (`launch`, with optional `dry_run`), or run standalone branch cleanup (`cleanup`).
-- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Standalone branch cleanup (`--cleanup-only` / `POST /api/v1/code/cleanup` / `code_issues cleanup`) and manual-launch `dry_run` are available via CLI, agent tool, and REST API. Both UI surfaces are automatically hidden whenever `code_enabled` is `false`.
+- **Daily `CronKind::Code` workflow**: schedule a `kind: "code"` cron (e.g. `0 9 * * *`) with optional `dry_run` and `max_per_run` overrides. It runs **in-process with 0 LLM tokens** (`tracing`-only diagnostics), opens a simplified cron session when actions occur, and stays silent under `on_output` when there is nothing to launch.
+- **CLI**: `zhermex code` exposes the same `CodeEngine` operations directly from the terminal (including `--dry-run` on manual launches).
+- **Agent tool (`code_issues`)**: lets the conversational agent inspect issues (`list`), run a cycle (`run`), or launch a specific issue (`launch`, with optional `dry_run`).
+- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Manual-launch `dry_run` is available via CLI, agent tool, and REST API. Both UI surfaces are automatically hidden whenever `code_enabled` is `false`.

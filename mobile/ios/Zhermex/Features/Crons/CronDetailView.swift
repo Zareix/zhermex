@@ -156,9 +156,8 @@ struct CronDetailView: View {
               }
             }
 
-          case .code(let dryRun, let noCleanup, let maxPerRun):
+          case .code(let dryRun, let maxPerRun):
             LabeledContent("Dry Run", value: dryRun ? "On" : "Off")
-            LabeledContent("Branch Cleanup", value: noCleanup ? "Skipped" : "Enabled")
             LabeledContent("Max Issues Per Run") {
               Text(maxPerRun.map(String.init) ?? "Profile default")
             }

@@ -139,32 +139,6 @@ pub struct TrackedRepoSnapshot {
     pub open_prs: Vec<TrackedOpenPr>,
 }
 
-/// Remote git branch metadata returned by `CodeTracker::list_branches`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TrackedBranch {
-    pub name: String,
-    pub protected: bool,
-    pub committed_at: Option<DateTime<Utc>>,
-}
-
-/// Lifecycle state of a pull request / merge request for cleanup evaluation.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TrackedPrState {
-    Open,
-    Merged,
-    Closed,
-}
-
-/// Pull request summary returned by `CodeTracker::list_pull_requests`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TrackedPullRequestSummary {
-    pub number: u64,
-    pub head_ref: String,
-    pub state: TrackedPrState,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
 /// Request sent to a `CodeWorker` to launch a coding task for an issue.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkerLaunchRequest {
@@ -215,7 +189,7 @@ pub struct CodeTestResult {
     pub worker: WorkerConnectionStatus,
 }
 
-/// Generic interface for an issue / pull-request / branch tracker (e.g. GitHub, GitLab, Forgejo).
+/// Generic interface for an issue / pull-request tracker (e.g. GitHub, GitLab, Forgejo).
 #[async_trait]
 pub trait CodeTracker: Send + Sync {
     /// Short provider identifier (e.g. `"github"`).
@@ -226,15 +200,6 @@ pub trait CodeTracker: Send + Sync {
 
     /// Fetches default branch, open issues, linked PRs, blockers, and recent human comments.
     async fn scan_repo(&self, repo: &str) -> Result<TrackedRepoSnapshot>;
-
-    /// Lists branches with protection flag and last commit timestamp.
-    async fn list_branches(&self, repo: &str) -> Result<Vec<TrackedBranch>>;
-
-    /// Lists open, merged, and closed pull requests for branch cleanup decisions.
-    async fn list_pull_requests(&self, repo: &str) -> Result<Vec<TrackedPullRequestSummary>>;
-
-    /// Deletes a remote branch by short name (without `refs/heads/`).
-    async fn delete_branch(&self, repo: &str, branch: &str) -> Result<()>;
 }
 
 /// Generic interface for an external coding agent worker (e.g. T3 Code).
@@ -303,36 +268,6 @@ pub struct CodeLaunchOutcome {
     pub error: Option<String>,
 }
 
-/// Action taken (or proposed) for a single remote branch during cleanup.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BranchCleanupAction {
-    Deleted,
-    WouldDelete,
-    Error,
-}
-
-/// Single branch cleanup entry.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-pub struct BranchCleanupEntry {
-    pub repo: String,
-    pub branch: String,
-    pub reason: String,
-    pub action: BranchCleanupAction,
-    pub error: Option<String>,
-}
-
-/// Result of a branch cleanup pass.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-pub struct CleanupReport {
-    pub mode: String,
-    pub dry_run: bool,
-    pub deleted_count: usize,
-    pub would_delete_count: usize,
-    pub error_count: usize,
-    pub entries: Vec<BranchCleanupEntry>,
-}
-
 /// Full result of an automated or manual code orchestration cycle.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct CodeCycleReport {
@@ -341,6 +276,5 @@ pub struct CodeCycleReport {
     pub launched: Vec<CodeLaunchOutcome>,
     pub remaining_eligible: Vec<EvaluatedIssue>,
     pub repo_errors: Vec<String>,
-    pub cleanup: Option<CleanupReport>,
     pub markdown: String,
 }

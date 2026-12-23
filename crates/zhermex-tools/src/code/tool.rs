@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
-use zhermex_core::code::{BranchCleanupAction, CleanupReport, CodeLaunchOutcome, TierPreference};
+use zhermex_core::code::{CodeLaunchOutcome, TierPreference};
 use zhermex_core::config::{GlobalConfig, ProfileConfig, is_code_enabled};
 use zhermex_core::profile::ProfileLayout;
 use zhermex_core::secrets::SecretProvider;
@@ -13,9 +13,9 @@ use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::ProfileStore;
 
 use super::build_code_engine;
-use super::engine::{CleanupOptions, LaunchIssueOptions, RunCycleOptions};
+use super::engine::{LaunchIssueOptions, RunCycleOptions};
 
-/// Agent tool for scanning, launching, and cleaning up automated Code issues.
+/// Agent tool for scanning and launching automated Code issues.
 pub struct CodeIssuesTool {
     layout: ProfileLayout,
     global_cfg: Arc<RwLock<GlobalConfig>>,
@@ -53,7 +53,6 @@ struct CodeIssuesArgs {
     issue_number: Option<u64>,
     tier: Option<String>,
     dry_run: Option<bool>,
-    no_cleanup: Option<bool>,
     max_per_run: Option<usize>,
     force: Option<bool>,
 }
@@ -111,56 +110,26 @@ fn render_launch_outcome(outcome: &CodeLaunchOutcome) -> String {
     line
 }
 
-fn render_cleanup_report(report: &CleanupReport) -> String {
-    if report.mode == "off" {
-        return "Branch cleanup is off (code.cleanup.mode = off).".to_string();
-    }
-    let mut lines = vec![format!(
-        "Cleanup branches ({}): {} deleted, {} would delete, {} errors",
-        report.mode, report.deleted_count, report.would_delete_count, report.error_count
-    )];
-    if report.entries.is_empty() {
-        lines.push("No managed branches matched cleanup rules.".to_string());
-        return lines.join("\n");
-    }
-    for entry in &report.entries {
-        let action = match entry.action {
-            BranchCleanupAction::Deleted => "deleted",
-            BranchCleanupAction::WouldDelete => "would delete",
-            BranchCleanupAction::Error => "error",
-        };
-        let mut line = format!(
-            "- [{action}] {}: `{}` — {}",
-            entry.repo, entry.branch, entry.reason
-        );
-        if let Some(err) = entry.error.as_deref() {
-            line.push_str(&format!(" ({err})"));
-        }
-        lines.push(line);
-    }
-    lines.join("\n")
-}
-
 #[async_trait]
 impl Tool for CodeIssuesTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "code_issues".to_string(),
             description: "Inspect and orchestrate the Code issue pipeline configured in profile.yaml (`code.repos`) and global integrations. \
-Actions: 'list' (scan and show evaluated open issues), 'run' (auto-launch eligible issues across repos and clean up stale branches; supports dry_run, no_cleanup, max_per_run), \
-'launch' (manually launch a single issue by repo + issue_number; supports tier, dry_run, force), 'cleanup' (delete stale managed branches; supports dry_run)."
+Actions: 'list' (scan and show evaluated open issues), 'run' (auto-launch eligible issues across repos; supports dry_run, max_per_run), \
+'launch' (manually launch a single issue by repo + issue_number; supports tier, dry_run, force)."
                 .to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "run", "launch", "cleanup"],
+                        "enum": ["list", "run", "launch"],
                         "description": "Operation to perform"
                     },
                     "repo": {
                         "type": "string",
-                        "description": "Repository filter (`owner/name`) for list/run/cleanup, or target repository for launch"
+                        "description": "Repository filter (`owner/name`) for list/run, or target repository for launch"
                     },
                     "issue_number": {
                         "type": "integer",
@@ -174,11 +143,7 @@ Actions: 'list' (scan and show evaluated open issues), 'run' (auto-launch eligib
                     },
                     "dry_run": {
                         "type": "boolean",
-                        "description": "Simulate without launching issues or deleting branches"
-                    },
-                    "no_cleanup": {
-                        "type": "boolean",
-                        "description": "For action='run': skip remote branch cleanup"
+                        "description": "Simulate without launching issues"
                     },
                     "max_per_run": {
                         "type": "integer",
@@ -278,7 +243,6 @@ integrations.t3_code.url/token in config.yaml)"
                 let report = engine
                     .run_cycle(RunCycleOptions {
                         dry_run: parsed.dry_run.unwrap_or(false),
-                        no_cleanup: parsed.no_cleanup.unwrap_or(false),
                         max_per_run: parsed.max_per_run,
                         repo_filter: parsed.repo.clone(),
                         tier_override: parse_tier(parsed.tier.as_deref())?,
@@ -330,20 +294,8 @@ integrations.t3_code.url/token in config.yaml)"
                     is_error: outcome.status == "failed",
                 })
             }
-            "cleanup" => {
-                let report = engine
-                    .cleanup_branches(CleanupOptions {
-                        force_dry_run: parsed.dry_run.unwrap_or(false),
-                        repo_filter: parsed.repo.clone(),
-                    })
-                    .await?;
-                Ok(ToolOutput {
-                    content: render_cleanup_report(&report),
-                    is_error: false,
-                })
-            }
             other => Err(ZhermexError::Validation(format!(
-                "invalid code_issues action '{other}' (expected list, run, launch, or cleanup)"
+                "invalid code_issues action '{other}' (expected list, run, or launch)"
             ))),
         }
     }

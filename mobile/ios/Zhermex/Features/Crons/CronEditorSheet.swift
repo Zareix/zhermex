@@ -43,7 +43,6 @@ struct CronEditorSheet: View {
 
   // Code payload fields
   @State private var codeDryRun: Bool
-  @State private var codeNoCleanup: Bool
   @State private var codeMaxPerRun: String
 
   // Notification fields
@@ -72,7 +71,6 @@ struct CronEditorSheet: View {
     _notifyGroup = State(initialValue: editing?.notifyGroup ?? "")
     _hideFromSessions = State(initialValue: editing?.hideFromSessions ?? false)
     _codeDryRun = State(initialValue: false)
-    _codeNoCleanup = State(initialValue: false)
     _codeMaxPerRun = State(initialValue: "")
 
     switch editing?.payload {
@@ -90,7 +88,7 @@ struct CronEditorSheet: View {
       _modelOverride = State(initialValue: "")
       _command = State(initialValue: command)
       _cwd = State(initialValue: cwd ?? "")
-    case .code(let dryRun, let noCleanup, let maxPerRun):
+    case .code(let dryRun, let maxPerRun):
       _promptText = State(initialValue: "")
       _skillsText = State(initialValue: "")
       _preflight = State(initialValue: "")
@@ -98,7 +96,6 @@ struct CronEditorSheet: View {
       _command = State(initialValue: "")
       _cwd = State(initialValue: "")
       _codeDryRun = State(initialValue: dryRun)
-      _codeNoCleanup = State(initialValue: noCleanup)
       _codeMaxPerRun = State(initialValue: maxPerRun.map(String.init) ?? "")
     case nil:
       _promptText = State(initialValue: "")
@@ -283,7 +280,6 @@ struct CronEditorSheet: View {
         } else {
           Section {
             Toggle("Dry run", isOn: $codeDryRun)
-            Toggle("Skip branch cleanup", isOn: $codeNoCleanup)
 
             LabeledContent("Max issues per run") {
               TextField("Profile default", text: $codeMaxPerRun)
@@ -448,7 +444,7 @@ struct CronEditorSheet: View {
         errorMessage = "Max issues per run must be a positive whole number."
         return
       }
-      payload = .code(dryRun: codeDryRun, noCleanup: codeNoCleanup, maxPerRun: maxPerRun)
+      payload = .code(dryRun: codeDryRun, maxPerRun: maxPerRun)
     }
 
     let cleanNotifier = notifierName.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -4,12 +4,11 @@ use std::sync::{Arc, LazyLock};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use regex::Regex;
 use zhermex_core::code::{
-    BranchCleanupAction, BranchCleanupEntry, CleanupReport, CodeCycleReport, CodeIssueStatus,
-    CodeLaunchOutcome, CodeTier, CodeTracker, CodeWorker, EvaluatedIssue, TierPreference,
-    TrackedBranch, TrackedIssue, TrackedOpenPr, TrackedPrState, TrackedPullRequestSummary,
-    TrackedRepoSnapshot, WorkerLaunchRequest,
+    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTier, CodeTracker, CodeWorker,
+    EvaluatedIssue, TierPreference, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot,
+    WorkerLaunchRequest,
 };
-use zhermex_core::config::{CodeCleanupMode, CodeRepoConfig, ProfileCodeConfig};
+use zhermex_core::config::{CodeRepoConfig, ProfileCodeConfig};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{CodeIssueLaunchRecord, ProfileStore, UpsertCodeLaunchInput};
 
@@ -29,18 +28,10 @@ pub struct LaunchIssueOptions {
     pub force: bool,
 }
 
-/// Options for a remote branch cleanup pass.
-#[derive(Debug, Clone, Default)]
-pub struct CleanupOptions {
-    pub force_dry_run: bool,
-    pub repo_filter: Option<String>,
-}
-
-/// Options for an automated scan/launch/cleanup cycle.
+/// Options for an automated scan/launch cycle.
 #[derive(Debug, Clone, Default)]
 pub struct RunCycleOptions {
     pub dry_run: bool,
-    pub no_cleanup: bool,
     pub max_per_run: Option<usize>,
     pub repo_filter: Option<String>,
     pub tier_override: TierPreference,
@@ -307,127 +298,6 @@ impl CodeEngine {
             .await
     }
 
-    pub async fn cleanup_branches(&self, opts: CleanupOptions) -> Result<CleanupReport> {
-        let effective = if opts.force_dry_run {
-            match self.config.cleanup.mode {
-                CodeCleanupMode::Off => CodeCleanupMode::Off,
-                _ => CodeCleanupMode::DryRun,
-            }
-        } else {
-            self.config.cleanup.mode
-        };
-        if matches!(effective, CodeCleanupMode::Off) {
-            return Ok(CleanupReport {
-                mode: "off".to_string(),
-                dry_run: false,
-                deleted_count: 0,
-                would_delete_count: 0,
-                error_count: 0,
-                entries: Vec::new(),
-            });
-        }
-        let dry_run = matches!(effective, CodeCleanupMode::DryRun);
-        let now = Utc::now();
-        let orphan_days = self.config.cleanup.orphan_after_days;
-        let mut entries = Vec::new();
-        let mut deleted_count = 0usize;
-        let mut would_delete_count = 0usize;
-        let mut error_count = 0usize;
-
-        for repo_cfg in &self.config.repos {
-            if !matches_repo_filter(repo_cfg, opts.repo_filter.as_deref()) {
-                continue;
-            }
-            let repo = repo_cfg.repo.clone();
-            let default_branch = match self.tracker.scan_repo(&repo).await {
-                Ok(snapshot) => snapshot.default_branch,
-                Err(err) => {
-                    let msg = err.to_string();
-                    tracing::warn!(
-                        repo = %repo,
-                        error = %msg,
-                        "code cleanup failed to scan repository; skipping cleanup"
-                    );
-                    error_count += 1;
-                    entries.push(BranchCleanupEntry {
-                        repo: repo.clone(),
-                        branch: "*".to_string(),
-                        reason: "Repository scan failed".to_string(),
-                        action: BranchCleanupAction::Error,
-                        error: Some(msg),
-                    });
-                    continue;
-                }
-            };
-            let branches = match self.tracker.list_branches(&repo).await {
-                Ok(branches) => branches,
-                Err(err) => {
-                    tracing::warn!(repo = %repo, error = %err, "code cleanup failed to list branches");
-                    continue;
-                }
-            };
-            let prs = match self.tracker.list_pull_requests(&repo).await {
-                Ok(prs) => prs,
-                Err(err) => {
-                    tracing::warn!(repo = %repo, error = %err, "code cleanup failed to list pull requests");
-                    continue;
-                }
-            };
-            for branch in branches {
-                if branch.protected
-                    || branch.name == default_branch
-                    || branch.name == "main"
-                    || branch.name == "master"
-                {
-                    continue;
-                }
-                let Some(reason) = cleanup_reason(&branch.name, &branch, &prs, now, orphan_days)
-                else {
-                    continue;
-                };
-                let mut entry = BranchCleanupEntry {
-                    repo: repo.clone(),
-                    branch: branch.name.clone(),
-                    reason,
-                    action: BranchCleanupAction::WouldDelete,
-                    error: None,
-                };
-                if dry_run {
-                    would_delete_count += 1;
-                } else {
-                    match self.tracker.delete_branch(&repo, &branch.name).await {
-                        Ok(()) => {
-                            entry.action = BranchCleanupAction::Deleted;
-                            deleted_count += 1;
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            tracing::warn!(
-                                repo = %repo,
-                                branch = %branch.name,
-                                error = %msg,
-                                "code cleanup failed to delete branch"
-                            );
-                            entry.action = BranchCleanupAction::Error;
-                            entry.error = Some(msg);
-                            error_count += 1;
-                        }
-                    }
-                }
-                entries.push(entry);
-            }
-        }
-
-        Ok(CleanupReport {
-            mode: effective.as_str().to_string(),
-            dry_run,
-            deleted_count,
-            would_delete_count,
-            error_count,
-            entries,
-        })
-    }
-
     pub async fn run_cycle(&self, opts: RunCycleOptions) -> Result<CodeCycleReport> {
         let now = Utc::now();
         let filter = opts.repo_filter.as_deref();
@@ -477,31 +347,12 @@ impl CodeEngine {
             launched.push(outcome);
         }
 
-        let cleanup = if opts.no_cleanup {
-            None
-        } else {
-            match self
-                .cleanup_branches(CleanupOptions {
-                    force_dry_run: opts.dry_run,
-                    repo_filter: opts.repo_filter.clone(),
-                })
-                .await
-            {
-                Ok(report) => Some(report),
-                Err(err) => {
-                    tracing::warn!(error = %err, "code cleanup failed");
-                    None
-                }
-            }
-        };
-
         let mut report = CodeCycleReport {
             dry_run: opts.dry_run,
             scanned_repos,
             launched,
             remaining_eligible,
             repo_errors,
-            cleanup,
             markdown: String::new(),
         };
         report.markdown = Self::render_cycle_markdown(&report, now);
@@ -509,10 +360,7 @@ impl CodeEngine {
     }
 
     pub fn render_cycle_markdown(report: &CodeCycleReport, now: DateTime<Utc>) -> String {
-        let cleanup_visible = report.cleanup.as_ref().is_some_and(|cleanup| {
-            !cleanup.dry_run && (cleanup.deleted_count > 0 || cleanup.error_count > 0)
-        });
-        if report.launched.is_empty() && report.repo_errors.is_empty() && !cleanup_visible {
+        if report.launched.is_empty() && report.repo_errors.is_empty() {
             return String::new();
         }
 
@@ -578,35 +426,6 @@ impl CodeEngine {
                     issue.t3_project,
                     issue.tier.as_str(),
                     issue.status.as_str()
-                ));
-            }
-            sections.push(lines.join("\n"));
-        }
-
-        if let Some(cleanup) = &report.cleanup
-            && !cleanup.dry_run
-            && (cleanup.deleted_count > 0 || cleanup.error_count > 0)
-        {
-            let mut lines = vec!["## Nettoyage branches".to_string(), String::new()];
-            for entry in cleanup
-                .entries
-                .iter()
-                .filter(|e| e.action == BranchCleanupAction::Deleted)
-            {
-                lines.push(format!(
-                    "- {}: `{}` — {}",
-                    entry.repo, entry.branch, entry.reason
-                ));
-            }
-            for entry in cleanup
-                .entries
-                .iter()
-                .filter(|e| e.action == BranchCleanupAction::Error)
-            {
-                let err = entry.error.as_deref().unwrap_or("error");
-                lines.push(format!(
-                    "- {}: `{}` — {} (erreur: {err})",
-                    entry.repo, entry.branch, entry.reason
                 ));
             }
             sections.push(lines.join("\n"));
@@ -875,61 +694,6 @@ fn format_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn parse_screenshot_pr_number(name: &str) -> Option<u64> {
-    let rest = name.strip_prefix("screenshots/pr-")?;
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    rest.parse::<u64>().ok()
-}
-
-fn cleanup_reason(
-    name: &str,
-    branch: &TrackedBranch,
-    prs: &[TrackedPullRequestSummary],
-    now: DateTime<Utc>,
-    orphan_days: u32,
-) -> Option<String> {
-    if let Some(rest) = name.strip_prefix("t3/") {
-        if rest.trim().is_empty() {
-            return None;
-        }
-        let matching: Vec<&TrackedPullRequestSummary> =
-            prs.iter().filter(|pr| pr.head_ref == name).collect();
-        if matching.iter().any(|pr| pr.state == TrackedPrState::Open) {
-            return None;
-        }
-        if let Some(merged) = matching
-            .iter()
-            .filter(|pr| pr.state == TrackedPrState::Merged)
-            .max_by_key(|pr| pr.number)
-        {
-            return Some(format!("PR #{} merged", merged.number));
-        }
-        let latest_pr_update = matching.iter().filter_map(|pr| pr.updated_at).max();
-        let latest = match (latest_pr_update, branch.committed_at) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }?;
-        let age = now.signed_duration_since(latest);
-        if age >= Duration::days(orphan_days as i64) {
-            return Some(format!("Orphan/closed > {orphan_days}d"));
-        }
-        return None;
-    }
-    if let Some(pr_number) = parse_screenshot_pr_number(name) {
-        match prs.iter().find(|pr| pr.number == pr_number) {
-            Some(pr) if matches!(pr.state, TrackedPrState::Merged | TrackedPrState::Closed) => {
-                return Some(format!("PR #{pr_number} merged/closed"));
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
 /// Returns true for Renovate's noisy pinned "Dependency Dashboard" tracking issue,
 /// which should be completely excluded from scans and UI listings.
 pub fn is_renovate_dependency_dashboard(issue: &TrackedIssue) -> bool {
@@ -959,22 +723,16 @@ mod tests {
     use zhermex_core::code::{
         TrackedComment, TrackerConnectionStatus, WorkerConnectionStatus, WorkerLaunchResult,
     };
-    use zhermex_core::config::{CodeCleanupConfig, CodeModelsConfig};
+    use zhermex_core::config::CodeModelsConfig;
 
     struct MockTracker {
         snapshots: HashMap<String, std::result::Result<TrackedRepoSnapshot, String>>,
-        branches: HashMap<String, Vec<TrackedBranch>>,
-        prs: HashMap<String, Vec<TrackedPullRequestSummary>>,
-        deleted: Mutex<Vec<(String, String)>>,
     }
 
     impl MockTracker {
         fn new() -> Self {
             Self {
                 snapshots: HashMap::new(),
-                branches: HashMap::new(),
-                prs: HashMap::new(),
-                deleted: Mutex::new(Vec::new()),
             }
         }
 
@@ -986,16 +744,6 @@ mod tests {
         fn with_error(mut self, repo: &str) -> Self {
             self.snapshots
                 .insert(repo.to_string(), Err("boom".to_string()));
-            self
-        }
-
-        fn with_branches(mut self, repo: &str, branches: Vec<TrackedBranch>) -> Self {
-            self.branches.insert(repo.to_string(), branches);
-            self
-        }
-
-        fn with_prs(mut self, repo: &str, prs: Vec<TrackedPullRequestSummary>) -> Self {
-            self.prs.insert(repo.to_string(), prs);
             self
         }
     }
@@ -1022,22 +770,6 @@ mod tests {
                 Some(Err(err)) => Err(ZhermexError::Tool(err.clone())),
                 None => Err(ZhermexError::NotFound(format!("no snapshot for {repo}"))),
             }
-        }
-
-        async fn list_branches(&self, repo: &str) -> Result<Vec<TrackedBranch>> {
-            Ok(self.branches.get(repo).cloned().unwrap_or_default())
-        }
-
-        async fn list_pull_requests(&self, repo: &str) -> Result<Vec<TrackedPullRequestSummary>> {
-            Ok(self.prs.get(repo).cloned().unwrap_or_default())
-        }
-
-        async fn delete_branch(&self, repo: &str, branch: &str) -> Result<()> {
-            self.deleted
-                .lock()
-                .unwrap()
-                .push((repo.to_string(), branch.to_string()));
-            Ok(())
         }
     }
 
@@ -1127,10 +859,6 @@ mod tests {
             models: CodeModelsConfig {
                 high: "antigravity:gemini-4-neon".to_string(),
                 low: "opencode:deepseek".to_string(),
-            },
-            cleanup: CodeCleanupConfig {
-                mode: CodeCleanupMode::DryRun,
-                orphan_after_days: 7,
             },
         }
     }
@@ -1468,16 +1196,9 @@ mod tests {
             ("acme/r3", "p3"),
         ]);
         cfg.max_per_run = 3;
-        cfg.cleanup.mode = CodeCleanupMode::Off;
         let engine = engine_with(store.clone(), tracker.clone(), Arc::new(worker), cfg);
 
-        let report = engine
-            .run_cycle(RunCycleOptions {
-                no_cleanup: true,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let report = engine.run_cycle(RunCycleOptions::default()).await.unwrap();
         assert_eq!(report.scanned_repos, 4);
         assert_eq!(report.repo_errors.len(), 1);
         assert!(report.repo_errors[0].contains("acme/broken"));
@@ -1532,7 +1253,6 @@ mod tests {
         let report2 = engine
             .run_cycle(RunCycleOptions {
                 max_per_run: Some(1),
-                no_cleanup: true,
                 ..Default::default()
             })
             .await
@@ -1549,8 +1269,7 @@ mod tests {
             MockTracker::new().with_snapshot(snapshot("acme/app", vec![issue(1, "first")])),
         );
         let worker = Arc::new(MockWorker::new());
-        let mut cfg = code_config(&[("acme/app", "app")]);
-        cfg.cleanup.mode = CodeCleanupMode::Apply;
+        let cfg = code_config(&[("acme/app", "app")]);
         let engine = engine_with(store.clone(), tracker, worker.clone(), cfg);
 
         let report = engine
@@ -1565,9 +1284,6 @@ mod tests {
         assert_eq!(report.launched[0].status, "dry_run");
         assert_eq!(worker.call_count(), 0);
         assert!(store.list_code_issue_launches(None).unwrap().is_empty());
-        let cleanup = report.cleanup.expect("cleanup report");
-        assert!(cleanup.dry_run);
-        assert_eq!(cleanup.mode, "dry_run");
     }
 
     #[tokio::test]
@@ -1665,153 +1381,6 @@ mod tests {
         let _ = with_pr;
     }
 
-    fn branch(name: &str, protected: bool, days_ago: i64) -> TrackedBranch {
-        TrackedBranch {
-            name: name.to_string(),
-            protected,
-            committed_at: Some(Utc::now() - Duration::days(days_ago)),
-        }
-    }
-
-    fn pr_summary(
-        number: u64,
-        head_ref: &str,
-        state: TrackedPrState,
-        days_ago: i64,
-    ) -> TrackedPullRequestSummary {
-        TrackedPullRequestSummary {
-            number,
-            head_ref: head_ref.to_string(),
-            state,
-            updated_at: Some(Utc::now() - Duration::days(days_ago)),
-        }
-    }
-
-    #[tokio::test]
-    async fn cleanup_branch_guardrails_and_actions() {
-        let dir = tempdir().unwrap();
-        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
-        let mut snap = snapshot("acme/app", Vec::new());
-        snap.default_branch = "t3/default".to_string();
-        let tracker = Arc::new(
-            MockTracker::new()
-                .with_snapshot(snap)
-                .with_branches(
-                    "acme/app",
-                    vec![
-                        branch("t3/default", false, 30),
-                        branch("t3/protected", true, 30),
-                        branch("feature/unrelated", false, 30),
-                        branch("t3/merged", false, 1),
-                        branch("t3/open", false, 30),
-                        branch("t3/orphan-old", false, 10),
-                        branch("t3/orphan-recent", false, 1),
-                        branch("t3/closed-old", false, 30),
-                        branch("screenshots/pr-5", false, 1),
-                        branch("screenshots/pr-6", false, 30),
-                        branch("screenshots/pr-7", false, 30),
-                        branch("screenshots/pr-abc", false, 30),
-                    ],
-                )
-                .with_prs(
-                    "acme/app",
-                    vec![
-                        pr_summary(1, "t3/merged", TrackedPrState::Merged, 1),
-                        pr_summary(2, "t3/open", TrackedPrState::Open, 30),
-                        pr_summary(3, "t3/closed-old", TrackedPrState::Closed, 9),
-                        pr_summary(5, "old/branch", TrackedPrState::Merged, 1),
-                        pr_summary(6, "other", TrackedPrState::Open, 1),
-                    ],
-                ),
-        );
-        let worker: Arc<dyn CodeWorker> = Arc::new(MockWorker::new());
-        let mut cfg = code_config(&[("acme/app", "app")]);
-        cfg.cleanup.mode = CodeCleanupMode::Apply;
-        cfg.cleanup.orphan_after_days = 7;
-        let engine = engine_with(store, tracker.clone(), worker, cfg.clone());
-
-        let report = engine
-            .cleanup_branches(CleanupOptions::default())
-            .await
-            .unwrap();
-        assert_eq!(report.mode, "apply");
-        assert!(!report.dry_run);
-        let deleted_branches: Vec<&str> = report
-            .entries
-            .iter()
-            .filter(|e| e.action == BranchCleanupAction::Deleted)
-            .map(|e| e.branch.as_str())
-            .collect();
-        assert_eq!(
-            deleted_branches,
-            vec![
-                "t3/merged",
-                "t3/orphan-old",
-                "t3/closed-old",
-                "screenshots/pr-5"
-            ]
-        );
-        assert_eq!(report.deleted_count, 4);
-        let merged_reason = report
-            .entries
-            .iter()
-            .find(|e| e.branch == "t3/merged")
-            .unwrap();
-        assert_eq!(merged_reason.reason, "PR #1 merged");
-        let orphan_reason = report
-            .entries
-            .iter()
-            .find(|e| e.branch == "t3/orphan-old")
-            .unwrap();
-        assert_eq!(orphan_reason.reason, "Orphan/closed > 7d");
-        let shot_reason = report
-            .entries
-            .iter()
-            .find(|e| e.branch == "screenshots/pr-5")
-            .unwrap();
-        assert_eq!(shot_reason.reason, "PR #5 merged/closed");
-        assert_eq!(tracker.deleted.lock().unwrap().len(), 4);
-
-        // Force dry-run previews without deleting.
-        let preview = engine
-            .cleanup_branches(CleanupOptions {
-                force_dry_run: true,
-                repo_filter: None,
-            })
-            .await
-            .unwrap();
-        assert!(preview.dry_run);
-        assert_eq!(preview.mode, "dry_run");
-        assert_eq!(preview.deleted_count, 0);
-        assert_eq!(preview.would_delete_count, 4);
-        assert!(
-            preview
-                .entries
-                .iter()
-                .all(|e| e.action == BranchCleanupAction::WouldDelete)
-        );
-        assert_eq!(tracker.deleted.lock().unwrap().len(), 4);
-
-        // Off mode returns an empty report.
-        let mut off_cfg = cfg.clone();
-        off_cfg.cleanup.mode = CodeCleanupMode::Off;
-        let off_engine = engine_with(
-            ProfileStore::open(&dir.path().join("state2.db")).unwrap(),
-            tracker.clone(),
-            Arc::new(MockWorker::new()),
-            off_cfg,
-        );
-        let off = off_engine
-            .cleanup_branches(CleanupOptions {
-                force_dry_run: true,
-                repo_filter: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(off.mode, "off");
-        assert!(off.entries.is_empty());
-    }
-
     #[test]
     fn renders_markdown_only_when_there_is_something_to_report() {
         let now = DateTime::parse_from_rfc3339("2026-12-23T10:00:00Z")
@@ -1823,45 +1392,10 @@ mod tests {
             launched: Vec::new(),
             remaining_eligible: Vec::new(),
             repo_errors: Vec::new(),
-            cleanup: None,
             markdown: String::new(),
         };
         assert_eq!(CodeEngine::render_cycle_markdown(&empty, now), "");
 
-        let dry_cleanup = CleanupReport {
-            mode: "dry_run".to_string(),
-            dry_run: true,
-            deleted_count: 0,
-            would_delete_count: 2,
-            error_count: 0,
-            entries: vec![BranchCleanupEntry {
-                repo: "acme/app".to_string(),
-                branch: "t3/x".to_string(),
-                reason: "Orphan/closed > 7d".to_string(),
-                action: BranchCleanupAction::WouldDelete,
-                error: None,
-            }],
-        };
-        let silent = CodeCycleReport {
-            cleanup: Some(dry_cleanup.clone()),
-            ..empty.clone()
-        };
-        assert_eq!(CodeEngine::render_cycle_markdown(&silent, now), "");
-
-        let applied_cleanup = CleanupReport {
-            mode: "apply".to_string(),
-            dry_run: false,
-            deleted_count: 1,
-            would_delete_count: 0,
-            error_count: 0,
-            entries: vec![BranchCleanupEntry {
-                repo: "acme/app".to_string(),
-                branch: "t3/merged".to_string(),
-                reason: "PR #1 merged".to_string(),
-                action: BranchCleanupAction::Deleted,
-                error: None,
-            }],
-        };
         let report = CodeCycleReport {
             dry_run: true,
             scanned_repos: 2,
@@ -1929,7 +1463,6 @@ mod tests {
                 is_relaunch: false,
             }],
             repo_errors: vec!["acme/nope: boom".to_string()],
-            cleanup: Some(applied_cleanup),
             markdown: String::new(),
         };
         let md = CodeEngine::render_cycle_markdown(&report, now);
@@ -1946,32 +1479,8 @@ mod tests {
         assert!(md.contains(
             "| [acme/app#14](https://github.com/acme/app/issues/14) | app | low | eligible |"
         ));
-        assert!(md.contains("## Nettoyage branches"));
-        assert!(md.contains("- acme/app: `t3/merged` — PR #1 merged"));
         assert!(md.contains("## Erreurs scan"));
         assert!(md.contains("- acme/nope: boom"));
-
-        let errored_cleanup = CleanupReport {
-            mode: "apply".to_string(),
-            dry_run: false,
-            deleted_count: 0,
-            would_delete_count: 0,
-            error_count: 1,
-            entries: vec![BranchCleanupEntry {
-                repo: "acme/app".to_string(),
-                branch: "*".to_string(),
-                reason: "Repository scan failed".to_string(),
-                action: BranchCleanupAction::Error,
-                error: Some("boom".to_string()),
-            }],
-        };
-        let errored_report = CodeCycleReport {
-            cleanup: Some(errored_cleanup),
-            ..empty.clone()
-        };
-        let md = CodeEngine::render_cycle_markdown(&errored_report, now);
-        assert!(md.contains("## Nettoyage branches"));
-        assert!(md.contains("boom"));
     }
 
     #[test]

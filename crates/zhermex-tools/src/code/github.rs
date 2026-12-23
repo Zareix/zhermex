@@ -1,20 +1,16 @@
-use std::collections::HashSet;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use zhermex_core::code::{
-    CodeTracker, TrackedBranch, TrackedComment, TrackedIssue, TrackedOpenPr, TrackedPrState,
-    TrackedPullRequestSummary, TrackedRepoSnapshot, TrackerConnectionStatus,
+    CodeTracker, TrackedComment, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot,
+    TrackerConnectionStatus,
 };
 use zhermex_core::{Result, ZhermexError};
 
 const GITHUB_API_BASE: &str = "https://api.github.com";
 const REQUEST_TIMEOUT_SECS: u64 = 30;
-const MAX_BRANCH_PAGES: u32 = 5;
-const MAX_OPEN_PR_PAGES: u32 = 20;
-const MAX_CLOSED_PR_PAGES: u32 = 2;
 const MAX_GRAPHQL_PAGES: u32 = 10;
 
 /// Native GitHub REST + GraphQL implementation of `CodeTracker` (no `gh` CLI dependency).
@@ -36,27 +32,6 @@ impl GitHubCodeTracker {
         req.bearer_auth(&self.token)
             .header("User-Agent", "zhermex")
             .header("Accept", "application/vnd.github+json")
-    }
-
-    async fn get_json(&self, url: &str) -> Result<Value> {
-        let resp = self
-            .apply_headers(self.client.get(url))
-            .send()
-            .await
-            .map_err(|e| {
-                ZhermexError::Tool(format!("GitHub request failed: {}", e.without_url()))
-            })?;
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(ZhermexError::Tool(format!(
-                "GitHub API returned HTTP {}: {}",
-                status.as_u16(),
-                excerpt(&body)
-            )));
-        }
-        serde_json::from_str(&body)
-            .map_err(|e| ZhermexError::Tool(format!("invalid GitHub JSON response: {e}")))
     }
 
     async fn graphql(&self, query: &str, variables: Value) -> Result<Value> {
@@ -118,26 +93,6 @@ fn parse_rfc3339(value: Option<&str>) -> Option<DateTime<Utc>> {
     value
         .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
         .map(|dt| dt.with_timezone(&Utc))
-}
-
-fn percent_encode_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn encode_branch_path(branch: &str) -> String {
-    branch
-        .split('/')
-        .map(percent_encode_component)
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// True when a GitHub login/author typename denotes a bot account.
@@ -523,180 +478,6 @@ impl CodeTracker for GitHubCodeTracker {
             open_prs,
         })
     }
-
-    async fn list_branches(&self, repo: &str) -> Result<Vec<TrackedBranch>> {
-        let (owner, name) = parse_repo(repo)?;
-        let mut out = Vec::new();
-        for page in 1..=MAX_BRANCH_PAGES {
-            let url =
-                format!("{GITHUB_API_BASE}/repos/{owner}/{name}/branches?per_page=100&page={page}");
-            let body = self.get_json(&url).await?;
-            let Some(items) = body.as_array() else {
-                break;
-            };
-            if items.is_empty() {
-                break;
-            }
-            for item in items {
-                let Some(branch_name) = item.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let protected = item
-                    .get("protected")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let managed = is_managed_branch_name(branch_name);
-                let mut committed_at = None;
-                if managed
-                    && let Some(sha) = item
-                        .pointer("/commit/sha")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                {
-                    let commit_url =
-                        format!("{GITHUB_API_BASE}/repos/{owner}/{name}/commits/{sha}");
-                    if let Ok(commit) = self.get_json(&commit_url).await {
-                        committed_at = parse_rfc3339(
-                            commit
-                                .pointer("/commit/committer/date")
-                                .and_then(Value::as_str)
-                                .or_else(|| {
-                                    commit
-                                        .pointer("/commit/author/date")
-                                        .and_then(Value::as_str)
-                                }),
-                        );
-                    }
-                }
-                out.push(TrackedBranch {
-                    name: branch_name.to_string(),
-                    protected,
-                    committed_at,
-                });
-            }
-            if items.len() < 100 {
-                break;
-            }
-        }
-        Ok(out)
-    }
-
-    async fn list_pull_requests(&self, repo: &str) -> Result<Vec<TrackedPullRequestSummary>> {
-        let (owner, name) = parse_repo(repo)?;
-        let mut out: Vec<TrackedPullRequestSummary> = Vec::new();
-        let mut seen: HashSet<u64> = HashSet::new();
-        let mut push_page = |body: Value| {
-            for item in body.as_array().into_iter().flatten() {
-                if let Some(pr) = parse_pr_summary(item)
-                    && seen.insert(pr.number)
-                {
-                    out.push(pr);
-                }
-            }
-        };
-
-        for page in 1..=MAX_OPEN_PR_PAGES {
-            let url = format!(
-                "{GITHUB_API_BASE}/repos/{owner}/{name}/pulls?state=open&per_page=100&page={page}"
-            );
-            let body = self.get_json(&url).await?;
-            let count = body.as_array().map_or(0, Vec::len);
-            push_page(body);
-            if count < 100 {
-                break;
-            }
-        }
-        for page in 1..=MAX_CLOSED_PR_PAGES {
-            let url = format!(
-                "{GITHUB_API_BASE}/repos/{owner}/{name}/pulls?state=closed&per_page=100&sort=updated&direction=desc&page={page}"
-            );
-            let body = self.get_json(&url).await?;
-            let count = body.as_array().map_or(0, Vec::len);
-            push_page(body);
-            if count < 100 {
-                break;
-            }
-        }
-        Ok(out)
-    }
-
-    async fn delete_branch(&self, repo: &str, branch: &str) -> Result<()> {
-        let (owner, name) = parse_repo(repo)?;
-        let trimmed = branch.trim();
-        if !is_managed_branch_name(trimmed) {
-            return Err(ZhermexError::Validation(format!(
-                "refusing to delete unmanaged branch '{branch}'"
-            )));
-        }
-        let encoded = encode_branch_path(trimmed);
-        let url = format!("{GITHUB_API_BASE}/repos/{owner}/{name}/git/refs/heads/{encoded}");
-        let resp = self
-            .apply_headers(self.client.delete(&url))
-            .send()
-            .await
-            .map_err(|e| {
-                ZhermexError::Tool(format!(
-                    "GitHub delete branch request failed: {}",
-                    e.without_url()
-                ))
-            })?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(ZhermexError::Tool(format!(
-                "GitHub branch delete returned HTTP {}: {}",
-                status.as_u16(),
-                excerpt(&body)
-            )));
-        }
-        Ok(())
-    }
-}
-
-fn parse_pr_summary(item: &Value) -> Option<TrackedPullRequestSummary> {
-    let number = item.get("number").and_then(Value::as_u64)?;
-    let head_ref = item
-        .pointer("/head/ref")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let raw_state = item.get("state").and_then(Value::as_str).unwrap_or("open");
-    let state = if raw_state.eq_ignore_ascii_case("open") {
-        TrackedPrState::Open
-    } else if item.get("merged_at").is_some_and(|v| !v.is_null()) {
-        TrackedPrState::Merged
-    } else {
-        TrackedPrState::Closed
-    };
-    Some(TrackedPullRequestSummary {
-        number,
-        head_ref,
-        state,
-        updated_at: parse_rfc3339(item.get("updated_at").and_then(Value::as_str)),
-    })
-}
-
-fn is_managed_branch_name(name: &str) -> bool {
-    if name.is_empty()
-        || name.starts_with('/')
-        || name.ends_with('/')
-        || name.contains("..")
-        || name
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#'))
-    {
-        return false;
-    }
-    if let Some(rest) = name.strip_prefix("t3/") {
-        return !rest.is_empty()
-            && rest
-                .split('/')
-                .all(|seg| !seg.is_empty() && seg != "." && seg != "..");
-    }
-    let Some(rest) = name.strip_prefix("screenshots/pr-") else {
-        return false;
-    };
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -710,26 +491,6 @@ mod tests {
         assert!(is_bot_author("app/renovate", None));
         assert!(is_bot_author("dependabot", None));
         assert!(!is_bot_author("raphaelgc", Some("User")));
-    }
-
-    #[test]
-    fn identifies_managed_branches() {
-        assert!(is_managed_branch_name("t3/issue-1"));
-        assert!(is_managed_branch_name("t3/issue-1-add-thing"));
-        assert!(is_managed_branch_name("screenshots/pr-42"));
-        assert!(!is_managed_branch_name("screenshots/pr-abc"));
-        assert!(!is_managed_branch_name("feature/foo"));
-        assert!(!is_managed_branch_name(""));
-        assert!(!is_managed_branch_name("t3/"));
-        assert!(!is_managed_branch_name("t3/../main"));
-        assert!(!is_managed_branch_name("t3/./x"));
-        assert!(!is_managed_branch_name("t3//x"));
-        assert!(!is_managed_branch_name("/t3/x"));
-        assert!(!is_managed_branch_name("t3/x/"));
-        assert!(!is_managed_branch_name("t3/x y"));
-        assert!(!is_managed_branch_name("t3/x?y"));
-        assert!(!is_managed_branch_name("t3/x#y"));
-        assert!(!is_managed_branch_name("main"));
     }
 
     #[test]
@@ -749,12 +510,5 @@ mod tests {
         assert!(parse_repo("/app").is_err());
         assert!(parse_repo("acme/").is_err());
         assert!(parse_repo("ac me/app").is_err());
-    }
-
-    #[test]
-    fn encodes_branch_paths_segment_by_segment() {
-        assert_eq!(encode_branch_path("t3/issue-1"), "t3/issue-1");
-        assert_eq!(encode_branch_path("screenshots/pr-42"), "screenshots/pr-42");
-        assert_eq!(encode_branch_path("t3/a b/c?d"), "t3/a%20b/c%3Fd");
     }
 }

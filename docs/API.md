@@ -94,11 +94,10 @@ export const zhermex = createClient<paths>({
 | | `POST /notify/test` | Envoie une notification de test via un notifier configuré (APNs iOS natif ou webhook ex: Bark). |
 | **Devices iOS (APNs)** | `GET /devices/apns` · `POST /devices/apns` · `DELETE /devices/apns/{token}` | Liste, enregistre/met à jour (`device_token`, `environment` `sandbox`/`production`, `push_to_start_token?`, `label?`) et révoque les appareils iOS APNs de l'utilisateur authentifié. |
 | **MCP** | `GET /mcp` · `POST /mcp/reload` | Statut des serveurs MCP (`stdio` / `streamable_http`), outils découverts et hot-reload. |
-| **Crons** | `GET /crons` · `POST /crons` · `GET/PATCH/DELETE /crons/{id}` · `POST /crons/{id}/run` | Gestion complète des tâches planifiées (`prompt`, `script` et `code` avec `dry_run`, `no_cleanup`, `max_per_run`), historique `cron_runs` et déclenchement manuel. |
+| **Crons** | `GET /crons` · `POST /crons` · `GET/PATCH/DELETE /crons/{id}` · `POST /crons/{id}/run` | Gestion complète des tâches planifiées (`prompt`, `script` et `code` avec `dry_run`, `max_per_run`), historique `cron_runs` et déclenchement manuel. |
 | **Code** | `GET /code/issues?repo=...` | Scanne les dépôts configurés dans `code.repos` et retourne les issues évaluées avec leur historique de lancement. |
 | | `POST /code/launch` | Lance (ou simule) une issue (`repo`, `issue_number`, `tier?`, `force?`, `dry_run?`) ; retourne `409 Conflict` si une PR ouverte est déjà liée sans `force: true`. |
-| | `POST /code/run` | Exécute un cycle complet d'orchestration (`dry_run?`, `no_cleanup?`, `max_per_run?`, `repo?`, `tier?`). |
-| | `POST /code/cleanup` | Nettoie (ou prévisualise) les branches distantes obsolètes (`dry_run?`, `repo?`). |
+| | `POST /code/run` | Exécute un cycle complet d'orchestration (`dry_run?`, `max_per_run?`, `repo?`, `tier?`). |
 | | `POST /code/test` | Teste la connectivité du `CodeTracker` (GitHub) et du `CodeWorker` (T3 Code) — réservé au rôle `admin` (comme `PUT /config` global). |
 
 ---

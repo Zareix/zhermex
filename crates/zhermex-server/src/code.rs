@@ -4,17 +4,14 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use zhermex_core::code::{
-    CleanupReport, CodeCycleReport, CodeLaunchOutcome, CodeTestResult, EvaluatedIssue,
-    TierPreference,
+    CodeCycleReport, CodeLaunchOutcome, CodeTestResult, EvaluatedIssue, TierPreference,
 };
 use zhermex_core::config::{
     GitHubIntegrationConfig, ProfileConfig, T3CodeIntegrationConfig, is_code_enabled,
 };
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::UserRole;
-use zhermex_tools::code::engine::{
-    CleanupOptions, CodeEngine, LaunchIssueOptions, RunCycleOptions,
-};
+use zhermex_tools::code::engine::{CodeEngine, LaunchIssueOptions, RunCycleOptions};
 use zhermex_tools::code::{build_code_engine, test_code_connections as probe_code_connections};
 use zhermex_tools::secrets::build_secret_provider;
 
@@ -87,21 +84,11 @@ pub struct CodeRunRequest {
     #[serde(default)]
     pub dry_run: bool,
     #[serde(default)]
-    pub no_cleanup: bool,
-    #[serde(default)]
     pub max_per_run: Option<usize>,
     #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]
     pub tier: TierPreference,
-}
-
-#[derive(Debug, Default, Deserialize, ToSchema)]
-pub struct CodeCleanupRequest {
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub repo: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, ToSchema)]
@@ -187,35 +174,9 @@ pub async fn run_code_cycle(
     let report = engine
         .run_cycle(RunCycleOptions {
             dry_run: req.dry_run,
-            no_cleanup: req.no_cleanup,
             max_per_run: req.max_per_run,
             repo_filter: req.repo,
             tier_override: req.tier,
-        })
-        .await?;
-    Ok(Json(report))
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/v1/code/cleanup",
-    request_body = CodeCleanupRequest,
-    responses(
-        (status = 200, body = CleanupReport),
-        (status = 400, body = ErrorBody)
-    )
-)]
-pub async fn cleanup_code_branches(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    body: Option<Json<CodeCleanupRequest>>,
-) -> std::result::Result<Json<CleanupReport>, ApiError> {
-    let req = body.map(|Json(v)| v).unwrap_or_default();
-    let engine = build_server_code_engine(&state, &auth.active_profile.slug).await?;
-    let report = engine
-        .cleanup_branches(CleanupOptions {
-            force_dry_run: req.dry_run,
-            repo_filter: req.repo,
         })
         .await?;
     Ok(Json(report))

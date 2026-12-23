@@ -659,9 +659,6 @@ export function CodePage() {
                 Cycle complete: scanned <strong>{cycleReport.scanned_repos}</strong> repo(s),
                 launched <strong>{cycleReport.launched.length}</strong> issue(s),{" "}
                 <strong>{cycleReport.remaining_eligible.length}</strong> remaining eligible.
-                {cycleReport.cleanup
-                  ? ` Cleanup (${cycleReport.cleanup.mode}): ${cycleReport.cleanup.deleted_count} deleted, ${cycleReport.cleanup.would_delete_count} would delete.`
-                  : ""}
               </p>
               {cycleReport.launched.length > 0 && (
                 <div className="flex flex-wrap gap-2">

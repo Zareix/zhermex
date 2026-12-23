@@ -179,23 +179,8 @@ public struct CodeLaunchRequest: Encodable, Sendable {
 
 public struct CodeRunRequest: Encodable, Sendable {
   public let dryRun: Bool
-  public let noCleanup: Bool
 
-  public init(dryRun: Bool = false, noCleanup: Bool = false) {
-    self.dryRun = dryRun
-    self.noCleanup = noCleanup
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case dryRun = "dry_run"
-    case noCleanup = "no_cleanup"
-  }
-}
-
-public struct CodeCleanupRequest: Encodable, Sendable {
-  public let dryRun: Bool
-
-  public init(dryRun: Bool = true) {
+  public init(dryRun: Bool = false) {
     self.dryRun = dryRun
   }
 
@@ -657,10 +642,6 @@ public final class ZhermexAPIClient: Sendable {
 
   public func runCodeCycle(_ req: CodeRunRequest) async throws -> CodeCycleReport {
     try await request(path: "/code/run", method: "POST", body: req)
-  }
-
-  public func cleanupCodeBranches(_ req: CodeCleanupRequest) async throws -> CleanupReport {
-    try await request(path: "/code/cleanup", method: "POST", body: req)
   }
 
   public func testCodeConnections(_ req: CodeTestRequest) async throws -> CodeTestResult {

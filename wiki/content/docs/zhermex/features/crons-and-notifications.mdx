@@ -41,7 +41,7 @@ Spawns a dedicated detached agent session (`source: "cron"`) with optional pre-l
 
 ### 3. `code` crons (0 LLM tokens)
 
-Runs the native `CodeEngine` orchestration cycle (`dry_run`, `no_cleanup`, `max_per_run`) in-process against the profile's `code.repos` and global `integrations`, with `tracing`-only diagnostics. When issues are launched or branches are cleaned up, it persists a simplified cron session with the cycle summary; when nothing needs action, it stays silent (`on_output` sends no notification). See [Code Orchestration](/docs/zhermex/features/code-orchestration).
+Runs the native `CodeEngine` orchestration cycle (`dry_run`, `max_per_run`) in-process against the profile's `code.repos` and global `integrations`, with `tracing`-only diagnostics. When issues are launched, it persists a simplified cron session with the cycle summary; when nothing needs action, it stays silent (`on_output` sends no notification). See [Code Orchestration](/docs/zhermex/features/code-orchestration).
 
 ## Simplified Cron Result View
 

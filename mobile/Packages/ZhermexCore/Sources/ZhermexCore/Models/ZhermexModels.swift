@@ -1235,13 +1235,12 @@ public enum CronNotifyPolicy: String, Codable, Sendable, Equatable, CaseIterable
 public enum CronPayload: Codable, Sendable, Equatable {
   case prompt(prompt: String, skills: [String], preflight: String?, modelOverride: String?)
   case script(command: String, cwd: String?)
-  case code(dryRun: Bool, noCleanup: Bool, maxPerRun: Int?)
+  case code(dryRun: Bool, maxPerRun: Int?)
 
   enum CodingKeys: String, CodingKey {
     case kind, prompt, skills, preflight, command, cwd
     case modelOverride = "model_override"
     case dryRun = "dry_run"
-    case noCleanup = "no_cleanup"
     case maxPerRun = "max_per_run"
   }
 
@@ -1264,7 +1263,6 @@ public enum CronPayload: Codable, Sendable, Equatable {
     case .code:
       self = .code(
         dryRun: (try? container.decode(Bool.self, forKey: .dryRun)) ?? false,
-        noCleanup: (try? container.decode(Bool.self, forKey: .noCleanup)) ?? false,
         maxPerRun: try? container.decode(Int.self, forKey: .maxPerRun)
       )
     }
@@ -1283,10 +1281,9 @@ public enum CronPayload: Codable, Sendable, Equatable {
       try container.encode(CronKind.script, forKey: .kind)
       try container.encode(command, forKey: .command)
       try container.encode(cwd, forKey: .cwd)
-    case .code(let dryRun, let noCleanup, let maxPerRun):
+    case .code(let dryRun, let maxPerRun):
       try container.encode(CronKind.code, forKey: .kind)
       try container.encode(dryRun, forKey: .dryRun)
-      try container.encode(noCleanup, forKey: .noCleanup)
       // Omitted rather than `null`: a server field declared with a default (not `Option`) rejects null.
       try container.encodeIfPresent(maxPerRun, forKey: .maxPerRun)
     }
@@ -1520,48 +1517,16 @@ public struct CodeLaunchOutcome: Codable, Sendable, Equatable, Identifiable {
   }
 }
 
-public enum BranchCleanupAction: String, Codable, Sendable, Equatable {
-  case deleted
-  case wouldDelete = "would_delete"
-  case error
-}
-
-public struct BranchCleanupEntry: Codable, Sendable, Equatable, Hashable {
-  public let repo: String
-  public let branch: String
-  public let reason: String
-  public let action: BranchCleanupAction
-  public let error: String?
-}
-
-public struct CleanupReport: Codable, Sendable, Equatable {
-  public let mode: String
-  public let dryRun: Bool
-  public let deletedCount: Int
-  public let wouldDeleteCount: Int
-  public let errorCount: Int
-  public let entries: [BranchCleanupEntry]
-
-  enum CodingKeys: String, CodingKey {
-    case mode, entries
-    case dryRun = "dry_run"
-    case deletedCount = "deleted_count"
-    case wouldDeleteCount = "would_delete_count"
-    case errorCount = "error_count"
-  }
-}
-
 public struct CodeCycleReport: Codable, Sendable, Equatable {
   public let dryRun: Bool
   public let scannedRepos: Int
   public let launched: [CodeLaunchOutcome]
   public let remainingEligible: [EvaluatedIssue]
   public let repoErrors: [String]
-  public let cleanup: CleanupReport?
   public let markdown: String
 
   enum CodingKeys: String, CodingKey {
-    case launched, cleanup, markdown
+    case launched, markdown
     case dryRun = "dry_run"
     case scannedRepos = "scanned_repos"
     case remainingEligible = "remaining_eligible"
@@ -1664,29 +1629,6 @@ public struct CodeModelsConfig: Codable, Sendable, Equatable {
   }
 }
 
-public enum CodeCleanupMode: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
-  case off
-  case dryRun = "dry_run"
-  case apply
-
-  public var id: String { rawValue }
-}
-
-public struct CodeCleanupConfig: Codable, Sendable, Equatable {
-  public let mode: CodeCleanupMode
-  public let orphanAfterDays: Int
-
-  public init(mode: CodeCleanupMode = .dryRun, orphanAfterDays: Int = 7) {
-    self.mode = mode
-    self.orphanAfterDays = orphanAfterDays
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case mode
-    case orphanAfterDays = "orphan_after_days"
-  }
-}
-
 /// Defaults mirror `ProfileCodeConfig::default()` in `zhermex-core`.
 public struct ProfileCodeConfig: Codable, Sendable, Equatable {
   public let repos: [CodeRepoConfig]
@@ -1696,7 +1638,6 @@ public struct ProfileCodeConfig: Codable, Sendable, Equatable {
   public let tierHighLabel: String
   public let tierLowLabel: String
   public let models: CodeModelsConfig
-  public let cleanup: CodeCleanupConfig
 
   public init(
     repos: [CodeRepoConfig] = [],
@@ -1711,8 +1652,7 @@ public struct ProfileCodeConfig: Codable, Sendable, Equatable {
     models: CodeModelsConfig = CodeModelsConfig(
       high: "antigravity:gemini-4-neon",
       low: "opencode:opencode-go/deepseek-v4.1-flash"
-    ),
-    cleanup: CodeCleanupConfig = CodeCleanupConfig()
+    )
   ) {
     self.repos = repos
     self.maxPerRun = maxPerRun
@@ -1721,11 +1661,10 @@ public struct ProfileCodeConfig: Codable, Sendable, Equatable {
     self.tierHighLabel = tierHighLabel
     self.tierLowLabel = tierLowLabel
     self.models = models
-    self.cleanup = cleanup
   }
 
   enum CodingKeys: String, CodingKey {
-    case repos, models, cleanup
+    case repos, models
     case maxPerRun = "max_per_run"
     case retryAfterDays = "retry_after_days"
     case skipLabels = "skip_labels"

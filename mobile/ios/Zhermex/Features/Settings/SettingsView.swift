@@ -76,7 +76,7 @@ struct SettingsView: View {
         settingsLink(
           route: .codeSettings,
           title: "Code & Integrations",
-          subtitle: "GitHub, T3 Code, repos & cleanup",
+          subtitle: "GitHub, T3 Code & repos",
           systemImage: "arrow.triangle.branch",
           palette: palette
         )

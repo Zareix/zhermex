@@ -184,7 +184,6 @@ export function CronCard({
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                 <span>0 tokens</span>
                 {cron.payload.dry_run && <span>dry-run</span>}
-                {cron.payload.no_cleanup && <span>no cleanup</span>}
                 {cron.payload.max_per_run != null && (
                   <span>max per run: {cron.payload.max_per_run}</span>
                 )}

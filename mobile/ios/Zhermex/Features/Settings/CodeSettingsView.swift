@@ -56,7 +56,6 @@ struct CodeSettingsView: View {
         reposSection
         rulesSection
         modelsSection
-        cleanupSection
 
         Section {
           saveButton("Save Profile Rules", isLoading: isSavingProfile) {
@@ -220,24 +219,6 @@ struct CodeSettingsView: View {
     Section("Models") {
       field("High Tier Model", text: $form.modelHigh)
       field("Low Tier Model", text: $form.modelLow)
-    }
-  }
-
-  private var cleanupSection: some View {
-    Section {
-      Picker("Cleanup Mode", selection: $form.cleanupMode) {
-        ForEach(CodeCleanupMode.allCases) { mode in
-          Text(mode.rawValue.replacingOccurrences(of: "_", with: " ")).tag(mode)
-        }
-      }
-
-      field("Orphan After (days)", text: $form.orphanAfterDays, keyboard: .numberPad)
-    } header: {
-      Text("Branch Cleanup")
-    } footer: {
-      Text(
-        "Only t3/* and screenshots/pr-<N> branches are ever deleted. Protected and default branches are never touched."
-      )
     }
   }
 
@@ -415,8 +396,6 @@ private struct CodeConfigForm {
   var tierLowLabel = "tier:low"
   var modelHigh = ProfileCodeConfig().models.high
   var modelLow = ProfileCodeConfig().models.low
-  var cleanupMode: CodeCleanupMode = .dryRun
-  var orphanAfterDays = "7"
 }
 
 extension CodeConfigForm {
@@ -442,8 +421,6 @@ extension CodeConfigForm {
     tierLowLabel = code.tierLowLabel
     modelHigh = code.models.high
     modelLow = code.models.low
-    cleanupMode = code.cleanup.mode
-    orphanAfterDays = String(code.cleanup.orphanAfterDays)
   }
 
   var integrations: IntegrationsConfig {
@@ -482,9 +459,6 @@ extension CodeConfigForm {
     guard let retryAfterDays = nonNegativeInt(retryAfterDays) else {
       throw APIClientError(status: 0, message: "Retry after (days) must be a non-negative whole number.")
     }
-    guard let orphanAfterDays = nonNegativeInt(orphanAfterDays) else {
-      throw APIClientError(status: 0, message: "Orphan after (days) must be a non-negative whole number.")
-    }
     guard !modelHigh.trimmed.isEmpty, !modelLow.trimmed.isEmpty else {
       throw APIClientError(status: 0, message: "Both tier models are required.")
     }
@@ -496,8 +470,7 @@ extension CodeConfigForm {
       skipLabels: splitList(skipLabels),
       tierHighLabel: tierHighLabel.trimmed,
       tierLowLabel: tierLowLabel.trimmed,
-      models: CodeModelsConfig(high: modelHigh.trimmed, low: modelLow.trimmed),
-      cleanup: CodeCleanupConfig(mode: cleanupMode, orphanAfterDays: orphanAfterDays)
+      models: CodeModelsConfig(high: modelHigh.trimmed, low: modelLow.trimmed)
     )
   }
 

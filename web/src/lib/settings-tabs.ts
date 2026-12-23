@@ -68,7 +68,7 @@ export const SETTINGS_TAB_META: Record<SettingsTab, SettingsTabMeta> = {
     scope: "profile",
     label: "Code",
     shortLabel: "Code",
-    description: "GitHub issue orchestration, tier models, labels, and branch cleanup.",
+    description: "GitHub issue orchestration, repositories, tier labels, and worker models.",
     sourceFile: "profile.yaml",
   },
   "profile-yaml": {

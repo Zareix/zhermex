@@ -147,9 +147,6 @@ code:
   models:
     high: "antigravity:gemini-4-neon"
     low: "opencode:opencode-go/deepseek-v4.1-flash"
-  cleanup:
-    mode: dry_run              # off | dry_run (défaut) | apply
-    orphan_after_days: 7
 ```
 
 ## Backups automatiques & Validation

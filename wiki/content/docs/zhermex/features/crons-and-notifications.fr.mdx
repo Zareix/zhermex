@@ -41,7 +41,7 @@ Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-ch
 
 ### 3. Crons `code` (0 token LLM)
 
-Exécute in-process le cycle natif `CodeEngine` (`dry_run`, `no_cleanup`, `max_per_run`) sur les dépôts `code.repos` du profil et les `integrations` globales, avec diagnostics `tracing` uniquement. Lorsqu'une issue est lancée ou qu'une branche est nettoyée, une session cron simplifiée est persistée avec le résumé du cycle ; s'il n'y a rien à faire, l'exécution reste silencieuse (`on_output` n'envoie aucune notification). Voir [Orchestration Code](/docs/zhermex/features/code-orchestration).
+Exécute in-process le cycle natif `CodeEngine` (`dry_run`, `max_per_run`) sur les dépôts `code.repos` du profil et les `integrations` globales, avec diagnostics `tracing` uniquement. Lorsqu'une issue est lancée, une session cron simplifiée est persistée avec le résumé du cycle ; s'il n'y a rien à faire, l'exécution reste silencieuse (`on_output` n'envoie aucune notification). Voir [Orchestration Code](/docs/zhermex/features/code-orchestration).
 
 ## Vue simplifiée des résultats de cron
 

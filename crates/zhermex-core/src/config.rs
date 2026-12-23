@@ -671,7 +671,6 @@ pub struct ProfileCodeConfig {
     pub tier_high_label: String,
     pub tier_low_label: String,
     pub models: CodeModelsConfig,
-    pub cleanup: CodeCleanupConfig,
 }
 
 impl Default for ProfileCodeConfig {
@@ -694,7 +693,6 @@ impl Default for ProfileCodeConfig {
             tier_high_label: "tier:high".to_string(),
             tier_low_label: "tier:low".to_string(),
             models: CodeModelsConfig::default(),
-            cleanup: CodeCleanupConfig::default(),
         }
     }
 }
@@ -725,43 +723,6 @@ impl Default for CodeModelsConfig {
         Self {
             high: "antigravity:gemini-4-neon".to_string(),
             low: "opencode:opencode-go/deepseek-v4.1-flash".to_string(),
-        }
-    }
-}
-
-/// Opt-in remote branch cleanup policy (`code.cleanup.mode`).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CodeCleanupMode {
-    Off,
-    #[default]
-    DryRun,
-    Apply,
-}
-
-impl CodeCleanupMode {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::DryRun => "dry_run",
-            Self::Apply => "apply",
-        }
-    }
-}
-
-/// Remote branch cleanup settings (`code.cleanup`).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(default)]
-pub struct CodeCleanupConfig {
-    pub mode: CodeCleanupMode,
-    pub orphan_after_days: u32,
-}
-
-impl Default for CodeCleanupConfig {
-    fn default() -> Self {
-        Self {
-            mode: CodeCleanupMode::DryRun,
-            orphan_after_days: 7,
         }
     }
 }
@@ -1594,5 +1555,18 @@ providers:
             configured.providers["gateway"].prompt_caching.cache_control,
             PromptCachingMode::Disabled
         );
+    }
+
+    #[test]
+    fn parses_legacy_profile_code_config_ignoring_removed_cleanup_block() {
+        let yaml = r#"
+code:
+  max_per_run: 3
+  cleanup:
+    mode: apply
+    orphan_after_days: 14
+"#;
+        let parsed: ProfileConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        assert_eq!(parsed.code.max_per_run, 3);
     }
 }

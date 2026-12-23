@@ -74,10 +74,9 @@ zhermex user create alice --password "mot-de-passe-fort" --admin
 zhermex profile list
 zhermex profile create work --user alice --name "Travail"
 
-# Lancer l'orchestration d'issues Code ou le nettoyage de branches
+# Lancer l'orchestration d'issues Code
 zhermex code list
 zhermex code run --dry-run
-zhermex code cleanup --dry-run
 
 # Exporter la spécification OpenAPI 3.1 JSON
 zhermex openapi --output openapi.json

@@ -88,8 +88,6 @@ pub enum CronPayload {
         #[serde(default)]
         dry_run: bool,
         #[serde(default)]
-        no_cleanup: bool,
-        #[serde(default)]
         max_per_run: Option<usize>,
     },
 }
@@ -827,5 +825,20 @@ mod tests {
         assert!(!updated.hide_from_sessions);
         let listed = store.list_sessions(20, true).unwrap();
         assert!(listed.iter().any(|s| s.id == hidden.id));
+    }
+
+    #[test]
+    fn legacy_code_cron_payload_ignores_removed_no_cleanup_field() {
+        let payload: CronPayload = serde_json::from_str(
+            r#"{"kind":"code","dry_run":true,"no_cleanup":true,"max_per_run":4}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            payload,
+            CronPayload::Code {
+                dry_run: true,
+                max_per_run: Some(4),
+            }
+        );
     }
 }

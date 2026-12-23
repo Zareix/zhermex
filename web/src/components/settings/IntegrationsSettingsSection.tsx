@@ -214,8 +214,7 @@ export function IntegrationsSettingsSection({
         <CardHeader>
           <CardTitle className="text-base">GitHub Issue Tracker</CardTitle>
           <CardDescription>
-            Personal access token or fine-grained token used to scan issues, PRs, comments, and
-            clean up merged branches.
+            Personal access token or fine-grained token used to scan issues, PRs, and comments.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

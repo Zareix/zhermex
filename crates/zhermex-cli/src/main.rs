@@ -5,14 +5,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(test)]
 use tracing_subscriber::EnvFilter;
 use zhermex_core::{
-    BranchCleanupAction, CleanupReport, CodeCycleReport, CodeLaunchOutcome, EvaluatedIssue,
-    GlobalConfig, HomeLayout, LogFormat, ProfileConfig, TierPreference,
+    CodeCycleReport, CodeLaunchOutcome, EvaluatedIssue, GlobalConfig, HomeLayout, LogFormat,
+    ProfileConfig, TierPreference,
 };
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
 use zhermex_tools::code::build_code_engine;
-use zhermex_tools::code::engine::{
-    CleanupOptions, CodeEngine, LaunchIssueOptions, RunCycleOptions,
-};
+use zhermex_tools::code::engine::{CodeEngine, LaunchIssueOptions, RunCycleOptions};
 use zhermex_tools::secrets::build_secret_provider;
 
 #[global_allocator]
@@ -177,12 +175,12 @@ impl From<CliTierPreference> for TierPreference {
 
 #[derive(Debug, Subcommand)]
 enum CodeAction {
-    /// Scan tracked issues, launch eligible ones, and clean up branches
+    /// Scan tracked issues and launch eligible ones
     Run {
         /// Profile slug to operate on
         #[arg(long, default_value = "default")]
         profile: String,
-        /// Preview actions without calling the worker or deleting branches
+        /// Preview actions without calling the worker
         #[arg(long)]
         dry_run: bool,
         /// Launch only this specific issue (`owner/name#N`)
@@ -197,12 +195,6 @@ enum CodeAction {
         /// Force the execution tier for selected issues
         #[arg(long, value_enum, default_value_t = CliTierPreference::Auto)]
         tier: CliTierPreference,
-        /// Skip remote branch cleanup after launching
-        #[arg(long)]
-        no_cleanup: bool,
-        /// Only run branch cleanup and print its summary
-        #[arg(long)]
-        cleanup_only: bool,
         /// With `--only`, launch even if an open PR already exists
         #[arg(long)]
         force: bool,
@@ -241,18 +233,6 @@ enum CodeAction {
         /// Launch even if an open PR already exists
         #[arg(long)]
         force: bool,
-    },
-    /// Clean up stale remote branches
-    Cleanup {
-        /// Profile slug to operate on
-        #[arg(long, default_value = "default")]
-        profile: String,
-        /// Restrict to a single configured repository (`owner/name`)
-        #[arg(long)]
-        repo: Option<String>,
-        /// Preview cleanup without deleting branches
-        #[arg(long)]
-        dry_run: bool,
     },
 }
 
@@ -477,13 +457,8 @@ async fn run_cli_code(home: &HomeLayout, action: CodeAction) -> Result<()> {
             repo,
             max,
             tier,
-            no_cleanup,
-            cleanup_only,
             force,
         } => {
-            if only.is_some() && cleanup_only {
-                bail!("--only cannot be combined with --cleanup-only");
-            }
             let engine = build_cli_code_engine(home, &profile).await?;
             if let Some(target) = only {
                 let (repo, issue_number) = parse_issue_target(&target)?;
@@ -507,26 +482,9 @@ async fn run_cli_code(home: &HomeLayout, action: CodeAction) -> Result<()> {
                 }
                 return Ok(());
             }
-            if cleanup_only {
-                let report = engine
-                    .cleanup_branches(CleanupOptions {
-                        force_dry_run: dry_run,
-                        repo_filter: repo,
-                    })
-                    .await?;
-                print_markdown(&render_cleanup_markdown(&report, chrono::Utc::now()));
-                if report.error_count > 0 {
-                    bail!(
-                        "branch cleanup finished with {} error(s)",
-                        report.error_count
-                    );
-                }
-                return Ok(());
-            }
             let report = engine
                 .run_cycle(RunCycleOptions {
                     dry_run,
-                    no_cleanup,
                     max_per_run: max,
                     repo_filter: repo,
                     tier_override: tier.into(),
@@ -538,16 +496,11 @@ async fn run_cli_code(home: &HomeLayout, action: CodeAction) -> Result<()> {
                 .iter()
                 .filter(|o| o.status == "failed")
                 .count();
-            let cleanup_errors = report
-                .cleanup
-                .as_ref()
-                .map_or(0, |cleanup| cleanup.error_count);
-            if !report.repo_errors.is_empty() || failed_launches > 0 || cleanup_errors > 0 {
+            if !report.repo_errors.is_empty() || failed_launches > 0 {
                 bail!(
-                    "code run finished with errors ({} repo error(s), {} failed launch(es), {} cleanup error(s))",
+                    "code run finished with errors ({} repo error(s), {} failed launch(es))",
                     report.repo_errors.len(),
-                    failed_launches,
-                    cleanup_errors
+                    failed_launches
                 );
             }
         }
@@ -657,26 +610,6 @@ async fn run_cli_code(home: &HomeLayout, action: CodeAction) -> Result<()> {
                 );
             }
         }
-        CodeAction::Cleanup {
-            profile,
-            repo,
-            dry_run,
-        } => {
-            let engine = build_cli_code_engine(home, &profile).await?;
-            let report = engine
-                .cleanup_branches(CleanupOptions {
-                    force_dry_run: dry_run,
-                    repo_filter: repo,
-                })
-                .await?;
-            print_markdown(&render_cleanup_markdown(&report, chrono::Utc::now()));
-            if report.error_count > 0 {
-                bail!(
-                    "branch cleanup finished with {} error(s)",
-                    report.error_count
-                );
-            }
-        }
     }
     Ok(())
 }
@@ -708,47 +641,9 @@ fn render_launch_markdown(outcome: &CodeLaunchOutcome, dry_run: bool) -> String 
         launched: vec![outcome.clone()],
         remaining_eligible: Vec::new(),
         repo_errors: Vec::new(),
-        cleanup: None,
         markdown: String::new(),
     };
     CodeEngine::render_cycle_markdown(&report, chrono::Utc::now())
-}
-
-fn render_cleanup_markdown(report: &CleanupReport, now: chrono::DateTime<chrono::Utc>) -> String {
-    let mut header = format!(
-        "# Code cleanup — {} ({})",
-        now.format("%d/%m/%Y"),
-        report.mode
-    );
-    if report.dry_run {
-        header.push_str(" (dry-run)");
-    }
-    let mut lines = vec![
-        header,
-        format!(
-            "Deleted: {} · Would delete: {} · Errors: {}",
-            report.deleted_count, report.would_delete_count, report.error_count
-        ),
-    ];
-    if !report.entries.is_empty() {
-        lines.push(String::new());
-        for entry in &report.entries {
-            let action = match entry.action {
-                BranchCleanupAction::Deleted => "deleted",
-                BranchCleanupAction::WouldDelete => "would delete",
-                BranchCleanupAction::Error => "error",
-            };
-            let mut line = format!(
-                "- {}: `{}` — {} ({action})",
-                entry.repo, entry.branch, entry.reason
-            );
-            if let Some(err) = entry.error.as_deref() {
-                line.push_str(&format!(": {err}"));
-            }
-            lines.push(line);
-        }
-    }
-    lines.join("\n")
 }
 
 fn parse_issue_target(input: &str) -> Result<(String, u64)> {
@@ -1265,8 +1160,6 @@ mod tests {
             "3",
             "--tier",
             "high",
-            "--no-cleanup",
-            "--cleanup-only",
             "--force",
         ])
         .unwrap();
@@ -1280,8 +1173,6 @@ mod tests {
                         repo,
                         max,
                         tier,
-                        no_cleanup,
-                        cleanup_only,
                         force,
                     },
             } => {
@@ -1291,8 +1182,6 @@ mod tests {
                 assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
                 assert_eq!(max, Some(3));
                 assert_eq!(tier, CliTierPreference::High);
-                assert!(no_cleanup);
-                assert!(cleanup_only);
                 assert!(force);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -1309,8 +1198,6 @@ mod tests {
                         repo,
                         max,
                         tier,
-                        no_cleanup,
-                        cleanup_only,
                         force,
                     },
             } => {
@@ -1320,8 +1207,6 @@ mod tests {
                 assert!(repo.is_none());
                 assert!(max.is_none());
                 assert_eq!(tier, CliTierPreference::Auto);
-                assert!(!no_cleanup);
-                assert!(!cleanup_only);
                 assert!(!force);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -1329,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_code_list_launch_and_cleanup_subcommands() {
+    fn cli_parses_code_list_and_launch_subcommands() {
         let parsed = Cli::try_parse_from([
             "zhermex",
             "code",
@@ -1410,33 +1295,6 @@ mod tests {
             } => {
                 assert_eq!(target, "68");
                 assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let parsed = Cli::try_parse_from([
-            "zhermex",
-            "code",
-            "cleanup",
-            "--profile",
-            "work",
-            "--repo",
-            "Zareix/zhermex",
-            "--dry-run",
-        ])
-        .unwrap();
-        match parsed.command {
-            Commands::Code {
-                action:
-                    CodeAction::Cleanup {
-                        profile,
-                        repo,
-                        dry_run,
-                    },
-            } => {
-                assert_eq!(profile, "work");
-                assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
-                assert!(dry_run);
             }
             other => panic!("unexpected command: {other:?}"),
         }

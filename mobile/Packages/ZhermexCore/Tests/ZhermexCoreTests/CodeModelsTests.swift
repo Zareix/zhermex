@@ -65,24 +65,27 @@ struct CodeModelsTests {
   @Test("Code cron payload decodes leniently and omits an unset max_per_run when encoded")
   func codeCronPayloadRoundTrips() throws {
     let lenient = try decode(CronPayload.self, #"{"kind": "code"}"#)
-    #expect(lenient == .code(dryRun: false, noCleanup: false, maxPerRun: nil))
+    #expect(lenient == .code(dryRun: false, maxPerRun: nil))
 
-    let encoded = try encode(CronPayload.code(dryRun: true, noCleanup: false, maxPerRun: nil))
+    let encoded = try encode(CronPayload.code(dryRun: true, maxPerRun: nil))
     #expect(
       encoded
         == .object([
           "kind": .string("code"),
-          "dry_run": .bool(true),
-          "no_cleanup": .bool(false)
+          "dry_run": .bool(true)
         ])
     )
 
-    let withMax = try encode(CronPayload.code(dryRun: false, noCleanup: true, maxPerRun: 3))
+    let withMax = try encode(CronPayload.code(dryRun: false, maxPerRun: 3))
     #expect(withMax.objectValue?["max_per_run"] == .int(3))
     #expect(
       try decode(CronPayload.self, String(decoding: JSONEncoder().encode(withMax), as: UTF8.self))
-        == .code(dryRun: false, noCleanup: true, maxPerRun: 3)
+        == .code(dryRun: false, maxPerRun: 3)
     )
+
+    // Legacy server payloads with `no_cleanup` still decode cleanly.
+    let legacy = try decode(CronPayload.self, #"{"kind": "code", "dry_run": true, "no_cleanup": true}"#)
+    #expect(legacy == .code(dryRun: true, maxPerRun: nil))
   }
 
   @Test("Launch request omits an automatic tier and always sends force")
@@ -102,7 +105,7 @@ struct CodeModelsTests {
     #expect(forced.objectValue?["force"] == .bool(true))
   }
 
-  @Test("Decodes a cycle report with launched outcomes and a cleanup pass")
+  @Test("Decodes a cycle report with launched outcomes and ignores legacy cleanup fields")
   func decodesCycleReport() throws {
     let report = try decode(
       CodeCycleReport.self,
@@ -130,8 +133,6 @@ struct CodeModelsTests {
     #expect(report.launched.first?.id == "a/b#7")
     #expect(report.launched.first?.threadUrl == "https://app.t3.codes/threads/e/t")
     #expect(report.repoErrors == ["a/c: 401"])
-    #expect(report.cleanup?.deletedCount == 1)
-    #expect(report.cleanup?.entries.first?.action == .deleted)
   }
 
   @Test("Config response exposes code_enabled, typed code sections and the raw config objects")
@@ -168,7 +169,6 @@ struct CodeModelsTests {
     )
     #expect(res.codeEnabled == true)
     #expect(res.profile.code?.repos.first?.t3Project == "b")
-    #expect(res.profile.code?.cleanup.mode == .dryRun)
     #expect(res.global?.integrations?.t3Code.token == "${T3}")
     #expect(res.global?.integrations?.github.token == "${GH}")
     #expect(res.profileObject.objectValue?["future_field"] == .string("kept"))
@@ -214,8 +214,6 @@ struct CodeModelsTests {
       defaults.objectValue?["repos"]
         == .array([.object(["repo": .string("a/b"), "t3_project": .string("b")])])
     )
-    #expect(
-      defaults.objectValue?["cleanup"] == .object(["mode": .string("dry_run"), "orphan_after_days": .int(7)]))
 
     let integrations = try encode(
       IntegrationsConfig(

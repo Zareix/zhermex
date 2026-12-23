@@ -3,13 +3,11 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use chrono::Utc;
 use tempfile::tempdir;
 use tower::ServiceExt;
 use zhermex_core::code::{
-    CodeTracker, CodeWorker, TrackedBranch, TrackedIssue, TrackedOpenPr, TrackedPrState,
-    TrackedPullRequestSummary, TrackedRepoSnapshot, TrackerConnectionStatus,
-    WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult,
+    CodeTracker, CodeWorker, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot,
+    TrackerConnectionStatus, WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult,
 };
 use zhermex_core::config::CodeRepoConfig;
 use zhermex_core::{HomeLayout, Result};
@@ -17,9 +15,6 @@ use zhermex_server::{AppState, build_router};
 
 struct FakeTracker {
     snapshot: TrackedRepoSnapshot,
-    branches: Vec<TrackedBranch>,
-    prs: Vec<TrackedPullRequestSummary>,
-    deleted: Arc<Mutex<Vec<String>>>,
 }
 
 #[async_trait]
@@ -40,19 +35,6 @@ impl CodeTracker for FakeTracker {
 
     async fn scan_repo(&self, _repo: &str) -> Result<TrackedRepoSnapshot> {
         Ok(self.snapshot.clone())
-    }
-
-    async fn list_branches(&self, _repo: &str) -> Result<Vec<TrackedBranch>> {
-        Ok(self.branches.clone())
-    }
-
-    async fn list_pull_requests(&self, _repo: &str) -> Result<Vec<TrackedPullRequestSummary>> {
-        Ok(self.prs.clone())
-    }
-
-    async fn delete_branch(&self, _repo: &str, branch: &str) -> Result<()> {
-        self.deleted.lock().unwrap().push(branch.to_string());
-        Ok(())
     }
 }
 
@@ -93,10 +75,9 @@ impl CodeWorker for FakeWorker {
 }
 
 #[tokio::test]
-async fn code_api_endpoints_visibility_launch_run_cleanup_and_cron_work() {
+async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
     let dir = tempdir().unwrap();
     let home = HomeLayout::from_root(dir.path());
-    let deleted = Arc::new(Mutex::new(Vec::new()));
     let launched = Arc::new(Mutex::new(Vec::new()));
 
     let tracker = Arc::new(FakeTracker {
@@ -138,25 +119,6 @@ async fn code_api_endpoints_visibility_launch_run_cleanup_and_cron_work() {
             ],
             open_prs: vec![],
         },
-        branches: vec![
-            TrackedBranch {
-                name: "main".to_string(),
-                protected: true,
-                committed_at: Some(Utc::now()),
-            },
-            TrackedBranch {
-                name: "t3/merged-branch".to_string(),
-                protected: false,
-                committed_at: Some(Utc::now()),
-            },
-        ],
-        prs: vec![TrackedPullRequestSummary {
-            number: 50,
-            head_ref: "t3/merged-branch".to_string(),
-            state: TrackedPrState::Merged,
-            updated_at: Some(Utc::now()),
-        }],
-        deleted: deleted.clone(),
     });
     let worker = Arc::new(FakeWorker {
         launched: launched.clone(),
@@ -310,28 +272,6 @@ async fn code_api_endpoints_visibility_launch_run_cleanup_and_cron_work() {
         "https://app.t3.codes/threads/env-42/thr-99"
     );
 
-    // POST /api/v1/code/cleanup (dry_run default) -> would_delete_count == 1, nothing deleted
-    let res = app
-        .clone()
-        .oneshot(
-            Request::post("/api/v1/code/cleanup")
-                .header("authorization", format!("Bearer {token}"))
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let cleanup_json: serde_json::Value = serde_json::from_slice(
-        &axum::body::to_bytes(res.into_body(), usize::MAX)
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(cleanup_json["would_delete_count"], 1);
-    assert!(deleted.lock().unwrap().is_empty());
-
     // POST /api/v1/code/test -> both tracker and worker ok
     let res = app
         .clone()
@@ -362,7 +302,7 @@ async fn code_api_endpoints_visibility_launch_run_cleanup_and_cron_work() {
                 .header("authorization", format!("Bearer {token}"))
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"name":"Daily Code","schedule":"45 7 * * *","timezone":"Europe/Paris","payload":{"kind":"code","dry_run":false,"no_cleanup":false},"notify_policy":"on_output"}"#,
+                    r#"{"name":"Daily Code","schedule":"45 7 * * *","timezone":"Europe/Paris","payload":{"kind":"code","dry_run":false},"notify_policy":"on_output"}"#,
                 ))
                 .unwrap(),
         )

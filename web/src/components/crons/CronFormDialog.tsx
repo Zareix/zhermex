@@ -55,7 +55,6 @@ interface CronFormValues {
   command: string
   cwd: string
   codeDryRun: boolean
-  codeNoCleanup: boolean
   codeMaxPerRun: string
   notifyPolicy: CronNotifyPolicy
   notifierName: string
@@ -86,7 +85,6 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
       command: "",
       cwd: "",
       codeDryRun: false,
-      codeNoCleanup: false,
       codeMaxPerRun: "",
       notifyPolicy: "on_error",
       notifierName: "__default__",
@@ -107,7 +105,6 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
     command: cron.payload.kind === "script" ? cron.payload.command : "",
     cwd: cron.payload.kind === "script" ? (cron.payload.cwd ?? "") : "",
     codeDryRun: cron.payload.kind === "code" ? Boolean(cron.payload.dry_run) : false,
-    codeNoCleanup: cron.payload.kind === "code" ? Boolean(cron.payload.no_cleanup) : false,
     codeMaxPerRun:
       cron.payload.kind === "code" && cron.payload.max_per_run != null
         ? String(cron.payload.max_per_run)
@@ -132,7 +129,6 @@ function formValuesToPayload(v: CronFormValues): CronPayload {
     return {
       kind: "code",
       dry_run: v.codeDryRun,
-      no_cleanup: v.codeNoCleanup,
       max_per_run: maxPerRun !== null && !Number.isNaN(maxPerRun) ? maxPerRun : null,
     }
   }
@@ -472,25 +468,6 @@ function CronFormBody({
                         </FieldContent>
                         <Switch
                           id="cron-code-dry-run"
-                          checked={field.state.value}
-                          onCheckedChange={(checked) => field.handleChange(checked)}
-                        />
-                      </Field>
-                    )}
-                  </form.Field>
-                  <form.Field name="codeNoCleanup">
-                    {(field) => (
-                      <Field orientation="horizontal" className="justify-between">
-                        <FieldContent>
-                          <FieldLabel htmlFor="cron-code-no-cleanup">
-                            Skip branch cleanup
-                          </FieldLabel>
-                          <FieldDescription>
-                            Do not run remote branch cleanup after launching issues.
-                          </FieldDescription>
-                        </FieldContent>
-                        <Switch
-                          id="cron-code-no-cleanup"
                           checked={field.state.value}
                           onCheckedChange={(checked) => field.handleChange(checked)}
                         />

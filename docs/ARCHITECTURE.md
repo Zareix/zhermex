@@ -298,9 +298,6 @@ pub trait CodeTracker: Send + Sync {
     fn kind(&self) -> &'static str;
     async fn test_connection(&self) -> Result<TrackerConnectionStatus>;
     async fn scan_repo(&self, repo: &str) -> Result<TrackedRepoSnapshot>;
-    async fn list_branches(&self, repo: &str) -> Result<Vec<TrackedBranch>>;
-    async fn list_pull_requests(&self, repo: &str) -> Result<Vec<TrackedPullRequestSummary>>;
-    async fn delete_branch(&self, repo: &str, branch: &str) -> Result<()>;
 }
 
 #[async_trait]
@@ -315,8 +312,8 @@ pub trait CodeWorker: Send + Sync {
 ### Orchestration Code native (`CodeEngine`)
 - **`CodeTracker`** : implémenté par `GitHubCodeTracker` via `reqwest` natif (GraphQL + REST GitHub, zéro dépendance `gh` CLI).
 - **`CodeWorker`** : implémenté par `T3CodeWorker` (HTTP descriptor/projects/ws-ticket + Effect RPC WebSocket v2 via `tokio-tungstenite`).
-- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue`, `cleanup_branches` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
-- **`CronKind::Code`** : s'exécute in-process à 0 token LLM avec diagnostics via `tracing` uniquement, ouvre une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer ni nettoyer.
+- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
+- **`CronKind::Code`** : s'exécute in-process à 0 token LLM avec diagnostics via `tracing` uniquement, ouvre une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer.
 
 ---
 
@@ -335,7 +332,7 @@ pub trait CodeWorker: Send + Sync {
 | **Skills** | `skill_view` | Liste les skills ou lit le `SKILL.md` / fichier annexe (progressive disclosure). |
 | | `skill_manage` | Chat : uniquement sur demande explicite (`source: "requested"`, suppression après confirmation). Capture proactive asynchrone après la réponse via **skill reflection** détachée (outils `skill_view` + `skill_manage` en mode reflection : max 3 écritures, frontmatter/taille 64 Kio validés, secrets refusés, création d'une révision de contenu complète dans `state.db` à chaque mutation (`proactive`/`requested`, suppression enregistrée avec ses fichiers pour restauration), `create` refusé sur slug existant, jamais de suppression). La mémoire reste synchrone dans le process principal. |
 | **Crons** | `cron_manage` | `list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`, `logs` (`prompt`, `script` & `code`). |
-| **Code** | `code_issues` | Orchestration d'issues et nettoyage de branches (`list`, `run`, `launch`, `cleanup`). |
+| **Code** | `code_issues` | Orchestration d'issues (`list`, `run`, `launch`). |
 | **Sessions** | `session_search` | Recherche FTS5 dans les anciennes sessions du profil. |
 | | `session_read` | Lecture des messages d'une session passée. |
 | **Config** | `config_read` | Lecture de la config (secrets masqués). |
@@ -399,7 +396,7 @@ pub trait CodeWorker: Send + Sync {
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
 - **Versioning mémoire & skills** : `GET /api/v1/revisions?kind=...&target=...` · `GET /api/v1/revision-targets?kind=...` · `GET /api/v1/revisions/{id}` · `GET /api/v1/revisions/{id}/diff` · `POST /api/v1/revisions/{id}/restore` (restauration non destructive : crée une nouvelle révision `restored`)
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`
-- **Code** : `GET /api/v1/code/issues?repo=...` · `POST /api/v1/code/launch` · `POST /api/v1/code/run` · `POST /api/v1/code/cleanup` · `POST /api/v1/code/test` (visibilité pilotée par `code_enabled` sur `/auth/status`, `/auth/me` et `/config`)
+- **Code** : `GET /api/v1/code/issues?repo=...` · `POST /api/v1/code/launch` · `POST /api/v1/code/run` · `POST /api/v1/code/test` (visibilité pilotée par `code_enabled` sur `/auth/status`, `/auth/me` et `/config`)
 - **Config, Notifs & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `POST /api/v1/notify/test` · `GET/POST /api/v1/devices/apns` · `DELETE /api/v1/devices/apns/{token}` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
 
 ---

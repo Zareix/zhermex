@@ -670,30 +670,6 @@ private struct CodeCycleReportView: View {
           }
         }
 
-        if let cleanup = report.cleanup {
-          Section("Branch Cleanup") {
-            LabeledContent("Mode", value: cleanup.dryRun ? "Dry run" : "Apply")
-            LabeledContent("Deleted", value: String(cleanup.deletedCount))
-            LabeledContent("Would Delete", value: String(cleanup.wouldDeleteCount))
-            LabeledContent("Errors", value: String(cleanup.errorCount))
-
-            ForEach(cleanup.entries, id: \.self) { entry in
-              VStack(alignment: .leading, spacing: 2) {
-                Text("\(entry.repo) · \(entry.branch)")
-                  .font(.caption.monospaced())
-                Text(entry.reason)
-                  .font(.caption)
-                  .foregroundStyle(palette.textMuted)
-                if let error = entry.error {
-                  Text(error)
-                    .font(.caption)
-                    .foregroundStyle(palette.error)
-                }
-              }
-            }
-          }
-        }
-
         if !report.repoErrors.isEmpty {
           Section("Repository Errors") {
             ForEach(report.repoErrors, id: \.self) { message in
