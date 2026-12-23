@@ -1,6 +1,7 @@
 import {
   ArrowSquareOutIcon,
   CaretDownIcon,
+  GitBranchIcon,
   PencilSimpleIcon,
   PlayIcon,
   SparkleIcon,
@@ -90,6 +91,8 @@ export function CronCard({
               <Badge variant="outline" className="gap-1 font-mono text-[10px]">
                 {cron.kind === "prompt" ? (
                   <SparkleIcon className="size-3" />
+                ) : cron.kind === "code" ? (
+                  <GitBranchIcon className="size-3" />
                 ) : (
                   <TerminalIcon className="size-3" />
                 )}
@@ -169,6 +172,21 @@ export function CronCard({
                 )}
                 {cron.payload.skills.length > 0 && (
                   <span>skills: {cron.payload.skills.join(", ")}</span>
+                )}
+                <span>notify: {NOTIFY_ITEMS[cron.notify_policy]}</span>
+                {cron.notify_group && <span>group: {cron.notify_group}</span>}
+                {cron.hide_from_sessions && <span>hidden from sessions</span>}
+              </div>
+            </div>
+          ) : cron.payload.kind === "code" ? (
+            <div className="space-y-1">
+              <p className="text-foreground">Automated GitHub issue orchestration cycle</p>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                <span>0 tokens</span>
+                {cron.payload.dry_run && <span>dry-run</span>}
+                {cron.payload.no_cleanup && <span>no cleanup</span>}
+                {cron.payload.max_per_run != null && (
+                  <span>max per run: {cron.payload.max_per_run}</span>
                 )}
                 <span>notify: {NOTIFY_ITEMS[cron.notify_policy]}</span>
                 {cron.notify_group && <span>group: {cron.notify_group}</span>}

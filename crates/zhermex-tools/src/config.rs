@@ -36,6 +36,8 @@ pub fn redact_global_config(cfg: &GlobalConfig) -> GlobalConfig {
             *v = redact_secret_value(v);
         }
     }
+    cloned.integrations.t3_code.token = redact_secret_value(&cloned.integrations.t3_code.token);
+    cloned.integrations.github.token = redact_secret_value(&cloned.integrations.github.token);
     cloned
 }
 

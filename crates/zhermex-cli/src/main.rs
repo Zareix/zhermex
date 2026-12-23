@@ -4,8 +4,16 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(test)]
 use tracing_subscriber::EnvFilter;
-use zhermex_core::{GlobalConfig, HomeLayout, LogFormat};
+use zhermex_core::{
+    BranchCleanupAction, CleanupReport, CodeCycleReport, CodeLaunchOutcome, EvaluatedIssue,
+    GlobalConfig, HomeLayout, LogFormat, ProfileConfig, TierPreference,
+};
 use zhermex_storage::{GlobalStore, ProfileStore, UserRole};
+use zhermex_tools::code::build_code_engine;
+use zhermex_tools::code::engine::{
+    CleanupOptions, CodeEngine, LaunchIssueOptions, RunCycleOptions,
+};
+use zhermex_tools::secrets::build_secret_provider;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -142,6 +150,110 @@ enum Commands {
         #[arg(long)]
         profile: Option<String>,
     },
+
+    /// Orchestrate tracked code issues with a coding worker
+    Code {
+        #[command(subcommand)]
+        action: CodeAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliTierPreference {
+    Auto,
+    Low,
+    High,
+}
+
+impl From<CliTierPreference> for TierPreference {
+    fn from(value: CliTierPreference) -> Self {
+        match value {
+            CliTierPreference::Auto => Self::Auto,
+            CliTierPreference::Low => Self::Low,
+            CliTierPreference::High => Self::High,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum CodeAction {
+    /// Scan tracked issues, launch eligible ones, and clean up branches
+    Run {
+        /// Profile slug to operate on
+        #[arg(long, default_value = "default")]
+        profile: String,
+        /// Preview actions without calling the worker or deleting branches
+        #[arg(long)]
+        dry_run: bool,
+        /// Launch only this specific issue (`owner/name#N`)
+        #[arg(long)]
+        only: Option<String>,
+        /// Restrict to a single configured repository (`owner/name`)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Override `code.max_per_run` for this run
+        #[arg(long)]
+        max: Option<usize>,
+        /// Force the execution tier for selected issues
+        #[arg(long, value_enum, default_value_t = CliTierPreference::Auto)]
+        tier: CliTierPreference,
+        /// Skip remote branch cleanup after launching
+        #[arg(long)]
+        no_cleanup: bool,
+        /// Only run branch cleanup and print its summary
+        #[arg(long)]
+        cleanup_only: bool,
+        /// With `--only`, launch even if an open PR already exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// List evaluated issues for the profile's configured repositories
+    List {
+        /// Profile slug to inspect
+        #[arg(long, default_value = "default")]
+        profile: String,
+        /// Restrict to a single configured repository (`owner/name`)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Include skipped and blocked issues
+        #[arg(long)]
+        all: bool,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Launch a single issue (`owner/name#N`, or `N` with `--repo owner/name`)
+    Launch {
+        /// Issue target (`owner/name#N`) or issue number with `--repo`
+        target: String,
+        /// Profile slug to operate on
+        #[arg(long, default_value = "default")]
+        profile: String,
+        /// Repository (`owner/name`) when target is only an issue number
+        #[arg(long)]
+        repo: Option<String>,
+        /// Force the execution tier for the launch
+        #[arg(long, value_enum, default_value_t = CliTierPreference::Auto)]
+        tier: CliTierPreference,
+        /// Preview the launch without calling the worker or persisting state
+        #[arg(long)]
+        dry_run: bool,
+        /// Launch even if an open PR already exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// Clean up stale remote branches
+    Cleanup {
+        /// Profile slug to operate on
+        #[arg(long, default_value = "default")]
+        profile: String,
+        /// Restrict to a single configured repository (`owner/name`)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Preview cleanup without deleting branches
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -231,7 +343,11 @@ async fn async_main() -> Result<()> {
     } else {
         None
     };
-    let _telemetry_guard = zhermex_server::telemetry::init_telemetry(log_format, otlp_cfg.as_ref());
+    let _telemetry_guard = if matches!(cli.command, Commands::Code { .. }) {
+        zhermex_server::telemetry::init_telemetry_stderr(log_format, otlp_cfg.as_ref())
+    } else {
+        zhermex_server::telemetry::init_telemetry(log_format, otlp_cfg.as_ref())
+    };
 
     match cli.command {
         Commands::Serve { bind } => {
@@ -346,9 +462,428 @@ async fn async_main() -> Result<()> {
             let cfg = loaded_cfg.unwrap_or_default();
             run_cli_maintenance(&home, &cfg, dry_run, apply, vacuum, profile.as_deref())?;
         }
+        Commands::Code { action } => run_cli_code(&home, action).await?,
     }
 
     Ok(())
+}
+
+async fn run_cli_code(home: &HomeLayout, action: CodeAction) -> Result<()> {
+    match action {
+        CodeAction::Run {
+            profile,
+            dry_run,
+            only,
+            repo,
+            max,
+            tier,
+            no_cleanup,
+            cleanup_only,
+            force,
+        } => {
+            if only.is_some() && cleanup_only {
+                bail!("--only cannot be combined with --cleanup-only");
+            }
+            let engine = build_cli_code_engine(home, &profile).await?;
+            if let Some(target) = only {
+                let (repo, issue_number) = parse_issue_target(&target)?;
+                let outcome = engine
+                    .launch_issue(LaunchIssueOptions {
+                        repo,
+                        issue_number,
+                        tier: tier.into(),
+                        dry_run,
+                        force,
+                    })
+                    .await?;
+                print_markdown(&render_launch_markdown(&outcome, dry_run));
+                if outcome.status == "failed" {
+                    bail!(
+                        "launch failed for {}#{}: {}",
+                        outcome.repo,
+                        outcome.issue_number,
+                        outcome.error.as_deref().unwrap_or("unknown error")
+                    );
+                }
+                return Ok(());
+            }
+            if cleanup_only {
+                let report = engine
+                    .cleanup_branches(CleanupOptions {
+                        force_dry_run: dry_run,
+                        repo_filter: repo,
+                    })
+                    .await?;
+                print_markdown(&render_cleanup_markdown(&report, chrono::Utc::now()));
+                if report.error_count > 0 {
+                    bail!(
+                        "branch cleanup finished with {} error(s)",
+                        report.error_count
+                    );
+                }
+                return Ok(());
+            }
+            let report = engine
+                .run_cycle(RunCycleOptions {
+                    dry_run,
+                    no_cleanup,
+                    max_per_run: max,
+                    repo_filter: repo,
+                    tier_override: tier.into(),
+                })
+                .await?;
+            print_markdown(&report.markdown);
+            let failed_launches = report
+                .launched
+                .iter()
+                .filter(|o| o.status == "failed")
+                .count();
+            let cleanup_errors = report
+                .cleanup
+                .as_ref()
+                .map_or(0, |cleanup| cleanup.error_count);
+            if !report.repo_errors.is_empty() || failed_launches > 0 || cleanup_errors > 0 {
+                bail!(
+                    "code run finished with errors ({} repo error(s), {} failed launch(es), {} cleanup error(s))",
+                    report.repo_errors.len(),
+                    failed_launches,
+                    cleanup_errors
+                );
+            }
+        }
+        CodeAction::List {
+            profile,
+            repo,
+            all,
+            json,
+        } => {
+            let engine = build_cli_code_engine(home, &profile).await?;
+            let (mut issues, repo_errors) = engine.scan_repos(repo.as_deref()).await?;
+            if !all {
+                issues.retain(|issue| issue.status.is_active());
+            }
+            if json {
+                let issues_json = issues
+                    .iter()
+                    .map(evaluated_issue_json)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let errors_json = repo_errors
+                    .iter()
+                    .map(|err| json_escape(err))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!("{{\"issues\":[{issues_json}],\"repo_errors\":[{errors_json}]}}");
+            } else if issues.is_empty() && repo_errors.is_empty() {
+                println!("No issues found.");
+            } else {
+                for issue in &issues {
+                    let reason = issue
+                        .status_reason
+                        .as_deref()
+                        .map(|r| format!(" — {r}"))
+                        .unwrap_or_default();
+                    let thread = issue
+                        .thread_url
+                        .as_deref()
+                        .map(|url| format!(" — {url}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{}\t{}#{} [{}] {} ({} · {} comments){}{}",
+                        issue.status.as_str(),
+                        issue.repo,
+                        issue.number,
+                        issue.tier.as_str(),
+                        issue.title,
+                        issue.model,
+                        issue.human_comments_count,
+                        reason,
+                        thread
+                    );
+                }
+            }
+            if !repo_errors.is_empty() {
+                for err in &repo_errors {
+                    eprintln!("repo_error\t{err}");
+                }
+                let filter = repo.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let matching_repos = engine
+                    .config
+                    .repos
+                    .iter()
+                    .filter(|repo_cfg| match filter {
+                        None => true,
+                        Some(filter) => {
+                            repo_cfg.repo.trim().eq_ignore_ascii_case(filter)
+                                || repo_cfg
+                                    .repo
+                                    .split('/')
+                                    .nth(1)
+                                    .is_some_and(|name| name.eq_ignore_ascii_case(filter))
+                        }
+                    })
+                    .count();
+                if matching_repos > 0 && repo_errors.len() >= matching_repos {
+                    bail!("all {matching_repos} configured repo(s) failed to scan");
+                }
+            }
+        }
+        CodeAction::Launch {
+            target,
+            profile,
+            repo,
+            tier,
+            dry_run,
+            force,
+        } => {
+            let (repo, issue_number) = parse_launch_target(&target, repo.as_deref())?;
+            let engine = build_cli_code_engine(home, &profile).await?;
+            let outcome = engine
+                .launch_issue(LaunchIssueOptions {
+                    repo,
+                    issue_number,
+                    tier: tier.into(),
+                    dry_run,
+                    force,
+                })
+                .await?;
+            print_markdown(&render_launch_markdown(&outcome, dry_run));
+            if outcome.status == "failed" {
+                bail!(
+                    "launch failed for {}#{}: {}",
+                    outcome.repo,
+                    outcome.issue_number,
+                    outcome.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+        }
+        CodeAction::Cleanup {
+            profile,
+            repo,
+            dry_run,
+        } => {
+            let engine = build_cli_code_engine(home, &profile).await?;
+            let report = engine
+                .cleanup_branches(CleanupOptions {
+                    force_dry_run: dry_run,
+                    repo_filter: repo,
+                })
+                .await?;
+            print_markdown(&render_cleanup_markdown(&report, chrono::Utc::now()));
+            if report.error_count > 0 {
+                bail!(
+                    "branch cleanup finished with {} error(s)",
+                    report.error_count
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn build_cli_code_engine(home: &HomeLayout, profile_slug: &str) -> Result<CodeEngine> {
+    let cfg = GlobalConfig::load_or_create(&home.config_path())?;
+    let layout = home.profile(profile_slug)?;
+    let profile_cfg = ProfileConfig::load_or_create(&layout.config_path())?;
+    let store =
+        ProfileStore::open_with_options(&layout.state_db_path(), cfg.storage.auto_vacuum_migrate)?;
+    let secret_provider = build_secret_provider(&profile_cfg.tools.secrets, &store)
+        .ok()
+        .flatten();
+    build_code_engine(&cfg, &profile_cfg, store, secret_provider.as_deref())
+        .await
+        .map_err(Into::into)
+}
+
+fn print_markdown(markdown: &str) {
+    if !markdown.is_empty() {
+        println!("{markdown}");
+    }
+}
+
+fn render_launch_markdown(outcome: &CodeLaunchOutcome, dry_run: bool) -> String {
+    let report = CodeCycleReport {
+        dry_run,
+        scanned_repos: 1,
+        launched: vec![outcome.clone()],
+        remaining_eligible: Vec::new(),
+        repo_errors: Vec::new(),
+        cleanup: None,
+        markdown: String::new(),
+    };
+    CodeEngine::render_cycle_markdown(&report, chrono::Utc::now())
+}
+
+fn render_cleanup_markdown(report: &CleanupReport, now: chrono::DateTime<chrono::Utc>) -> String {
+    let mut header = format!(
+        "# Code cleanup — {} ({})",
+        now.format("%d/%m/%Y"),
+        report.mode
+    );
+    if report.dry_run {
+        header.push_str(" (dry-run)");
+    }
+    let mut lines = vec![
+        header,
+        format!(
+            "Deleted: {} · Would delete: {} · Errors: {}",
+            report.deleted_count, report.would_delete_count, report.error_count
+        ),
+    ];
+    if !report.entries.is_empty() {
+        lines.push(String::new());
+        for entry in &report.entries {
+            let action = match entry.action {
+                BranchCleanupAction::Deleted => "deleted",
+                BranchCleanupAction::WouldDelete => "would delete",
+                BranchCleanupAction::Error => "error",
+            };
+            let mut line = format!(
+                "- {}: `{}` — {} ({action})",
+                entry.repo, entry.branch, entry.reason
+            );
+            if let Some(err) = entry.error.as_deref() {
+                line.push_str(&format!(": {err}"));
+            }
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+fn parse_issue_target(input: &str) -> Result<(String, u64)> {
+    let trimmed = input.trim();
+    let (repo, number) = trimmed.rsplit_once('#').ok_or_else(|| {
+        anyhow::anyhow!("invalid issue target '{input}': expected <owner/name#N>")
+    })?;
+    let repo = validate_repo(repo.trim())?;
+    let issue_number = parse_issue_number(number.trim())?;
+    Ok((repo, issue_number))
+}
+
+fn parse_launch_target(target: &str, repo_flag: Option<&str>) -> Result<(String, u64)> {
+    let trimmed = target.trim();
+    if trimmed.contains('#') {
+        let (repo, issue_number) = parse_issue_target(trimmed)?;
+        if let Some(flag) = repo_flag.map(str::trim).filter(|s| !s.is_empty())
+            && !flag.eq_ignore_ascii_case(&repo)
+        {
+            bail!("--repo '{flag}' does not match issue target repo '{repo}'");
+        }
+        Ok((repo, issue_number))
+    } else {
+        let repo = repo_flag
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "missing repository: pass <owner/name#N> or --repo <owner/name> <N>"
+                )
+            })?;
+        let repo = validate_repo(repo)?;
+        let issue_number = parse_issue_number(trimmed.trim_start_matches('#'))?;
+        Ok((repo, issue_number))
+    }
+}
+
+fn validate_repo(repo: &str) -> Result<String> {
+    let mut parts = repo.split('/');
+    let owner = parts.next().unwrap_or_default().trim();
+    let name = parts.next().unwrap_or_default().trim();
+    if owner.is_empty() || name.is_empty() || parts.next().is_some() {
+        bail!("invalid repository '{repo}': expected <owner/name>");
+    }
+    Ok(format!("{owner}/{name}"))
+}
+
+fn parse_issue_number(raw: &str) -> Result<u64> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("invalid issue number '{raw}': expected a positive integer");
+    }
+    let number = raw
+        .parse::<u64>()
+        .map_err(|e| anyhow::anyhow!("invalid issue number '{raw}': {e}"))?;
+    if number == 0 {
+        bail!("invalid issue number '{raw}': expected a positive integer");
+    }
+    Ok(number)
+}
+
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_opt(value: Option<&str>) -> String {
+    value.map(json_escape).unwrap_or_else(|| "null".to_string())
+}
+
+fn evaluated_issue_json(issue: &EvaluatedIssue) -> String {
+    let labels = issue
+        .labels
+        .iter()
+        .map(|label| json_escape(label))
+        .collect::<Vec<_>>()
+        .join(",");
+    let blocked_by = issue
+        .blocked_by
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let open_pr_number = issue
+        .open_pr_number
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "null".to_string());
+    format!(
+        concat!(
+            "{{\"repo\":{},\"t3_project\":{},\"base_ref\":{},\"number\":{},\"title\":{},",
+            "\"url\":{},\"author\":{},\"labels\":[{}],\"status\":{},\"status_reason\":{},",
+            "\"tier\":{},\"model\":{},\"human_comments_count\":{},",
+            "\"last_human_comment_author\":{},\"last_human_comment_at\":{},",
+            "\"open_pr_number\":{},\"open_pr_url\":{},\"blocked_by\":[{}],\"launched_at\":{},",
+            "\"launch_count\":{},\"environment_id\":{},\"thread_id\":{},\"thread_url\":{},",
+            "\"last_error\":{},\"is_relaunch\":{}}}"
+        ),
+        json_escape(&issue.repo),
+        json_escape(&issue.t3_project),
+        json_escape(&issue.base_ref),
+        issue.number,
+        json_escape(&issue.title),
+        json_escape(&issue.url),
+        json_escape(&issue.author),
+        labels,
+        json_escape(issue.status.as_str()),
+        json_opt(issue.status_reason.as_deref()),
+        json_escape(issue.tier.as_str()),
+        json_escape(&issue.model),
+        issue.human_comments_count,
+        json_opt(issue.last_human_comment_author.as_deref()),
+        json_opt(issue.last_human_comment_at.as_deref()),
+        open_pr_number,
+        json_opt(issue.open_pr_url.as_deref()),
+        blocked_by,
+        json_opt(issue.launched_at.as_deref()),
+        issue.launch_count,
+        json_opt(issue.environment_id.as_deref()),
+        json_opt(issue.thread_id.as_deref()),
+        json_opt(issue.thread_url.as_deref()),
+        json_opt(issue.last_error.as_deref()),
+        issue.is_relaunch
+    )
 }
 
 fn run_cli_maintenance(
@@ -711,5 +1246,278 @@ mod tests {
         assert_eq!(buf.len(), 4 * 1024 * 1024);
         drop(buf);
         reclaim_allocator_memory();
+    }
+
+    #[test]
+    fn cli_parses_code_run_subcommand() {
+        let parsed = Cli::try_parse_from([
+            "zhermex",
+            "code",
+            "run",
+            "--profile",
+            "work",
+            "--dry-run",
+            "--only",
+            "Zareix/zhermex#68",
+            "--repo",
+            "Zareix/zhermex",
+            "--max",
+            "3",
+            "--tier",
+            "high",
+            "--no-cleanup",
+            "--cleanup-only",
+            "--force",
+        ])
+        .unwrap();
+        match parsed.command {
+            Commands::Code {
+                action:
+                    CodeAction::Run {
+                        profile,
+                        dry_run,
+                        only,
+                        repo,
+                        max,
+                        tier,
+                        no_cleanup,
+                        cleanup_only,
+                        force,
+                    },
+            } => {
+                assert_eq!(profile, "work");
+                assert!(dry_run);
+                assert_eq!(only.as_deref(), Some("Zareix/zhermex#68"));
+                assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
+                assert_eq!(max, Some(3));
+                assert_eq!(tier, CliTierPreference::High);
+                assert!(no_cleanup);
+                assert!(cleanup_only);
+                assert!(force);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let defaults = Cli::try_parse_from(["zhermex", "code", "run"]).unwrap();
+        match defaults.command {
+            Commands::Code {
+                action:
+                    CodeAction::Run {
+                        profile,
+                        dry_run,
+                        only,
+                        repo,
+                        max,
+                        tier,
+                        no_cleanup,
+                        cleanup_only,
+                        force,
+                    },
+            } => {
+                assert_eq!(profile, "default");
+                assert!(!dry_run);
+                assert!(only.is_none());
+                assert!(repo.is_none());
+                assert!(max.is_none());
+                assert_eq!(tier, CliTierPreference::Auto);
+                assert!(!no_cleanup);
+                assert!(!cleanup_only);
+                assert!(!force);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_code_list_launch_and_cleanup_subcommands() {
+        let parsed = Cli::try_parse_from([
+            "zhermex",
+            "code",
+            "list",
+            "--profile",
+            "work",
+            "--repo",
+            "Zareix/zhermex",
+            "--all",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.command {
+            Commands::Code {
+                action:
+                    CodeAction::List {
+                        profile,
+                        repo,
+                        all,
+                        json,
+                    },
+            } => {
+                assert_eq!(profile, "work");
+                assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
+                assert!(all);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let parsed = Cli::try_parse_from([
+            "zhermex",
+            "code",
+            "launch",
+            "Zareix/zhermex#68",
+            "--profile",
+            "work",
+            "--tier",
+            "low",
+            "--dry-run",
+            "--force",
+        ])
+        .unwrap();
+        match parsed.command {
+            Commands::Code {
+                action:
+                    CodeAction::Launch {
+                        target,
+                        profile,
+                        repo,
+                        tier,
+                        dry_run,
+                        force,
+                    },
+            } => {
+                assert_eq!(target, "Zareix/zhermex#68");
+                assert_eq!(profile, "work");
+                assert!(repo.is_none());
+                assert_eq!(tier, CliTierPreference::Low);
+                assert!(dry_run);
+                assert!(force);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let parsed = Cli::try_parse_from([
+            "zhermex",
+            "code",
+            "launch",
+            "68",
+            "--repo",
+            "Zareix/zhermex",
+        ])
+        .unwrap();
+        match parsed.command {
+            Commands::Code {
+                action: CodeAction::Launch { target, repo, .. },
+            } => {
+                assert_eq!(target, "68");
+                assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let parsed = Cli::try_parse_from([
+            "zhermex",
+            "code",
+            "cleanup",
+            "--profile",
+            "work",
+            "--repo",
+            "Zareix/zhermex",
+            "--dry-run",
+        ])
+        .unwrap();
+        match parsed.command {
+            Commands::Code {
+                action:
+                    CodeAction::Cleanup {
+                        profile,
+                        repo,
+                        dry_run,
+                    },
+            } => {
+                assert_eq!(profile, "work");
+                assert_eq!(repo.as_deref(), Some("Zareix/zhermex"));
+                assert!(dry_run);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_issue_target_validates_repo_and_number() {
+        assert_eq!(
+            parse_issue_target("Zareix/zhermex#68").unwrap(),
+            ("Zareix/zhermex".to_string(), 68)
+        );
+        assert_eq!(
+            parse_issue_target(" acme/app#1 ").unwrap(),
+            ("acme/app".to_string(), 1)
+        );
+
+        for invalid in [
+            "",
+            "Zareix/zhermex",
+            "#12",
+            "Zareix/zhermex#",
+            "Zareix/zhermex#0",
+            "Zareix/zhermex#abc",
+            "Zareix/zhermex#-3",
+            "zhermex#68",
+            "/zhermex#68",
+            "Zareix/#68",
+            "a/b/c#68",
+        ] {
+            assert!(
+                parse_issue_target(invalid).is_err(),
+                "expected '{invalid}' to be rejected"
+            );
+        }
+
+        assert_eq!(
+            parse_launch_target("68", Some("Zareix/zhermex")).unwrap(),
+            ("Zareix/zhermex".to_string(), 68)
+        );
+        assert!(parse_launch_target("68", None).is_err());
+        assert!(parse_launch_target("Zareix/zhermex#68", Some("other/repo")).is_err());
+    }
+
+    #[test]
+    fn evaluated_issue_json_escapes_strings() {
+        let issue = EvaluatedIssue {
+            repo: "acme/app".to_string(),
+            t3_project: "app".to_string(),
+            base_ref: "origin/main".to_string(),
+            number: 7,
+            title: "quote \" and \\ slash\nnewline".to_string(),
+            url: "https://github.com/acme/app/issues/7".to_string(),
+            author: "alice".to_string(),
+            labels: vec!["bug".to_string()],
+            status: zhermex_core::CodeIssueStatus::Eligible,
+            status_reason: None,
+            tier: zhermex_core::CodeTier::Low,
+            model: "opencode:deepseek".to_string(),
+            human_comments_count: 1,
+            last_human_comment_author: Some("bob".to_string()),
+            last_human_comment_at: None,
+            open_pr_number: None,
+            open_pr_url: None,
+            blocked_by: vec![3, 4],
+            launched_at: None,
+            launch_count: 0,
+            environment_id: None,
+            thread_id: None,
+            thread_url: None,
+            last_error: Some("failed \"badly\"".to_string()),
+            is_relaunch: false,
+        };
+        let json = evaluated_issue_json(&issue);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["repo"], "acme/app");
+        assert_eq!(value["number"], 7);
+        assert_eq!(value["status"], "eligible");
+        assert_eq!(value["tier"], "low");
+        assert_eq!(value["title"], "quote \" and \\ slash\nnewline");
+        assert_eq!(value["blocked_by"][1], 4);
+        assert_eq!(value["last_error"], "failed \"badly\"");
+        assert!(value["open_pr_number"].is_null());
     }
 }

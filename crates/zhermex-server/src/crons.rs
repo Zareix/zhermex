@@ -13,6 +13,7 @@ use zhermex_core::profile::ProfileLayout;
 use zhermex_core::traits::{ContentPart, MessageRole, Notification};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{CronNotifyPolicy, CronPayload, CronRecord, ProfileStore, compute_next_run};
+use zhermex_tools::code::engine::RunCycleOptions;
 use zhermex_tools::fs::resolve_path;
 use zhermex_tools::notify::{NotifyTarget, send_notification_checked};
 use zhermex_tools::skills::read_skill_detail;
@@ -313,6 +314,132 @@ async fn execute_cron(
     };
 
     match &cron.payload {
+        CronPayload::Code {
+            dry_run,
+            no_cleanup,
+            max_per_run,
+        } => {
+            let engine = match crate::code::build_server_code_engine(state, profile_slug).await {
+                Ok(engine) => engine,
+                Err(err) => {
+                    let err_str = err.to_string();
+                    let session_id = record_code_cron_session(&store, cron, true, &err_str)?;
+                    store.finish_cron_run(
+                        &cron_run.id,
+                        &cron.id,
+                        "failed",
+                        None,
+                        Some(&err_str),
+                        session_id.as_deref(),
+                        None,
+                        next_run_iso.as_deref(),
+                    )?;
+                    maybe_notify_cron(
+                        state,
+                        profile_slug,
+                        &profile_cfg,
+                        cron,
+                        trace,
+                        "failed",
+                        true,
+                        &err_str,
+                        session_id.as_deref(),
+                    )
+                    .await;
+                    return Ok(CronOutcome {
+                        status: "failed",
+                        exit_code: None,
+                    });
+                }
+            };
+
+            let cycle_res = engine
+                .run_cycle(RunCycleOptions {
+                    dry_run: *dry_run,
+                    no_cleanup: *no_cleanup,
+                    max_per_run: *max_per_run,
+                    ..Default::default()
+                })
+                .await;
+
+            match cycle_res {
+                Ok(report) => {
+                    let any_succeeded = report.launched.iter().any(|o| o.status == "launched");
+                    let has_failures = !report.repo_errors.is_empty()
+                        || report.launched.iter().any(|o| o.status == "failed")
+                        || report.cleanup.as_ref().is_some_and(|c| c.error_count > 0);
+                    let status = if has_failures && !any_succeeded {
+                        "failed"
+                    } else {
+                        "completed"
+                    };
+                    let is_error = status == "failed";
+                    let trimmed_out = report.markdown.trim().to_string();
+                    let session_id =
+                        record_code_cron_session(&store, cron, is_error, &trimmed_out)?;
+                    store.finish_cron_run(
+                        &cron_run.id,
+                        &cron.id,
+                        status,
+                        Some(if is_error { 1 } else { 0 }),
+                        if trimmed_out.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed_out.as_str())
+                        },
+                        session_id.as_deref(),
+                        None,
+                        next_run_iso.as_deref(),
+                    )?;
+                    maybe_notify_cron(
+                        state,
+                        profile_slug,
+                        &profile_cfg,
+                        cron,
+                        trace,
+                        status,
+                        is_error,
+                        &trimmed_out,
+                        session_id.as_deref(),
+                    )
+                    .await;
+                    Ok(CronOutcome {
+                        status,
+                        exit_code: Some(if is_error { 1 } else { 0 }),
+                    })
+                }
+                Err(err) => {
+                    let err_str = err.to_string();
+                    let session_id = record_code_cron_session(&store, cron, true, &err_str)?;
+                    store.finish_cron_run(
+                        &cron_run.id,
+                        &cron.id,
+                        "failed",
+                        Some(1),
+                        Some(&err_str),
+                        session_id.as_deref(),
+                        None,
+                        next_run_iso.as_deref(),
+                    )?;
+                    maybe_notify_cron(
+                        state,
+                        profile_slug,
+                        &profile_cfg,
+                        cron,
+                        trace,
+                        "failed",
+                        true,
+                        &err_str,
+                        session_id.as_deref(),
+                    )
+                    .await;
+                    Ok(CronOutcome {
+                        status: "failed",
+                        exit_code: Some(1),
+                    })
+                }
+            }
+        }
         CronPayload::Script { command, cwd } => {
             let workdir = cwd
                 .as_deref()
@@ -586,6 +713,45 @@ async fn execute_cron(
             })
         }
     }
+}
+
+/// Persists a simplified cron session for a native `CronKind::Code` run whenever
+/// it produces markdown output or fails, keeping silent no-op polls out of sessions.
+fn record_code_cron_session(
+    store: &ProfileStore,
+    cron: &CronRecord,
+    is_error: bool,
+    trimmed_out: &str,
+) -> Result<Option<String>> {
+    if trimmed_out.is_empty() && !is_error {
+        return Ok(None);
+    }
+
+    let session =
+        store.create_session_for_cron(&format!("[Cron] {}", cron.name), &cron.id, None)?;
+    let user_prompt = format!("Cron code: {}", cron.name);
+    store.insert_message(
+        &session.id,
+        None,
+        MessageRole::User,
+        &[ContentPart::Text { text: user_prompt }],
+        None,
+    )?;
+
+    let body = if !trimmed_out.is_empty() {
+        trimmed_out.to_string()
+    } else {
+        "Code orchestration cycle failed.".to_string()
+    };
+    store.insert_message(
+        &session.id,
+        None,
+        MessageRole::Assistant,
+        &[ContentPart::Text { text: body }],
+        None,
+    )?;
+
+    Ok(Some(session.id))
 }
 
 /// Persists a cron session for a script run whenever it produces output or fails,

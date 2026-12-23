@@ -1,12 +1,12 @@
 ---
 title: Crons & Notifications
-description: Crons prompt et script (0 token) avec fuseaux horaires, vérifications preflight et notifications push iOS APNs / Bark / webhook.
+description: Crons prompt, script et Code (0 token) avec fuseaux horaires, vérifications preflight et notifications push iOS APNs / Bark / webhook.
 icon: ClockCountdown
 ---
 
-Zhermex embarque un moteur `CronEngine` (`croner` + `chrono-tz`) capable d'exécuter aussi bien des scripts shell à zéro token que des prompts d'agent complets, avec historique (`cron_runs`) et notifications push.
+Zhermex embarque un moteur `CronEngine` (`croner` + `chrono-tz`) capable d'exécuter des scripts shell à zéro token, des cycles natifs d'orchestration Code à zéro token, ainsi que des prompts d'agent complets, avec historique (`cron_runs`) et notifications push.
 
-## Deux types de crons
+## Trois types de crons
 
 ### 1. Crons `script` (0 token LLM)
 
@@ -39,9 +39,13 @@ Démarre une session d'agent dédiée (`source: "cron"`) avec des skills pré-ch
 }
 ```
 
+### 3. Crons `code` (0 token LLM)
+
+Exécute in-process le cycle natif `CodeEngine` (`dry_run`, `no_cleanup`, `max_per_run`) sur les dépôts `code.repos` du profil et les `integrations` globales, avec diagnostics `tracing` uniquement. Lorsqu'une issue est lancée ou qu'une branche est nettoyée, une session cron simplifiée est persistée avec le résumé du cycle ; s'il n'y a rien à faire, l'exécution reste silencieuse (`on_output` n'envoie aucune notification). Voir [Orchestration Code](/docs/zhermex/features/code-orchestration).
+
 ## Vue simplifiée des résultats de cron
 
-La webapp et l'app iOS native ouvrent par défaut les sessions cron (`prompt` et `script`) dans une **vue simplifiée centrée plein écran** :
+La webapp et l'app iOS native ouvrent par défaut les sessions cron (`prompt`, `script` et `code`) dans une **vue simplifiée centrée plein écran** :
 
 - Affiche uniquement le dernier message de sortie avec tout le rendu riche (Markdown, liens, images, embeds HTML sandboxés, iframes URL `MEDIA:https://...`, diagrammes Mermaid, formules LaTeX et fichiers joints), en masquant le prompt cron, les skills pré-chargés, les blocs `thinking` et les appels d'outils.
 - Propose un bouton discret dans la barre supérieure (**Full thread** ↔ **Simplified**) pour basculer à tout moment vers le thread complet ou envoyer un message de suivi.
@@ -55,7 +59,7 @@ Déclarez vos notifiers dans `config.yaml` — soit en **APNs iOS natif** (`kind
 - **Live Activities iOS (`apns-push-type: liveactivity`)** : le même notifier APNs pousse la progression des runs sur l'écran verrouillé et la Dynamic Island via le topic `<bundle_id>.push-type.liveactivity`. L'app enregistre son token ActivityKit par run actif via `POST /api/v1/runs/{id}/live-activity` ; les mises à jour sont limitées aux transitions clés (thinking, outil démarré, streaming) et aux changements de titre, jamais envoyées par delta texte, puis un `update` alertant (état terminal + alert/sound) précède le push `end` avec `dismissal-date` à la fin, en erreur ou à l'annulation. Quand une Live Activity est enregistrée, ce push alertant remplace la notification APNs séparée de long run (les notifiers Bark/webhook ne sont pas concernés).
 - **Politiques & groupes cron** : `never`, `on_error`, `on_output` ou `always`, avec un champ optionnel `notify_group` par cron (défaut `"Zhermex Crons"`, transmis en `thread-id` APNs).
 - **Tours longs** : `notifications.on_long_run_secs` envoie une notification lorsqu'une réponse de chat dépasse le seuil configuré (ex : `60` secondes).
-- **Liens directs vers la session (`link_mode`)** : chaque notifier dans `config.yaml` choisit le type de lien attaché aux notifications de tours longs et de crons (`prompt` et `script`) :
+- **Liens directs vers la session (`link_mode`)** : chaque notifier dans `config.yaml` choisit le type de lien attaché aux notifications de tours longs et de crons (`prompt`, `script` et `code`) :
   - `web` (défaut) : ouvre `<server.public_url>/sessions/<id>?profile=<slug>` dans la webapp (omis si `server.public_url` / `ZHERMEX_PUBLIC_URL` n'est pas renseigné).
   - `app` : ouvre directement `zhermex://session/<id>?profile=<slug>` dans l'app native iOS ou Desktop Electron.
   - `none` : n'attache aucun lien automatique.

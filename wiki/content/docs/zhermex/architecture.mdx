@@ -32,9 +32,9 @@ Zhermex is organized as a modular Rust workspace (edition 2024) alongside its em
 | `zhermex-core`      | Core traits (`LlmProvider`, `Tool`, `MemoryStore`, `SearchProvider`, `WebFetchProvider`, `Notifier`), YAML config + `${ENV_VAR}` interpolation, `HomeLayout` / `ProfileLayout`, `ContextBuilder` (stable prompt prefix + mutable memory/skills block), `SessionEvent`, `TokenUsage` cache counters. |
 | `zhermex-providers` | `OpenAiCompatProvider` with SSE streaming, reasoning/thinking deltas, incremental tool calls, vision/images, `/models` discovery, `x-opencode-session`, `prompt_cache_key` and `cache_control` prompt-caching breakpoints.                                                                          |
 | `zhermex-storage`   | Embedded SQLite (`rusqlite` bundled, WAL + FTS5) for `global.db` (users, sessions, profiles) and per-profile `state.db` (sessions, messages, FTS5 index, runs, events, crons).                                                                                                                      |
-| `zhermex-tools`     | `ToolRegistry`, native Rust tools, `McpClientManager` (`rmcp`: `stdio` + Streamable HTTP), and `WebhookNotifier` (Bark-compatible).                                                                                                                                                                 |
+| `zhermex-tools`     | `ToolRegistry`, native Rust tools, `McpClientManager` (`rmcp`: `stdio` + Streamable HTTP), `CodeEngine` (`CodeTracker` / `CodeWorker` traits), and `WebhookNotifier` (Bark-compatible).                                                                                                             |
 | `zhermex-server`    | Axum REST + SSE API, Argon2id auth, OpenAPI 3.1 (`utoipa`), detached `RunManager`, `CronEngine`, and `rust-embed` SPA serving.                                                                                                                                                                      |
-| `zhermex-cli`       | Final `zhermex` binary (`serve`, `init`, `user`, `profile`, `openapi`).                                                                                                                                                                                                                             |
+| `zhermex-cli`       | Final `zhermex` binary (`serve`, `init`, `user`, `profile`, `code`, `openapi`, `maintenance`).                                                                                                                                                                                                      |
 | `web/`              | Bun + Vite + React 19 + TanStack Router/Query + Tailwind CSS v4 + shadcn/ui (Base UI + AI Elements).                                                                                                                                                                                                |
 | `mobile/`           | Native iOS 26+ app built with SwiftUI, Swift 6, Liquid Glass, `ZhermexCore`, `ThinkingOrbsKit`, `BotAvatarsKit`, Siri Shortcuts (App Intents), and iOS Keychain.                                                                                                                                    |
 | `wiki/`             | This Fumadocs documentation site (static export + OpenAPI reference).                                                                                                                                                                                                                               |
@@ -55,7 +55,8 @@ Zhermex is organized as a modular Rust workspace (edition 2024) alongside its em
 - `messages_fts`: FTS5 virtual table kept in sync via triggers on `messages`
 - `runs`: `id`, `session_id`, `status`, `started_at`, `finished_at`, `error`, `last_seq`, `model_used`, `usage_json`
 - `run_events`: `run_id`, `session_id`, `seq`, `event_type`, `payload_json`, `created_at`
-- `crons` & `cron_runs`: scheduled job definitions and execution history
+- `crons` & `cron_runs`: scheduled job definitions (`prompt`, `script`, `code`) and execution history
+- `code_issue_launches`: GitHub issue launch history, `environment_id`, `thread_id`, `launch_count`, and `last_human_comment_at` per `(repo, issue_number)`
 
 ## CLI reference
 
@@ -72,6 +73,11 @@ zhermex user create alice --password "strong-password" --admin
 # List or create isolated profiles
 zhermex profile list
 zhermex profile create work --user alice --name "Work"
+
+# Run Code issue orchestration or standalone branch cleanup
+zhermex code list
+zhermex code run --dry-run
+zhermex code cleanup --dry-run
 
 # Export the OpenAPI 3.1 JSON specification
 zhermex openapi --output openapi.json

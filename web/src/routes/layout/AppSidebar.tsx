@@ -6,6 +6,7 @@ import {
   ClockIcon,
   DesktopIcon,
   GearIcon,
+  GitBranchIcon,
   MoonIcon,
   SignOutIcon,
   SunIcon,
@@ -28,6 +29,7 @@ import {
 } from "@/components/ui/sidebar"
 import { isDesktopApp } from "@/lib/desktop"
 import { type ThemeMode, useTheme } from "@/lib/theme"
+import { useAuthStatus } from "@/lib/useProfiles"
 
 import { SidebarSessions } from "./SidebarSessions"
 
@@ -64,6 +66,16 @@ export function AppSidebar({
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { setOpenMobile } = useSidebar()
   const { mode, cycleMode } = useTheme()
+  const authQuery = useAuthStatus()
+  const codeEnabled = Boolean(authQuery.data?.code_enabled)
+
+  const navItems = codeEnabled
+    ? [
+        ...configNavItems.slice(0, 3),
+        { to: "/code" as const, label: "Code", icon: GitBranchIcon },
+        ...configNavItems.slice(3),
+      ]
+    : configNavItems
 
   const closeMobile = () => setOpenMobile(false)
 
@@ -106,10 +118,12 @@ export function AppSidebar({
         <SidebarGroup className="shrink-0 overflow-hidden">
           <SidebarGroupContent>
             <SidebarMenu className="min-w-0 flex-row justify-around">
-              {configNavItems.map(({ to, icon: Icon }) => (
+              {navItems.map(({ to, label, icon: Icon }) => (
                 <SidebarMenuItem key={to} className="min-w-0">
                   <SidebarMenuButton
                     isActive={pathname === to || pathname.startsWith(`${to}/`)}
+                    title={label}
+                    aria-label={label}
                     className="w-full min-w-0 overflow-hidden"
                     render={<Link to={to} onClick={closeMobile} />}
                   >

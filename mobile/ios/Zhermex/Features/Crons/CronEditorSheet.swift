@@ -21,6 +21,7 @@ struct CronEditorSheet: View {
   var onSaved: ((CronRecord) -> Void)? = nil
 
   @Environment(AppRouter.self) private var router
+  @Environment(AuthStore.self) private var auth
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
 
@@ -39,6 +40,11 @@ struct CronEditorSheet: View {
   // Script payload fields
   @State private var command: String
   @State private var cwd: String
+
+  // Code payload fields
+  @State private var codeDryRun: Bool
+  @State private var codeNoCleanup: Bool
+  @State private var codeMaxPerRun: String
 
   // Notification fields
   @State private var notifyPolicy: CronNotifyPolicy
@@ -65,6 +71,9 @@ struct CronEditorSheet: View {
     _notifierName = State(initialValue: editing?.notifierName ?? "")
     _notifyGroup = State(initialValue: editing?.notifyGroup ?? "")
     _hideFromSessions = State(initialValue: editing?.hideFromSessions ?? false)
+    _codeDryRun = State(initialValue: false)
+    _codeNoCleanup = State(initialValue: false)
+    _codeMaxPerRun = State(initialValue: "")
 
     switch editing?.payload {
     case .prompt(let prompt, let skills, let preflight, let modelOverride):
@@ -81,6 +90,16 @@ struct CronEditorSheet: View {
       _modelOverride = State(initialValue: "")
       _command = State(initialValue: command)
       _cwd = State(initialValue: cwd ?? "")
+    case .code(let dryRun, let noCleanup, let maxPerRun):
+      _promptText = State(initialValue: "")
+      _skillsText = State(initialValue: "")
+      _preflight = State(initialValue: "")
+      _modelOverride = State(initialValue: "")
+      _command = State(initialValue: "")
+      _cwd = State(initialValue: "")
+      _codeDryRun = State(initialValue: dryRun)
+      _codeNoCleanup = State(initialValue: noCleanup)
+      _codeMaxPerRun = State(initialValue: maxPerRun.map(String.init) ?? "")
     case nil:
       _promptText = State(initialValue: "")
       _skillsText = State(initialValue: "")
@@ -104,7 +123,7 @@ struct CronEditorSheet: View {
           }
         }
 
-        Section("General") {
+        Section {
           TextField("Name (e.g. Morning digest)", text: $name)
             .textInputAutocapitalization(.sentences)
 
@@ -112,10 +131,20 @@ struct CronEditorSheet: View {
           Toggle("Hide from sessions", isOn: $hideFromSessions)
 
           Picker("Kind", selection: $kind) {
-            Text("Prompt (Agent)").tag(CronKind.prompt)
-            Text("Script (0 token)").tag(CronKind.script)
+            Text("Prompt").tag(CronKind.prompt)
+            Text("Script").tag(CronKind.script)
+            // An existing code cron stays editable even if Code has since been disabled.
+            if auth.codeEnabled || kind == .code || editing?.kind == .code {
+              Text("Code").tag(CronKind.code)
+            }
           }
           .pickerStyle(.segmented)
+        } header: {
+          Text("General")
+        } footer: {
+          Text(
+            "Prompt runs the agent. Script runs a shell command (0 token). Code launches eligible GitHub issues on T3 Code (0 token)."
+          )
         }
 
         Section {
@@ -228,7 +257,7 @@ struct CronEditorSheet: View {
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
           }
-        } else {
+        } else if kind == .script {
           Section("Script Payload") {
             ZStack(alignment: .topLeading) {
               if command.isEmpty {
@@ -250,6 +279,23 @@ struct CronEditorSheet: View {
               .font(.body.monospaced())
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
+          }
+        } else {
+          Section {
+            Toggle("Dry run", isOn: $codeDryRun)
+            Toggle("Skip branch cleanup", isOn: $codeNoCleanup)
+
+            LabeledContent("Max issues per run") {
+              TextField("Profile default", text: $codeMaxPerRun)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+            }
+          } header: {
+            Text("Code Payload")
+          } footer: {
+            Text(
+              "Scans the profile's Code repositories on GitHub and launches eligible issues on T3 Code. Leave the cap empty to use the profile's max_per_run."
+            )
           }
         }
 
@@ -318,6 +364,8 @@ struct CronEditorSheet: View {
       return !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     case .script:
       return !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .code:
+      return true
     }
   }
 
@@ -393,6 +441,14 @@ struct CronEditorSheet: View {
         command: cleanCommand,
         cwd: cleanCwd.isEmpty ? nil : cleanCwd
       )
+    case .code:
+      let cleanMaxPerRun = codeMaxPerRun.trimmingCharacters(in: .whitespacesAndNewlines)
+      let maxPerRun = Int(cleanMaxPerRun).flatMap { $0 > 0 ? $0 : nil }
+      if !cleanMaxPerRun.isEmpty, maxPerRun == nil {
+        errorMessage = "Max issues per run must be a positive whole number."
+        return
+      }
+      payload = .code(dryRun: codeDryRun, noCleanup: codeNoCleanup, maxPerRun: maxPerRun)
     }
 
     let cleanNotifier = notifierName.trimmingCharacters(in: .whitespacesAndNewlines)

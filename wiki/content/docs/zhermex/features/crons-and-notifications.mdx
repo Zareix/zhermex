@@ -1,12 +1,12 @@
 ---
 title: Crons & Notifications
-description: Timezone-aware prompt and 0-token script crons, preflight checks, and native iOS APNs / Bark / webhook push notifications.
+description: Timezone-aware prompt, 0-token script, and 0-token Code crons, preflight checks, and native iOS APNs / Bark / webhook push notifications.
 icon: ClockCountdown
 ---
 
-Zhermex includes a built-in `CronEngine` (`croner` + `chrono-tz`) capable of running both zero-token shell scripts and full agent prompts on a schedule, with execution logs (`cron_runs`) and push notifications.
+Zhermex includes a built-in `CronEngine` (`croner` + `chrono-tz`) capable of running zero-token shell scripts, native zero-token Code orchestration cycles, and full agent prompts on a schedule, with execution logs (`cron_runs`) and push notifications.
 
-## Two cron kinds
+## Three cron kinds
 
 ### 1. `script` crons (0 LLM tokens)
 
@@ -39,9 +39,13 @@ Spawns a dedicated detached agent session (`source: "cron"`) with optional pre-l
 }
 ```
 
+### 3. `code` crons (0 LLM tokens)
+
+Runs the native `CodeEngine` orchestration cycle (`dry_run`, `no_cleanup`, `max_per_run`) in-process against the profile's `code.repos` and global `integrations`, with `tracing`-only diagnostics. When issues are launched or branches are cleaned up, it persists a simplified cron session with the cycle summary; when nothing needs action, it stays silent (`on_output` sends no notification). See [Code Orchestration](/docs/zhermex/features/code-orchestration).
+
 ## Simplified Cron Result View
 
-Both the webapp and native iOS app open cron sessions (`prompt` and `script`) in a **fullscreen centered simplified reader view** by default:
+Both the webapp and native iOS app open cron sessions (`prompt`, `script`, and `code`) in a **fullscreen centered simplified reader view** by default:
 
 - Displays only the final assistant output with full rich rendering (Markdown, links, images, sandboxed HTML embeds, inline `MEDIA:https://...` URL iframes, Mermaid diagrams, LaTeX math, and file attachments), hiding the cron prompt, pre-loaded skills, thinking blocks, and tool calls.
 - Includes a discreet toolbar toggle (**Full thread** ↔ **Simplified**) to inspect the complete execution thread or send follow-up messages.
@@ -55,7 +59,7 @@ Configure one or more notifiers in `config.yaml` — either **native iOS APNs** 
 - **iOS Live Activities (`apns-push-type: liveactivity`)**: the same APNs notifier pushes run progress to the Lock Screen and Dynamic Island using topic `<bundle_id>.push-type.liveactivity`. The app registers its ActivityKit push token per active run via `POST /api/v1/runs/{id}/live-activity`; updates are throttled to key transitions (thinking, tool started, streaming) and title changes, never sent per text delta, then an alerting `update` (terminal state + alert/sound) is sent before the `end` push with a `dismissal-date` on completion, failure, or cancellation. When a Live Activity is registered, that alerting update replaces the separate APNs long-run notification (Bark/webhook notifiers are unaffected).
 - **Cron policies & groups**: `never`, `on_error`, `on_output`, or `always`, with an optional per-cron `notify_group` (defaults to `"Zhermex Crons"`, mapped to APNs `thread-id`).
 - **Long-running turns**: `notifications.on_long_run_secs` notifies you automatically when an interactive chat turn runs longer than the configured threshold (e.g. `60` seconds).
-- **Direct session links (`link_mode`)**: each notifier in `config.yaml` can attach a clickable session link to long-run and cron (`prompt` & `script`) notifications:
+- **Direct session links (`link_mode`)**: each notifier in `config.yaml` can attach a clickable session link to long-run and cron (`prompt`, `script`, and `code`) notifications:
   - `web` (default): opens `<server.public_url>/sessions/<id>?profile=<slug>` in the webapp (omitted if `server.public_url` / `ZHERMEX_PUBLIC_URL` is unset).
   - `app`: opens `zhermex://session/<id>?profile=<slug>` directly in the native iOS or Electron Desktop app.
   - `none`: disables automatic notification links.

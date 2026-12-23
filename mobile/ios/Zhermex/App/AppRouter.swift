@@ -5,6 +5,8 @@ import ZhermexCore
 enum AppTab: Hashable, Sendable {
   case chats
   case crons
+  /// Only present in the tab bar while `AuthStore.codeEnabled` is true.
+  case code
   case settings
 }
 
@@ -47,6 +49,7 @@ enum SettingsRoute: Hashable, Sendable {
   case configYaml
   case profiles
   case tokens
+  case codeSettings
 }
 
 @Observable

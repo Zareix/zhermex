@@ -344,6 +344,207 @@
         }
       }
     },
+    "/api/v1/code/cleanup": {
+      "post": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "cleanup_code_branches",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeCleanupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/code/issues": {
+      "get": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "list_code_issues",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "Optional repository filter (owner/name)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeIssuesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/code/launch": {
+      "post": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "launch_code_issue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeLaunchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeLaunchOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/code/run": {
+      "post": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "run_code_cycle",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeCycleReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/code/test": {
+      "post": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "test_code_connections",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeTestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/config": {
       "get": {
         "tags": [],
@@ -2536,7 +2737,8 @@
         "type": "object",
         "required": [
           "needs_setup",
-          "authenticated"
+          "authenticated",
+          "code_enabled"
         ],
         "properties": {
           "active_profile": {
@@ -2550,6 +2752,9 @@
             ]
           },
           "authenticated": {
+            "type": "boolean"
+          },
+          "code_enabled": {
             "type": "boolean"
           },
           "needs_setup": {
@@ -2621,6 +2826,45 @@
           }
         }
       },
+      "BranchCleanupAction": {
+        "type": "string",
+        "description": "Action taken (or proposed) for a single remote branch during cleanup.",
+        "enum": [
+          "deleted",
+          "would_delete",
+          "error"
+        ]
+      },
+      "BranchCleanupEntry": {
+        "type": "object",
+        "description": "Single branch cleanup entry.",
+        "required": [
+          "repo",
+          "branch",
+          "reason",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BranchCleanupAction"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          }
+        }
+      },
       "CancelRunResponse": {
         "type": "object",
         "required": [
@@ -2631,6 +2875,397 @@
             "type": "boolean"
           }
         }
+      },
+      "CleanupReport": {
+        "type": "object",
+        "description": "Result of a branch cleanup pass.",
+        "required": [
+          "mode",
+          "dry_run",
+          "deleted_count",
+          "would_delete_count",
+          "error_count",
+          "entries"
+        ],
+        "properties": {
+          "deleted_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BranchCleanupEntry"
+            }
+          },
+          "error_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "type": "string"
+          },
+          "would_delete_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "CodeCleanupConfig": {
+        "type": "object",
+        "description": "Remote branch cleanup settings (`code.cleanup`).",
+        "properties": {
+          "mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CodeCleanupMode"
+              }
+            ],
+            "default": "dry_run"
+          },
+          "orphan_after_days": {
+            "type": "integer",
+            "format": "int32",
+            "default": 7,
+            "minimum": 0
+          }
+        }
+      },
+      "CodeCleanupMode": {
+        "type": "string",
+        "description": "Opt-in remote branch cleanup policy (`code.cleanup.mode`).",
+        "enum": [
+          "off",
+          "dry_run",
+          "apply"
+        ]
+      },
+      "CodeCleanupRequest": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CodeCycleReport": {
+        "type": "object",
+        "description": "Full result of an automated or manual code orchestration cycle.",
+        "required": [
+          "dry_run",
+          "scanned_repos",
+          "launched",
+          "remaining_eligible",
+          "repo_errors",
+          "markdown"
+        ],
+        "properties": {
+          "cleanup": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CleanupReport"
+              }
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "launched": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodeLaunchOutcome"
+            }
+          },
+          "markdown": {
+            "type": "string"
+          },
+          "remaining_eligible": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatedIssue"
+            }
+          },
+          "repo_errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scanned_repos": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "CodeIssueStatus": {
+        "type": "string",
+        "description": "Evaluated lifecycle status of an open tracked issue.",
+        "enum": [
+          "eligible",
+          "relaunch_due",
+          "launched",
+          "pr_open",
+          "failed",
+          "skipped",
+          "blocked"
+        ]
+      },
+      "CodeIssuesResponse": {
+        "type": "object",
+        "required": [
+          "issues",
+          "repo_errors",
+          "scanned_at"
+        ],
+        "properties": {
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvaluatedIssue"
+            }
+          },
+          "repo_errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scanned_at": {
+            "type": "string"
+          }
+        }
+      },
+      "CodeLaunchOutcome": {
+        "type": "object",
+        "description": "Outcome of launching (or simulating in dry-run) a single issue.",
+        "required": [
+          "repo",
+          "issue_number",
+          "issue_title",
+          "issue_url",
+          "t3_project",
+          "tier",
+          "model",
+          "dry_run",
+          "is_relaunch",
+          "human_comments_count",
+          "status"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "environment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "human_comments_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "is_relaunch": {
+            "type": "boolean"
+          },
+          "issue_number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "issue_title": {
+            "type": "string"
+          },
+          "issue_url": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "t3_project": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "$ref": "#/components/schemas/CodeTier"
+          }
+        }
+      },
+      "CodeLaunchRequest": {
+        "type": "object",
+        "required": [
+          "repo",
+          "issue_number"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "issue_number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "repo": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/TierPreference"
+          }
+        }
+      },
+      "CodeModelsConfig": {
+        "type": "object",
+        "description": "Model selection per tier (`code.models`).",
+        "properties": {
+          "high": {
+            "type": "string",
+            "default": "antigravity:gemini-4-neon"
+          },
+          "low": {
+            "type": "string",
+            "default": "opencode:opencode-go/deepseek-v4.1-flash"
+          }
+        }
+      },
+      "CodeRepoConfig": {
+        "type": "object",
+        "description": "Repository mapping for code orchestration (`code.repos[]`).",
+        "required": [
+          "repo",
+          "t3_project"
+        ],
+        "properties": {
+          "base_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional git base ref override (defaults to `origin/<default_branch>`)."
+          },
+          "repo": {
+            "type": "string",
+            "description": "Repository slug (`owner/name`)."
+          },
+          "t3_project": {
+            "type": "string",
+            "description": "Project title in the configured `CodeWorker` (e.g. T3 Code project name)."
+          }
+        }
+      },
+      "CodeRunRequest": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "max_per_run": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "no_cleanup": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "$ref": "#/components/schemas/TierPreference"
+          }
+        }
+      },
+      "CodeTestRequest": {
+        "type": "object",
+        "properties": {
+          "github": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/GitHubIntegrationConfig"
+              }
+            ]
+          },
+          "t3_code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/T3CodeIntegrationConfig"
+              }
+            ]
+          }
+        }
+      },
+      "CodeTestResult": {
+        "type": "object",
+        "description": "Combined connectivity test response returned by `POST /api/v1/code/test`.",
+        "required": [
+          "tracker",
+          "worker"
+        ],
+        "properties": {
+          "tracker": {
+            "$ref": "#/components/schemas/TrackerConnectionStatus"
+          },
+          "worker": {
+            "$ref": "#/components/schemas/WorkerConnectionStatus"
+          }
+        }
+      },
+      "CodeTier": {
+        "type": "string",
+        "description": "Resolved execution tier for a code issue.",
+        "enum": [
+          "low",
+          "high"
+        ]
       },
       "CompactSessionResponse": {
         "type": "object",
@@ -2668,9 +3303,13 @@
           "profile_yaml",
           "global_yaml",
           "providers",
-          "notifiers"
+          "notifiers",
+          "code_enabled"
         ],
         "properties": {
+          "code_enabled": {
+            "type": "boolean"
+          },
           "global": {
             "$ref": "#/components/schemas/GlobalConfig"
           },
@@ -3094,7 +3733,8 @@
         "type": "string",
         "enum": [
           "prompt",
-          "script"
+          "script",
+          "code"
         ]
       },
       "CronNotifyPolicy": {
@@ -3165,6 +3805,33 @@
                 "enum": [
                   "script"
                 ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "dry_run": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "code"
+                ]
+              },
+              "max_per_run": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "no_cleanup": {
+                "type": "boolean"
               }
             }
           }
@@ -3434,9 +4101,180 @@
           }
         }
       },
+      "EvaluatedIssue": {
+        "type": "object",
+        "description": "Merged live issue + SQLite launch history view returned by scan / API / UI.",
+        "required": [
+          "repo",
+          "t3_project",
+          "base_ref",
+          "number",
+          "title",
+          "url",
+          "author",
+          "labels",
+          "status",
+          "tier",
+          "model",
+          "human_comments_count",
+          "blocked_by",
+          "launch_count",
+          "is_relaunch"
+        ],
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "base_ref": {
+            "type": "string"
+          },
+          "blocked_by": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          "environment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "human_comments_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "is_relaunch": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_human_comment_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_human_comment_author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "launch_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "launched_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "open_pr_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "open_pr_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CodeIssueStatus"
+          },
+          "status_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "t3_project": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "$ref": "#/components/schemas/CodeTier"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "GitHubIntegrationConfig": {
+        "type": "object",
+        "description": "GitHub issue/PR tracker connection settings (`integrations.github`).",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "GitHub personal access token / fine-grained token. Supports `${ENV_VAR}` and `${SECRET:...}`.",
+            "default": ""
+          }
+        }
+      },
       "GlobalConfig": {
         "type": "object",
         "properties": {
+          "integrations": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntegrationsConfig"
+              }
+            ],
+            "default": {
+              "github": {
+                "token": ""
+              },
+              "t3_code": {
+                "public_url": "https://app.t3.codes",
+                "token": "",
+                "url": ""
+              }
+            }
+          },
           "notifiers": {
             "type": "object",
             "default": {},
@@ -3592,6 +4430,34 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "IntegrationsConfig": {
+        "type": "object",
+        "description": "Global external integrations shared across profiles (`config.yaml` -> `integrations`).",
+        "properties": {
+          "github": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GitHubIntegrationConfig"
+              }
+            ],
+            "default": {
+              "token": ""
+            }
+          },
+          "t3_code": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/T3CodeIntegrationConfig"
+              }
+            ],
+            "default": {
+              "public_url": "https://app.t3.codes",
+              "token": "",
+              "url": ""
+            }
           }
         }
       },
@@ -3861,11 +4727,15 @@
         "required": [
           "user",
           "active_profile",
-          "profiles"
+          "profiles",
+          "code_enabled"
         ],
         "properties": {
           "active_profile": {
             "$ref": "#/components/schemas/ProfileRecord"
+          },
+          "code_enabled": {
+            "type": "boolean"
           },
           "profiles": {
             "type": "array",
@@ -4353,9 +5223,113 @@
           }
         }
       },
+      "ProfileCodeConfig": {
+        "type": "object",
+        "description": "Per-profile code orchestration settings (`profile.yaml` -> `code`).",
+        "properties": {
+          "cleanup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CodeCleanupConfig"
+              }
+            ],
+            "default": {
+              "mode": "dry_run",
+              "orphan_after_days": 7
+            }
+          },
+          "max_per_run": {
+            "type": "integer",
+            "default": 2,
+            "minimum": 0
+          },
+          "models": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CodeModelsConfig"
+              }
+            ],
+            "default": {
+              "high": "antigravity:gemini-4-neon",
+              "low": "opencode:opencode-go/deepseek-v4.1-flash"
+            }
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodeRepoConfig"
+            },
+            "default": []
+          },
+          "retry_after_days": {
+            "type": "integer",
+            "format": "int32",
+            "default": 7,
+            "minimum": 0
+          },
+          "skip_labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "draft",
+              "renovate",
+              "dependencies",
+              "question",
+              "wontfix",
+              "blocked",
+              "needs-info",
+              "invalid",
+              "duplicate"
+            ]
+          },
+          "tier_high_label": {
+            "type": "string",
+            "default": "tier:high"
+          },
+          "tier_low_label": {
+            "type": "string",
+            "default": "tier:low"
+          }
+        }
+      },
       "ProfileConfig": {
         "type": "object",
         "properties": {
+          "code": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProfileCodeConfig"
+              }
+            ],
+            "default": {
+              "cleanup": {
+                "mode": "dry_run",
+                "orphan_after_days": 7
+              },
+              "max_per_run": 2,
+              "models": {
+                "high": "antigravity:gemini-4-neon",
+                "low": "opencode:opencode-go/deepseek-v4.1-flash"
+              },
+              "repos": [],
+              "retry_after_days": 7,
+              "skip_labels": [
+                "draft",
+                "renovate",
+                "dependencies",
+                "question",
+                "wontfix",
+                "blocked",
+                "needs-info",
+                "invalid",
+                "duplicate"
+              ],
+              "tier_high_label": "tier:high",
+              "tier_low_label": "tier:low"
+            }
+          },
           "context": {
             "oneOf": [
               {
@@ -6366,6 +7340,35 @@
           }
         }
       },
+      "T3CodeIntegrationConfig": {
+        "type": "object",
+        "description": "T3 Code worker connection settings (`integrations.t3_code`).",
+        "properties": {
+          "public_url": {
+            "type": "string",
+            "description": "Public web app URL for clickable thread links (default `https://app.t3.codes`).",
+            "default": "https://app.t3.codes"
+          },
+          "thread_url_template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional template overriding `{public_url}/threads/{environment_id}/{thread_id}`.",
+            "default": null
+          },
+          "token": {
+            "type": "string",
+            "description": "Bearer token for authenticating with T3 Code. Supports `${ENV_VAR}` and `${SECRET:...}`.",
+            "default": ""
+          },
+          "url": {
+            "type": "string",
+            "description": "Internal HTTP/RPC base URL (e.g. `http://jupiter.zrx.sh:3773`). Supports `${ENV_VAR}`.",
+            "default": ""
+          }
+        }
+      },
       "TestNotifyRequest": {
         "type": "object",
         "properties": {
@@ -6403,6 +7406,15 @@
             "type": "boolean"
           }
         }
+      },
+      "TierPreference": {
+        "type": "string",
+        "description": "Optional tier override when triggering a run or single-issue launch.",
+        "enum": [
+          "auto",
+          "low",
+          "high"
+        ]
       },
       "TokenUsage": {
         "type": "object",
@@ -6542,6 +7554,40 @@
               "provider": "builtin",
               "url": ""
             }
+          }
+        }
+      },
+      "TrackerConnectionStatus": {
+        "type": "object",
+        "description": "Connectivity diagnostic for a `CodeTracker` backend.",
+        "required": [
+          "ok",
+          "kind"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "identity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
           }
         }
       },
@@ -6988,6 +8034,40 @@
           "url": {
             "type": "string",
             "default": ""
+          }
+        }
+      },
+      "WorkerConnectionStatus": {
+        "type": "object",
+        "description": "Connectivity diagnostic for a `CodeWorker` backend.",
+        "required": [
+          "ok",
+          "kind"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "identity": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
           }
         }
       }

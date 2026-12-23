@@ -6,8 +6,8 @@ icon: FileCode
 
 Zhermex sépare sa configuration en deux niveaux :
 
-- **`$ZHERMEX_HOME/config.yaml`** — réglages du serveur HTTP, providers LLM partagés et notifiers (iOS APNs & webhooks).
-- **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** — overrides propres au profil (modèle par défaut, modèle vision, seuil de compaction, variables d'environnement, outils web, serveurs MCP et règles de notification).
+- **`$ZHERMEX_HOME/config.yaml`** — réglages du serveur HTTP, providers LLM partagés, `integrations` globales (T3 Code & GitHub) et notifiers (iOS APNs & webhooks).
+- **`$ZHERMEX_HOME/profiles/<slug>/profile.yaml`** — overrides propres au profil (modèle par défaut, modèle vision, seuil de compaction, variables d'environnement, outils web, serveurs MCP, dépôts/modèles `code` et règles de notification).
 
 ## Fichier global `config.yaml`
 
@@ -73,6 +73,15 @@ notifiers:
         "sound": "minuet"{% if url %},
         "url": {{url | json}}{% endif %}
       }
+
+integrations:
+  t3_code:
+    url: 'http://127.0.0.1:3773' # URL interne HTTP/RPC de T3 Code (supporte ${ENV_VAR})
+    public_url: 'https://app.t3.codes' # défaut : https://app.t3.codes (liens cliquables)
+    # thread_url_template: '{public_url}/threads/{environment_id}/{thread_id}' # override optionnel
+    token: '${T3CODE_TOKEN}' # supporte ${ENV_VAR} et ${SECRET:...}
+  github:
+    token: '${GITHUB_TOKEN}' # supporte ${ENV_VAR} et ${SECRET:...}
 ```
 
 ### Prompt caching
@@ -119,6 +128,34 @@ tools:
     path_prefix: '' # préfixe d'isolation par profil (ex : "zhermex/default")
     namespace: null # header X-Vault-Namespace optionnel
 
+code:
+  repos:
+    - repo: 'owner/my-repo'
+      t3_project: 'my-repo'
+      # base_ref: 'origin/main' # optionnel (défaut : origin/<defaultBranchRef>)
+  max_per_run: 2 # nombre max d'issues lancées automatiquement par cycle
+  retry_after_days: 7 # délai avant relance sans nouveau commentaire humain
+  skip_labels:
+    [
+      'draft',
+      'renovate',
+      'dependencies',
+      'question',
+      'wontfix',
+      'blocked',
+      'needs-info',
+      'invalid',
+      'duplicate',
+    ]
+  tier_high_label: 'tier:high'
+  tier_low_label: 'tier:low'
+  models:
+    high: 'antigravity:gemini-4-neon'
+    low: 'opencode:opencode-go/deepseek-v4.1-flash'
+  cleanup:
+    mode: dry_run # off | dry_run (défaut) | apply
+    orphan_after_days: 7
+
 mcp_servers:
   donsetch:
     transport: stdio
@@ -137,7 +174,7 @@ notifications:
 
 ## Validation, backups automatiques & rechargement à chaud
 
-L'interface `/settings` reflète directement cette séparation en deux portées : **Global** en premier (`LLM Providers`, `Notifiers`, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`), suivi d'un accordéon repliable listant tous les profils (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `profile.yaml`).
+L'interface `/settings` reflète directement cette séparation en deux portées : **Global** en premier (`LLM Providers`, `Notifiers`, `Integrations` avec bouton **Test connection**, `Server & Storage`, `Observability`, `API Tokens`, `config.yaml`), suivi d'un accordéon repliable listant tous les profils (`Agent & Model`, `Web Tools`, `MCP Servers`, `Secrets`, `Code`, `profile.yaml`). La page `/code` (et l'onglet iOS `Code`) n'apparaît que lorsque `code_enabled` vaut `true` (`integrations.t3_code` et `integrations.github` configurés + au moins un dépôt dans `profile.code.repos`).
 
 Toute modification via `/settings` (formulaire structuré ou éditeur YAML brut) ou via l'outil agent `config_patch` :
 

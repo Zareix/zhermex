@@ -82,6 +82,11 @@ public enum JSONValue: Sendable, Hashable, Codable {
       return str
     }
   }
+
+  /// Builds a dynamic JSON tree from a typed `Encodable` value.
+  public init(encoding value: some Encodable) throws {
+    self = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value))
+  }
 }
 
 // MARK: - Health & Observability
@@ -502,11 +507,14 @@ public struct AuthStatusResponse: Codable, Sendable, Equatable {
   public let authenticated: Bool
   public let user: UserRecord?
   public let activeProfile: ProfileRecord?
+  /// `nil` on servers predating Code orchestration.
+  public let codeEnabled: Bool?
 
   enum CodingKeys: String, CodingKey {
     case authenticated, user
     case needsSetup = "needs_setup"
     case activeProfile = "active_profile"
+    case codeEnabled = "code_enabled"
   }
 }
 
@@ -524,10 +532,13 @@ public struct AuthSuccessResponse: Codable, Sendable, Equatable {
 public struct AuthMeResponse: Codable, Sendable, Equatable {
   public let user: UserRecord
   public let activeProfile: ProfileRecord
+  /// `nil` on servers predating Code orchestration.
+  public let codeEnabled: Bool?
 
   enum CodingKeys: String, CodingKey {
     case user
     case activeProfile = "active_profile"
+    case codeEnabled = "code_enabled"
   }
 }
 
@@ -1094,9 +1105,10 @@ public struct ProfileConfigFull: Codable, Sendable, Equatable {
   public let visionModel: ModelConfig?
   public let notifications: NotificationsConfigSummary
   public let tools: ToolsConfigSummary
+  public let code: ProfileCodeConfig?
 
   enum CodingKeys: String, CodingKey {
-    case model, notifications, tools
+    case model, notifications, tools, code
     case visionModel = "vision_model"
   }
 }
@@ -1119,6 +1131,7 @@ public struct UploadsConfig: Codable, Sendable, Equatable {
 
 public struct GlobalConfigSummary: Codable, Sendable, Equatable {
   public let uploads: UploadsConfig?
+  public let integrations: IntegrationsConfig?
 }
 
 public struct ConfigFullResponse: Codable, Sendable, Equatable {
@@ -1128,11 +1141,31 @@ public struct ConfigFullResponse: Codable, Sendable, Equatable {
   public let globalYaml: String
   public let providers: [String]
   public let notifiers: [String]
+  /// `nil` on servers predating Code orchestration.
+  public let codeEnabled: Bool?
+  /// Verbatim `profile` / `global` objects. `PUT /config` replaces the whole stored document,
+  /// so forms must send these back with only their own keys changed or every other setting is lost.
+  public let profileObject: JSONValue
+  public let globalObject: JSONValue?
 
   enum CodingKeys: String, CodingKey {
     case profile, global, providers, notifiers
     case profileYaml = "profile_yaml"
     case globalYaml = "global_yaml"
+    case codeEnabled = "code_enabled"
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    profile = try container.decode(ProfileConfigFull.self, forKey: .profile)
+    global = try container.decodeIfPresent(GlobalConfigSummary.self, forKey: .global)
+    profileYaml = try container.decode(String.self, forKey: .profileYaml)
+    globalYaml = try container.decode(String.self, forKey: .globalYaml)
+    providers = try container.decode([String].self, forKey: .providers)
+    notifiers = try container.decode([String].self, forKey: .notifiers)
+    codeEnabled = try container.decodeIfPresent(Bool.self, forKey: .codeEnabled)
+    profileObject = try container.decode(JSONValue.self, forKey: .profile)
+    globalObject = try container.decodeIfPresent(JSONValue.self, forKey: .global)
   }
 }
 
@@ -1187,6 +1220,7 @@ public struct LiveActivityRegistrationResponse: Codable, Sendable, Equatable {
 public enum CronKind: String, Codable, Sendable, Equatable, CaseIterable {
   case prompt
   case script
+  case code
 }
 
 public enum CronNotifyPolicy: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
@@ -1201,10 +1235,14 @@ public enum CronNotifyPolicy: String, Codable, Sendable, Equatable, CaseIterable
 public enum CronPayload: Codable, Sendable, Equatable {
   case prompt(prompt: String, skills: [String], preflight: String?, modelOverride: String?)
   case script(command: String, cwd: String?)
+  case code(dryRun: Bool, noCleanup: Bool, maxPerRun: Int?)
 
   enum CodingKeys: String, CodingKey {
     case kind, prompt, skills, preflight, command, cwd
     case modelOverride = "model_override"
+    case dryRun = "dry_run"
+    case noCleanup = "no_cleanup"
+    case maxPerRun = "max_per_run"
   }
 
   public init(from decoder: Decoder) throws {
@@ -1223,6 +1261,12 @@ public enum CronPayload: Codable, Sendable, Equatable {
         command: try container.decode(String.self, forKey: .command),
         cwd: try container.decodeIfPresent(String.self, forKey: .cwd)
       )
+    case .code:
+      self = .code(
+        dryRun: (try? container.decode(Bool.self, forKey: .dryRun)) ?? false,
+        noCleanup: (try? container.decode(Bool.self, forKey: .noCleanup)) ?? false,
+        maxPerRun: try? container.decode(Int.self, forKey: .maxPerRun)
+      )
     }
   }
 
@@ -1239,6 +1283,12 @@ public enum CronPayload: Codable, Sendable, Equatable {
       try container.encode(CronKind.script, forKey: .kind)
       try container.encode(command, forKey: .command)
       try container.encode(cwd, forKey: .cwd)
+    case .code(let dryRun, let noCleanup, let maxPerRun):
+      try container.encode(CronKind.code, forKey: .kind)
+      try container.encode(dryRun, forKey: .dryRun)
+      try container.encode(noCleanup, forKey: .noCleanup)
+      // Omitted rather than `null`: a server field declared with a default (not `Option`) rejects null.
+      try container.encodeIfPresent(maxPerRun, forKey: .maxPerRun)
     }
   }
 }
@@ -1316,6 +1366,371 @@ public struct TriggerCronResponse: Codable, Sendable, Equatable {
   enum CodingKeys: String, CodingKey {
     case triggered
     case cronId = "cron_id"
+  }
+}
+
+// MARK: - Code Orchestration (GitHub issues → T3 Code)
+
+public enum CodeTier: String, Codable, Sendable, Equatable {
+  case low
+  case high
+}
+
+/// Optional tier override for a manual launch; `auto` keeps the label-based resolution.
+public enum CodeTierPreference: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
+  case auto
+  case low
+  case high
+
+  public var id: String { rawValue }
+}
+
+public enum CodeIssueStatus: String, Codable, Sendable, Equatable, CaseIterable {
+  case eligible
+  case relaunchDue = "relaunch_due"
+  case launched
+  case prOpen = "pr_open"
+  case failed
+  case skipped
+  case blocked
+
+  /// Issues worth acting on; `skipped` and `blocked` stay hidden unless asked for.
+  public var isActive: Bool {
+    switch self {
+    case .eligible, .relaunchDue, .launched, .prOpen, .failed: return true
+    case .skipped, .blocked: return false
+    }
+  }
+}
+
+public struct EvaluatedIssue: Codable, Sendable, Equatable, Identifiable {
+  public var id: String { "\(repo)#\(number)" }
+
+  public let repo: String
+  public let t3Project: String
+  public let baseRef: String
+  public let number: Int
+  public let title: String
+  public let url: String
+  public let author: String
+  public let labels: [String]
+  public let status: CodeIssueStatus
+  public let statusReason: String?
+  public let tier: CodeTier
+  public let model: String
+  public let humanCommentsCount: Int
+  public let lastHumanCommentAuthor: String?
+  public let lastHumanCommentAt: String?
+  public let openPrNumber: Int?
+  public let openPrUrl: String?
+  public let blockedBy: [Int]
+  public let launchedAt: String?
+  public let launchCount: Int
+  public let environmentId: String?
+  public let threadId: String?
+  public let threadUrl: String?
+  public let lastError: String?
+  public let isRelaunch: Bool
+
+  enum CodingKeys: String, CodingKey {
+    case repo, number, title, url, author, labels, status, tier, model
+    case t3Project = "t3_project"
+    case baseRef = "base_ref"
+    case statusReason = "status_reason"
+    case humanCommentsCount = "human_comments_count"
+    case lastHumanCommentAuthor = "last_human_comment_author"
+    case lastHumanCommentAt = "last_human_comment_at"
+    case openPrNumber = "open_pr_number"
+    case openPrUrl = "open_pr_url"
+    case blockedBy = "blocked_by"
+    case launchedAt = "launched_at"
+    case launchCount = "launch_count"
+    case environmentId = "environment_id"
+    case threadId = "thread_id"
+    case threadUrl = "thread_url"
+    case lastError = "last_error"
+    case isRelaunch = "is_relaunch"
+  }
+
+  /// Launching while a PR is open requires `force: true` and an explicit user confirmation.
+  public var hasOpenPr: Bool {
+    status == .prOpen || openPrNumber != nil
+  }
+}
+
+public struct CodeIssuesResponse: Codable, Sendable, Equatable {
+  public let issues: [EvaluatedIssue]
+  public let repoErrors: [String]
+
+  enum CodingKeys: String, CodingKey {
+    case issues
+    case repoErrors = "repo_errors"
+  }
+
+  public init(issues: [EvaluatedIssue], repoErrors: [String] = []) {
+    self.issues = issues
+    self.repoErrors = repoErrors
+  }
+
+  /// Accepts `{ "issues": [...], "repo_errors": [...] }` as well as a bare issue array.
+  public init(from decoder: Decoder) throws {
+    let single = try decoder.singleValueContainer()
+    if let list = try? single.decode([EvaluatedIssue].self) {
+      issues = list
+      repoErrors = []
+      return
+    }
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    issues = try container.decode([EvaluatedIssue].self, forKey: .issues)
+    repoErrors = (try? container.decode([String].self, forKey: .repoErrors)) ?? []
+  }
+}
+
+public struct CodeLaunchOutcome: Codable, Sendable, Equatable, Identifiable {
+  public var id: String { "\(repo)#\(issueNumber)" }
+
+  public let repo: String
+  public let issueNumber: Int
+  public let issueTitle: String
+  public let issueUrl: String
+  public let t3Project: String
+  public let tier: CodeTier
+  public let model: String
+  public let dryRun: Bool
+  public let isRelaunch: Bool
+  public let humanCommentsCount: Int
+  public let status: String
+  public let environmentId: String?
+  public let threadId: String?
+  public let threadUrl: String?
+  public let error: String?
+
+  enum CodingKeys: String, CodingKey {
+    case repo, tier, model, status, error
+    case issueNumber = "issue_number"
+    case issueTitle = "issue_title"
+    case issueUrl = "issue_url"
+    case t3Project = "t3_project"
+    case dryRun = "dry_run"
+    case isRelaunch = "is_relaunch"
+    case humanCommentsCount = "human_comments_count"
+    case environmentId = "environment_id"
+    case threadId = "thread_id"
+    case threadUrl = "thread_url"
+  }
+}
+
+public enum BranchCleanupAction: String, Codable, Sendable, Equatable {
+  case deleted
+  case wouldDelete = "would_delete"
+  case error
+}
+
+public struct BranchCleanupEntry: Codable, Sendable, Equatable, Hashable {
+  public let repo: String
+  public let branch: String
+  public let reason: String
+  public let action: BranchCleanupAction
+  public let error: String?
+}
+
+public struct CleanupReport: Codable, Sendable, Equatable {
+  public let mode: String
+  public let dryRun: Bool
+  public let deletedCount: Int
+  public let wouldDeleteCount: Int
+  public let errorCount: Int
+  public let entries: [BranchCleanupEntry]
+
+  enum CodingKeys: String, CodingKey {
+    case mode, entries
+    case dryRun = "dry_run"
+    case deletedCount = "deleted_count"
+    case wouldDeleteCount = "would_delete_count"
+    case errorCount = "error_count"
+  }
+}
+
+public struct CodeCycleReport: Codable, Sendable, Equatable {
+  public let dryRun: Bool
+  public let scannedRepos: Int
+  public let launched: [CodeLaunchOutcome]
+  public let remainingEligible: [EvaluatedIssue]
+  public let repoErrors: [String]
+  public let cleanup: CleanupReport?
+  public let markdown: String
+
+  enum CodingKeys: String, CodingKey {
+    case launched, cleanup, markdown
+    case dryRun = "dry_run"
+    case scannedRepos = "scanned_repos"
+    case remainingEligible = "remaining_eligible"
+    case repoErrors = "repo_errors"
+  }
+}
+
+/// Shared shape of the tracker (GitHub) and worker (T3 Code) connectivity diagnostics.
+public struct CodeConnectionStatus: Codable, Sendable, Equatable {
+  public let ok: Bool
+  public let kind: String
+  public let identity: String?
+  public let detail: String?
+  public let error: String?
+}
+
+public struct CodeTestResult: Codable, Sendable, Equatable {
+  public let tracker: CodeConnectionStatus
+  public let worker: CodeConnectionStatus
+}
+
+// MARK: - Code Configuration (global `integrations` + profile `code`)
+
+public struct T3CodeIntegrationConfig: Codable, Sendable, Equatable {
+  public let url: String
+  public let publicUrl: String
+  public let threadUrlTemplate: String?
+  public let token: String
+
+  public init(
+    url: String,
+    publicUrl: String = "https://app.t3.codes",
+    threadUrlTemplate: String? = nil,
+    token: String
+  ) {
+    self.url = url
+    self.publicUrl = publicUrl
+    self.threadUrlTemplate = threadUrlTemplate
+    self.token = token
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case url, token
+    case publicUrl = "public_url"
+    case threadUrlTemplate = "thread_url_template"
+  }
+}
+
+public struct GitHubIntegrationConfig: Codable, Sendable, Equatable {
+  public let token: String
+
+  public init(token: String) {
+    self.token = token
+  }
+}
+
+public struct IntegrationsConfig: Codable, Sendable, Equatable {
+  public let t3Code: T3CodeIntegrationConfig
+  public let github: GitHubIntegrationConfig
+
+  public init(
+    t3Code: T3CodeIntegrationConfig = T3CodeIntegrationConfig(url: "", token: ""),
+    github: GitHubIntegrationConfig = GitHubIntegrationConfig(token: "")
+  ) {
+    self.t3Code = t3Code
+    self.github = github
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case github
+    case t3Code = "t3_code"
+  }
+}
+
+public struct CodeRepoConfig: Codable, Sendable, Equatable {
+  public let repo: String
+  public let t3Project: String
+  public let baseRef: String?
+
+  public init(repo: String, t3Project: String, baseRef: String? = nil) {
+    self.repo = repo
+    self.t3Project = t3Project
+    self.baseRef = baseRef
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case repo
+    case t3Project = "t3_project"
+    case baseRef = "base_ref"
+  }
+}
+
+public struct CodeModelsConfig: Codable, Sendable, Equatable {
+  public let high: String
+  public let low: String
+
+  public init(high: String, low: String) {
+    self.high = high
+    self.low = low
+  }
+}
+
+public enum CodeCleanupMode: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
+  case off
+  case dryRun = "dry_run"
+  case apply
+
+  public var id: String { rawValue }
+}
+
+public struct CodeCleanupConfig: Codable, Sendable, Equatable {
+  public let mode: CodeCleanupMode
+  public let orphanAfterDays: Int
+
+  public init(mode: CodeCleanupMode = .dryRun, orphanAfterDays: Int = 7) {
+    self.mode = mode
+    self.orphanAfterDays = orphanAfterDays
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case mode
+    case orphanAfterDays = "orphan_after_days"
+  }
+}
+
+/// Defaults mirror `ProfileCodeConfig::default()` in `zhermex-core`.
+public struct ProfileCodeConfig: Codable, Sendable, Equatable {
+  public let repos: [CodeRepoConfig]
+  public let maxPerRun: Int
+  public let retryAfterDays: Int
+  public let skipLabels: [String]
+  public let tierHighLabel: String
+  public let tierLowLabel: String
+  public let models: CodeModelsConfig
+  public let cleanup: CodeCleanupConfig
+
+  public init(
+    repos: [CodeRepoConfig] = [],
+    maxPerRun: Int = 2,
+    retryAfterDays: Int = 7,
+    skipLabels: [String] = [
+      "draft", "renovate", "dependencies", "question", "wontfix", "blocked", "needs-info", "invalid",
+      "duplicate"
+    ],
+    tierHighLabel: String = "tier:high",
+    tierLowLabel: String = "tier:low",
+    models: CodeModelsConfig = CodeModelsConfig(
+      high: "antigravity:gemini-4-neon",
+      low: "opencode:opencode-go/deepseek-v4.1-flash"
+    ),
+    cleanup: CodeCleanupConfig = CodeCleanupConfig()
+  ) {
+    self.repos = repos
+    self.maxPerRun = maxPerRun
+    self.retryAfterDays = retryAfterDays
+    self.skipLabels = skipLabels
+    self.tierHighLabel = tierHighLabel
+    self.tierLowLabel = tierLowLabel
+    self.models = models
+    self.cleanup = cleanup
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case repos, models, cleanup
+    case maxPerRun = "max_per_run"
+    case retryAfterDays = "retry_after_days"
+    case skipLabels = "skip_labels"
+    case tierHighLabel = "tier_high_label"
+    case tierLowLabel = "tier_low_label"
   }
 }
 

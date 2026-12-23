@@ -6,10 +6,12 @@ export const SETTINGS_TABS = [
   "web",
   "mcp",
   "secrets",
+  "code",
   "profile-yaml",
   // Global instance (config.yaml & global.db)
   "providers",
   "notifiers",
+  "integrations",
   "server",
   "observability",
   "tokens",
@@ -61,6 +63,14 @@ export const SETTINGS_TAB_META: Record<SettingsTab, SettingsTabMeta> = {
     description: "Encrypted per-profile secret vault backend and write-only secret entries.",
     sourceFile: "profile.yaml",
   },
+  code: {
+    id: "code",
+    scope: "profile",
+    label: "Code",
+    shortLabel: "Code",
+    description: "GitHub issue orchestration, tier models, labels, and branch cleanup.",
+    sourceFile: "profile.yaml",
+  },
   "profile-yaml": {
     id: "profile-yaml",
     scope: "profile",
@@ -83,6 +93,14 @@ export const SETTINGS_TAB_META: Record<SettingsTab, SettingsTabMeta> = {
     label: "Notifiers",
     shortLabel: "Notifiers",
     description: "Native iOS APNs, Bark, and webhook notification channels shared across profiles.",
+    sourceFile: "config.yaml",
+  },
+  integrations: {
+    id: "integrations",
+    scope: "global",
+    label: "Integrations",
+    shortLabel: "Integrations",
+    description: "T3 Code worker and GitHub issue tracker credentials shared across profiles.",
     sourceFile: "config.yaml",
   },
   server: {

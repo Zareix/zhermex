@@ -30,9 +30,16 @@ Zhermex garde les secrets hors des fichiers YAML en résolvant les variables `${
 
 ## Interpolation des secrets (`${VAR_NAME}` & `${SECRET:name}`)
 
-Les champs sensibles de `config.yaml` et `profile.yaml` (`api_key`, `default_headers`, `url` des notifiers, `mcp_servers.*.{url,headers,env}`, `tools.web_*`, `profile.env`) supportent au runtime l'interpolation `${VAR_NAME}` (variables d'environnement) ainsi que `${SECRET:name}` (résolu depuis le coffre `tools.secrets` du profil : `builtin` AES-256-GCM ou `openbao` KV v2) :
+Les champs sensibles de `config.yaml` et `profile.yaml` (`api_key`, `default_headers`, `url` des notifiers, `integrations.t3_code.token`, `integrations.github.token`, `mcp_servers.*.{url,headers,env}`, `tools.web_*`, `profile.env`) supportent au runtime l'interpolation `${VAR_NAME}` (variables d'environnement, ex : `${T3CODE_TOKEN}`, `${GITHUB_TOKEN}`) ainsi que `${SECRET:name}` (résolu depuis le coffre `tools.secrets` du profil : `builtin` AES-256-GCM ou `openbao` KV v2) :
 
-```yaml title="profile.yaml"
+```yaml title="config.yaml & profile.yaml"
+integrations:
+  t3_code:
+    url: 'http://127.0.0.1:3773'
+    token: '${T3CODE_TOKEN}'
+  github:
+    token: '${GITHUB_TOKEN}'
+
 mcp_servers:
   github:
     transport: stdio

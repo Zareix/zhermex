@@ -30,9 +30,16 @@ Zhermex keeps secrets out of YAML files by resolving `${VAR_NAME}` placeholders 
 
 ## Secret interpolation (`${VAR_NAME}` & `${SECRET:name}`)
 
-Any string field in `config.yaml` or `profile.yaml` that accepts credentials — such as `providers.<name>.api_key`, `default_headers`, notifier `url`, `mcp_servers.*.{url,headers,env}`, `tools.web_*`, or `profile.env` — supports both `${VAR_NAME}` (host environment) and `${SECRET:name}` (resolved from the active profile's `tools.secrets` vault: `builtin` AES-256-GCM or `openbao` KV v2):
+Any string field in `config.yaml` or `profile.yaml` that accepts credentials — such as `providers.<name>.api_key`, `default_headers`, notifier `url`, `integrations.t3_code.token`, `integrations.github.token`, `mcp_servers.*.{url,headers,env}`, `tools.web_*`, or `profile.env` — supports both `${VAR_NAME}` (host environment, e.g. `${T3CODE_TOKEN}` and `${GITHUB_TOKEN}`) and `${SECRET:name}` (resolved from the active profile's `tools.secrets` vault: `builtin` AES-256-GCM or `openbao` KV v2):
 
-```yaml title="profile.yaml"
+```yaml title="config.yaml & profile.yaml"
+integrations:
+  t3_code:
+    url: 'http://127.0.0.1:3773'
+    token: '${T3CODE_TOKEN}'
+  github:
+    token: '${GITHUB_TOKEN}'
+
 mcp_servers:
   github:
     transport: stdio

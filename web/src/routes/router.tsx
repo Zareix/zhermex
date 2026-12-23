@@ -14,6 +14,9 @@ import { SessionPage } from "@/routes/pages/SessionPage"
 const CronsPage = lazy(() =>
   import("@/routes/pages/CronsPage").then((mod) => ({ default: mod.CronsPage })),
 )
+const CodePage = lazy(() =>
+  import("@/routes/pages/CodePage").then((mod) => ({ default: mod.CodePage })),
+)
 const MemoryPage = lazy(() =>
   import("@/routes/pages/MemoryPage").then((mod) => ({ default: mod.MemoryPage })),
 )
@@ -85,6 +88,12 @@ const cronsRoute = createRoute({
   component: withSuspense(CronsPage),
 })
 
+const codeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/code",
+  component: withSuspense(CodePage),
+})
+
 const statsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/stats",
@@ -132,6 +141,7 @@ const routeTree = rootRoute.addChildren([
   memoryRoute,
   skillsRoute,
   cronsRoute,
+  codeRoute,
   statsRoute,
   settingsRoute,
   settingsTabRoute,

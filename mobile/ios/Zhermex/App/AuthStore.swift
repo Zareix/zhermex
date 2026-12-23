@@ -17,6 +17,10 @@ final class AuthStore {
   private(set) var activeProfile: ProfileRecord?
   private(set) var profileVersion: Int = 0
   private(set) var bootError: String?
+  /// Drives the conditional `Code` tab (global integrations configured + profile repos non-empty).
+  private(set) var codeEnabled = false
+
+  private var codeEnabledTask: Task<Void, Never>?
 
   var appearanceMode: AppearanceMode {
     didSet {
@@ -57,11 +61,14 @@ final class AuthStore {
     do {
       try await hydrateSession(url: savedUrl, token: savedToken)
     } catch let error as APIClientError where error.status == 401 || error.status == 403 {
+      codeEnabledTask?.cancel()
+      codeEnabledTask = nil
       settings.clearToken()
       settings.clearAllSessionSeqs()
       user = nil
       profiles = []
       activeProfile = nil
+      codeEnabled = false
       status = .unauthenticated
     } catch {
       bootError = formatNetworkError(error)
@@ -88,6 +95,7 @@ final class AuthStore {
     bootError = nil
     profileVersion += 1
     status = .authenticated
+    scheduleCodeEnabledRefresh()
   }
 
   func loginWithToken(serverUrl rawUrl: String, token rawToken: String) async throws {
@@ -102,11 +110,37 @@ final class AuthStore {
     profileVersion += 1
   }
 
+  /// Switches instantly; the Code tab flag follows in the background so deep links and
+  /// profile pickers never wait on the network.
   func switchProfile(slug: String) async {
     guard let next = profiles.first(where: { $0.slug == slug }) else { return }
     settings.setProfileSlug(next.slug)
     activeProfile = next
     profileVersion += 1
+    scheduleCodeEnabledRefresh()
+  }
+
+  /// Re-reads `code_enabled` for the active profile. Best-effort: on failure the previous value
+  /// stays, so callers never fail (or log out) because of this flag. Await it when the result
+  /// matters (after saving Code settings); elsewhere fire and forget.
+  func refreshCodeEnabled() async {
+    codeEnabledTask?.cancel()
+    codeEnabledTask = nil
+    await performRefreshCodeEnabled()
+  }
+
+  private func scheduleCodeEnabledRefresh() {
+    codeEnabledTask?.cancel()
+    codeEnabledTask = Task { [weak self] in
+      await self?.performRefreshCodeEnabled()
+    }
+  }
+
+  private func performRefreshCodeEnabled() async {
+    let targetSlug = activeProfile?.slug
+    guard let response = try? await api.authStatus(), response.authenticated else { return }
+    guard !Task.isCancelled, status == .authenticated, activeProfile?.slug == targetSlug else { return }
+    codeEnabled = response.codeEnabled ?? false
   }
 
   func refreshProfiles() async throws {
@@ -117,11 +151,21 @@ final class AuthStore {
       (currentSlug.flatMap { slug in profileList.first(where: { $0.slug == slug }) })
       ?? profileList.first
     if let matched {
+      let switched = matched.slug != activeProfile?.slug
+      if switched {
+        settings.setProfileSlug(matched.slug)
+      }
       activeProfile = matched
+      if switched {
+        scheduleCodeEnabledRefresh()
+      }
     }
   }
 
   func logout() async {
+    codeEnabledTask?.cancel()
+    codeEnabledTask = nil
+    codeEnabled = false
     await LiveActivityManager.shared.endAll()
     await PushNotificationManager.shared.unregisterBeforeLogout()
     do {
@@ -134,6 +178,7 @@ final class AuthStore {
     user = nil
     profiles = []
     activeProfile = nil
+    codeEnabled = false
     bootError = nil
     status = .unauthenticated
   }
@@ -156,16 +201,21 @@ final class AuthStore {
     user = me.user
     profiles = profileList
     activeProfile = matched
+    // Servers predating Code orchestration omit the flag.
+    codeEnabled = me.codeEnabled ?? false
     bootError = nil
     status = .authenticated
   }
 
   private func handleUnauthorized() {
+    codeEnabledTask?.cancel()
+    codeEnabledTask = nil
     settings.clearToken()
     settings.clearAllSessionSeqs()
     user = nil
     profiles = []
     activeProfile = nil
+    codeEnabled = false
     bootError = "Your session expired. Please sign in again."
     status = .unauthenticated
   }

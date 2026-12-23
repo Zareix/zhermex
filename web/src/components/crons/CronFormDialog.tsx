@@ -54,6 +54,9 @@ interface CronFormValues {
   modelOverride: string
   command: string
   cwd: string
+  codeDryRun: boolean
+  codeNoCleanup: boolean
+  codeMaxPerRun: string
   notifyPolicy: CronNotifyPolicy
   notifierName: string
   notifyGroup: string
@@ -82,6 +85,9 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
       modelOverride: "",
       command: "",
       cwd: "",
+      codeDryRun: false,
+      codeNoCleanup: false,
+      codeMaxPerRun: "",
       notifyPolicy: "on_error",
       notifierName: "__default__",
       notifyGroup: "",
@@ -100,6 +106,12 @@ function cronToFormValues(cron: CronRecord | null): CronFormValues {
     modelOverride: cron.payload.kind === "prompt" ? (cron.payload.model_override ?? "") : "",
     command: cron.payload.kind === "script" ? cron.payload.command : "",
     cwd: cron.payload.kind === "script" ? (cron.payload.cwd ?? "") : "",
+    codeDryRun: cron.payload.kind === "code" ? Boolean(cron.payload.dry_run) : false,
+    codeNoCleanup: cron.payload.kind === "code" ? Boolean(cron.payload.no_cleanup) : false,
+    codeMaxPerRun:
+      cron.payload.kind === "code" && cron.payload.max_per_run != null
+        ? String(cron.payload.max_per_run)
+        : "",
     notifyPolicy: cron.notify_policy,
     notifierName: cron.notifier_name ?? "__default__",
     notifyGroup: cron.notify_group ?? "",
@@ -113,6 +125,15 @@ function formValuesToPayload(v: CronFormValues): CronPayload {
       kind: "script",
       command: v.command.trim(),
       cwd: v.cwd.trim() || null,
+    }
+  }
+  if (v.kind === "code") {
+    const maxPerRun = v.codeMaxPerRun.trim() === "" ? null : Number(v.codeMaxPerRun)
+    return {
+      kind: "code",
+      dry_run: v.codeDryRun,
+      no_cleanup: v.codeNoCleanup,
+      max_per_run: maxPerRun !== null && !Number.isNaN(maxPerRun) ? maxPerRun : null,
     }
   }
   return {
@@ -148,8 +169,8 @@ export function CronFormDialog({
         <ResponsiveDialogHeader>
           <ResponsiveDialogTitle>{editing ? "Edit Cron" : "New Cron"}</ResponsiveDialogTitle>
           <ResponsiveDialogDescription>
-            Schedule an autonomous agent prompt (with optional zero-token preflight) or a direct
-            shell script.
+            Schedule an autonomous agent prompt (with optional zero-token preflight), a direct shell
+            script, or a native Code issue-orchestration cycle.
           </ResponsiveDialogDescription>
         </ResponsiveDialogHeader>
 
@@ -231,6 +252,13 @@ function CronFormBody({
   const form = useForm({
     defaultValues: cronToFormValues(editing),
     onSubmit: async ({ value }) => {
+      if (value.kind === "code" && value.codeMaxPerRun.trim() !== "") {
+        const parsed = Number(value.codeMaxPerRun.trim())
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          setFormError("Max issues per run must be a positive integer.")
+          return
+        }
+      }
       setFormError(null)
       await saveMutation.mutateAsync(value)
     },
@@ -285,6 +313,7 @@ function CronFormBody({
                     <SelectContent>
                       <SelectItem value="prompt">Prompt (Agent run)</SelectItem>
                       <SelectItem value="script">Script (Shell · 0 tokens)</SelectItem>
+                      <SelectItem value="code">Code (Issues · 0 tokens)</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
@@ -411,6 +440,63 @@ function CronFormBody({
                       )}
                     </form.Field>
                   </div>
+                </>
+              ) : kind === "code" ? (
+                <>
+                  <form.Field name="codeMaxPerRun">
+                    {(field) => (
+                      <Field>
+                        <FieldLabel htmlFor="cron-code-max">
+                          Max issues per run (optional override)
+                        </FieldLabel>
+                        <Input
+                          id="cron-code-max"
+                          type="number"
+                          min={1}
+                          value={field.state.value}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          placeholder="Uses profile code.max_per_run"
+                          className="font-mono text-base md:text-sm"
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
+                  <form.Field name="codeDryRun">
+                    {(field) => (
+                      <Field orientation="horizontal" className="justify-between">
+                        <FieldContent>
+                          <FieldLabel htmlFor="cron-code-dry-run">Dry run</FieldLabel>
+                          <FieldDescription>
+                            Scan and evaluate issues without launching T3 Code threads.
+                          </FieldDescription>
+                        </FieldContent>
+                        <Switch
+                          id="cron-code-dry-run"
+                          checked={field.state.value}
+                          onCheckedChange={(checked) => field.handleChange(checked)}
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
+                  <form.Field name="codeNoCleanup">
+                    {(field) => (
+                      <Field orientation="horizontal" className="justify-between">
+                        <FieldContent>
+                          <FieldLabel htmlFor="cron-code-no-cleanup">
+                            Skip branch cleanup
+                          </FieldLabel>
+                          <FieldDescription>
+                            Do not run remote branch cleanup after launching issues.
+                          </FieldDescription>
+                        </FieldContent>
+                        <Switch
+                          id="cron-code-no-cleanup"
+                          checked={field.state.value}
+                          onCheckedChange={(checked) => field.handleChange(checked)}
+                        />
+                      </Field>
+                    )}
+                  </form.Field>
                 </>
               ) : (
                 <>
