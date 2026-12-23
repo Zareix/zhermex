@@ -8,7 +8,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use uuid::Uuid;
 use zhermex_core::code::{
-    CodeWorker, WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult,
+    CodeWorker, WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult, WorkerSkillInfo,
 };
 use zhermex_core::{Result, ZhermexError};
 
@@ -29,6 +29,7 @@ struct EnvironmentDescriptor {
 struct ProjectInfo {
     id: String,
     title: String,
+    workspace_root: Option<String>,
     deleted_at: Option<Value>,
 }
 
@@ -156,10 +157,20 @@ impl T3CodeWorker {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
+                let workspace_root = item
+                    .get("workspaceRoot")
+                    .or_else(|| item.get("workspace_root"))
+                    .or_else(|| item.get("cwd"))
+                    .or_else(|| item.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 let deleted_at = item.get("deletedAt").filter(|v| !v.is_null()).cloned();
                 Some(ProjectInfo {
                     id,
                     title,
+                    workspace_root,
                     deleted_at,
                 })
             })
@@ -167,19 +178,19 @@ impl T3CodeWorker {
         Ok(projects)
     }
 
-    async fn resolve_project_id(&self, project_name: &str) -> Result<String> {
+    async fn resolve_project(&self, project_name: &str) -> Result<ProjectInfo> {
         let projects = self.fetch_projects().await?;
         let active: Vec<&ProjectInfo> =
             projects.iter().filter(|p| p.deleted_at.is_none()).collect();
         let wanted = project_name.trim();
         if let Some(found) = active.iter().find(|p| p.title.trim() == wanted) {
-            return Ok(found.id.clone());
+            return Ok((*found).clone());
         }
         if let Some(found) = active
             .iter()
             .find(|p| p.title.trim().eq_ignore_ascii_case(wanted))
         {
-            return Ok(found.id.clone());
+            return Ok((*found).clone());
         }
         let available: Vec<&str> = active.iter().map(|p| p.title.as_str()).collect();
         let available_str = if available.is_empty() {
@@ -190,6 +201,10 @@ impl T3CodeWorker {
         Err(ZhermexError::NotFound(format!(
             "T3 project '{project_name}' not found. Available projects: {available_str}"
         )))
+    }
+
+    async fn resolve_project_id(&self, project_name: &str) -> Result<String> {
+        Ok(self.resolve_project(project_name).await?.id)
     }
 
     async fn mint_ws_ticket(&self) -> Result<String> {
@@ -576,6 +591,177 @@ impl CodeWorker for T3CodeWorker {
             thread_id,
         )
     }
+
+    async fn list_skills(
+        &self,
+        project: Option<&str>,
+        provider_instance: Option<&str>,
+    ) -> Result<Vec<WorkerSkillInfo>> {
+        let cwd = match project.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(project_name) => self.resolve_project(project_name).await?.workspace_root,
+            None => None,
+        };
+        let instance = provider_instance.map(str::trim).filter(|s| !s.is_empty());
+
+        let ticket = self.mint_ws_ticket().await?;
+        let payload = if let Some(cwd_val) = cwd.as_deref() {
+            let mut req = serde_json::Map::new();
+            if let Some(inst) = instance {
+                req.insert("instanceId".to_string(), Value::String(inst.to_string()));
+            }
+            req.insert("cwd".to_string(), Value::String(cwd_val.to_string()));
+            match self
+                .connect_and_rpc(&ticket, "server.refreshProviders", Value::Object(req))
+                .await
+            {
+                Ok(val) => val,
+                Err(_) => {
+                    let fallback_ticket = self.mint_ws_ticket().await?;
+                    self.connect_and_rpc(&fallback_ticket, "server.getConfig", json!({}))
+                        .await?
+                }
+            }
+        } else {
+            self.connect_and_rpc(&ticket, "server.getConfig", json!({}))
+                .await?
+        };
+
+        Ok(extract_skills_from_providers_payload(
+            &payload,
+            cwd.as_deref(),
+            instance,
+        ))
+    }
+}
+
+fn normalize_cwd(path: &str) -> &str {
+    let trimmed = path.trim();
+    if trimmed == "/" {
+        trimmed
+    } else {
+        trimmed.trim_end_matches('/')
+    }
+}
+
+fn provider_matches_instance(provider: &Value, wanted: &str) -> bool {
+    for key in ["instanceId", "id", "provider", "kind"] {
+        if let Some(val) = provider.get(key).and_then(Value::as_str)
+            && val.trim().eq_ignore_ascii_case(wanted)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_skills_array(value: Option<&Value>) -> Vec<WorkerSkillInfo> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Value::Object(obj) => {
+                let raw_name = obj
+                    .get("name")
+                    .or_else(|| obj.get("slug"))
+                    .or_else(|| obj.get("id"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().trim_start_matches('$'))
+                    .unwrap_or_default();
+                if raw_name.is_empty() {
+                    continue;
+                }
+                let description = obj
+                    .get("description")
+                    .or_else(|| obj.get("summary"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string();
+                out.push(WorkerSkillInfo {
+                    name: raw_name.to_string(),
+                    description,
+                });
+            }
+            Value::String(raw) => {
+                let name = raw.trim().trim_start_matches('$');
+                if !name.is_empty() {
+                    out.push(WorkerSkillInfo {
+                        name: name.to_string(),
+                        description: String::new(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_skills_from_providers_payload(
+    payload: &Value,
+    cwd: Option<&str>,
+    provider_instance: Option<&str>,
+) -> Vec<WorkerSkillInfo> {
+    let providers = payload
+        .get("providers")
+        .and_then(Value::as_array)
+        .or_else(|| payload.as_array());
+    let Some(providers) = providers else {
+        return Vec::new();
+    };
+
+    let wanted_instance = provider_instance.map(str::trim).filter(|s| !s.is_empty());
+    let wanted_cwd = cwd.map(normalize_cwd).filter(|s| !s.is_empty());
+
+    let mut deduped: std::collections::BTreeMap<String, WorkerSkillInfo> =
+        std::collections::BTreeMap::new();
+
+    for provider in providers {
+        if let Some(inst) = wanted_instance
+            && !provider_matches_instance(provider, inst)
+        {
+            continue;
+        }
+        let mut skills = Vec::new();
+        if let Some(target_cwd) = wanted_cwd
+            && let Some(snapshots) = provider.get("workspaceSnapshots").and_then(Value::as_array)
+            && let Some(snapshot) = snapshots.iter().find(|snap| {
+                snap.get("cwd")
+                    .or_else(|| snap.get("workspaceRoot"))
+                    .or_else(|| snap.get("path"))
+                    .and_then(Value::as_str)
+                    .map(normalize_cwd)
+                    .is_some_and(|c| c == target_cwd)
+            })
+        {
+            skills = parse_skills_array(snapshot.get("skills"));
+        }
+        if skills.is_empty() {
+            skills = parse_skills_array(provider.get("skills"));
+        }
+        for skill in skills {
+            let key = skill.name.to_ascii_lowercase();
+            deduped
+                .entry(key)
+                .and_modify(|existing| {
+                    if existing.description.is_empty() && !skill.description.is_empty() {
+                        existing.description = skill.description.clone();
+                    }
+                })
+                .or_insert(skill);
+        }
+    }
+
+    let mut out: Vec<WorkerSkillInfo> = deduped.into_values().collect();
+    out.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out
 }
 
 #[cfg(test)]
@@ -686,5 +872,55 @@ mod tests {
         let err = parse_exit_response(&err_frame).unwrap_err();
         assert!(err.to_string().contains("boom"));
         assert!(id_matches(Some(&json!(1)), "1"));
+    }
+
+    #[test]
+    fn extracts_skills_from_workspace_snapshot_and_provider_catalog() {
+        let payload = json!({
+            "providers": [
+                {
+                    "instanceId": "opencode",
+                    "skills": [
+                        { "name": "how-to", "description": "Global how-to" },
+                        { "name": "commit-release", "description": "Release workflow" }
+                    ],
+                    "workspaceSnapshots": [
+                        {
+                            "cwd": "/data/dev/zhermex/",
+                            "skills": [
+                                { "name": "update-deps", "description": "Update deps" },
+                                { "name": "commit-release", "description": "Workspace release" },
+                                { "name": "browser", "description": "Browser helper" }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "instanceId": "antigravity",
+                    "skills": [
+                        { "name": "swarm", "description": "Multi-agent swarm" },
+                        { "name": "commit-release", "description": "AGY release" }
+                    ]
+                }
+            ]
+        });
+
+        let ws_skills = extract_skills_from_providers_payload(
+            &payload,
+            Some("/data/dev/zhermex"),
+            Some("opencode"),
+        );
+        let ws_names: Vec<&str> = ws_skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(ws_names, vec!["browser", "commit-release", "update-deps"]);
+        assert_eq!(ws_skills[1].description, "Workspace release");
+
+        // Falls back to machine catalog when workspaceSnapshot doesn't match cwd
+        let agy_skills = extract_skills_from_providers_payload(
+            &payload,
+            Some("/data/dev/zhermex"),
+            Some("antigravity"),
+        );
+        let agy_names: Vec<&str> = agy_skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(agy_names, vec!["commit-release", "swarm"]);
     }
 }

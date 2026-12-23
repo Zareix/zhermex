@@ -5,10 +5,11 @@ use utoipa::ToSchema;
 
 use crate::error::Result;
 
-/// Resolved execution tier for a code issue.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+/// Resolved execution tier for a code issue or free thread.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeTier {
+    #[default]
     Low,
     High,
 }
@@ -202,6 +203,14 @@ pub trait CodeTracker: Send + Sync {
     async fn scan_repo(&self, repo: &str) -> Result<TrackedRepoSnapshot>;
 }
 
+/// A skill loaded by a `CodeWorker` provider (used for `$skill` mentions).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct WorkerSkillInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 /// Generic interface for an external coding agent worker (e.g. T3 Code).
 #[async_trait]
 pub trait CodeWorker: Send + Sync {
@@ -216,6 +225,15 @@ pub trait CodeWorker: Send + Sync {
 
     /// Builds a clickable web URL for a previously persisted worker thread.
     fn build_session_url(&self, environment_id: &str, thread_id: &str) -> Option<String>;
+
+    /// Lists skills exposed by the worker for an optional project and provider instance.
+    async fn list_skills(
+        &self,
+        _project: Option<&str>,
+        _provider_instance: Option<&str>,
+    ) -> Result<Vec<WorkerSkillInfo>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Merged live issue + SQLite launch history view returned by scan / API / UI.
@@ -277,4 +295,44 @@ pub struct CodeCycleReport {
     pub remaining_eligible: Vec<EvaluatedIssue>,
     pub repo_errors: Vec<String>,
     pub markdown: String,
+}
+
+/// Outcome of launching (or simulating in dry-run) a free coding thread.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct CodeThreadLaunchOutcome {
+    pub id: Option<String>,
+    pub repo: String,
+    pub t3_project: String,
+    pub title: String,
+    pub prompt: String,
+    pub tier: CodeTier,
+    pub model: String,
+    pub base_ref: String,
+    pub dry_run: bool,
+    pub status: String,
+    pub environment_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub thread_url: Option<String>,
+    pub error: Option<String>,
+    pub launched_at: Option<String>,
+}
+
+/// Persisted free coding thread launch entry enriched with its worker URL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct CodeThreadLaunch {
+    pub id: String,
+    pub repo: String,
+    pub t3_project: String,
+    pub title: String,
+    pub prompt: String,
+    pub status: String,
+    pub tier: CodeTier,
+    pub model: String,
+    pub base_ref: String,
+    pub environment_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub thread_url: Option<String>,
+    pub error: Option<String>,
+    pub launched_at: String,
+    pub updated_at: String,
 }

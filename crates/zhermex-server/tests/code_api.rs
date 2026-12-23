@@ -8,9 +8,10 @@ use tower::ServiceExt;
 use zhermex_core::code::{
     CodeTracker, CodeWorker, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot,
     TrackerConnectionStatus, WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult,
+    WorkerSkillInfo,
 };
 use zhermex_core::config::CodeRepoConfig;
-use zhermex_core::{HomeLayout, Result};
+use zhermex_core::{HomeLayout, Result, ZhermexError};
 use zhermex_server::{AppState, build_router};
 
 struct FakeTracker {
@@ -40,6 +41,7 @@ impl CodeTracker for FakeTracker {
 
 struct FakeWorker {
     launched: Arc<Mutex<Vec<WorkerLaunchRequest>>>,
+    skills: Arc<Mutex<std::result::Result<Vec<WorkerSkillInfo>, String>>>,
 }
 
 #[async_trait]
@@ -71,6 +73,17 @@ impl CodeWorker for FakeWorker {
         Some(format!(
             "https://app.t3.codes/threads/{environment_id}/{thread_id}"
         ))
+    }
+
+    async fn list_skills(
+        &self,
+        _project: Option<&str>,
+        _provider_instance: Option<&str>,
+    ) -> Result<Vec<WorkerSkillInfo>> {
+        match self.skills.lock().unwrap().clone() {
+            Ok(list) => Ok(list),
+            Err(msg) => Err(ZhermexError::Tool(msg)),
+        }
     }
 }
 
@@ -120,8 +133,19 @@ async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
             open_prs: vec![],
         },
     });
+    let skills = Arc::new(Mutex::new(Ok(vec![
+        WorkerSkillInfo {
+            name: "commit-release".to_string(),
+            description: "Commit, bump version and release".to_string(),
+        },
+        WorkerSkillInfo {
+            name: "update-deps".to_string(),
+            description: "Update workspace dependencies".to_string(),
+        },
+    ])));
     let worker = Arc::new(FakeWorker {
         launched: launched.clone(),
+        skills: skills.clone(),
     });
 
     let state = AppState::init(home.clone())
@@ -450,4 +474,161 @@ async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // POST /api/v1/code/threads on unconfigured repo -> 400 Bad Request, no launch
+    let launches_before = launched.lock().unwrap().len();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/code/threads")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"repo":"Zareix/unknown","title":"Nope","prompt":"hello"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(launched.lock().unwrap().len(), launches_before);
+
+    // POST /api/v1/code/threads with dry_run=true -> returns assembled prompt, no worker call, no DB row
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/code/threads")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"repo":"Zareix/zhermex","title":"Release 1.18.0","prompt":"prépare la release 1.18.0","skills":["commit-release"],"dry_run":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let dry_thread: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dry_thread["status"], "dry_run");
+    assert_eq!(dry_thread["t3_project"], "zhermex");
+    assert_eq!(
+        dry_thread["prompt"],
+        "$commit-release prépare la release 1.18.0"
+    );
+    assert!(dry_thread["id"].is_null());
+    assert_eq!(launched.lock().unwrap().len(), launches_before);
+
+    // POST /api/v1/code/threads live -> creates thread, preserves $skill verbatim, persists
+    let res = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/code/threads")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"repo":"Zareix/zhermex","title":"Release 1.18.0","prompt":"$commit-release prépare la release 1.18.0"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let live_thread: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(live_thread["status"], "launched");
+    assert_eq!(live_thread["thread_id"], "thr-99");
+    assert_eq!(
+        live_thread["thread_url"],
+        "https://app.t3.codes/threads/env-42/thr-99"
+    );
+    assert_eq!(
+        live_thread["prompt"],
+        "$commit-release prépare la release 1.18.0"
+    );
+    assert_eq!(launched.lock().unwrap().len(), launches_before + 1);
+    assert_eq!(
+        launched.lock().unwrap().last().unwrap().prompt,
+        "$commit-release prépare la release 1.18.0"
+    );
+    assert_eq!(
+        launched.lock().unwrap().last().unwrap().base_ref,
+        "origin/main"
+    );
+
+    // GET /api/v1/code/threads?repo=Zareix/zhermex -> returns persisted thread with URL
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/code/threads?repo=Zareix/zhermex")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let threads_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let threads_arr = threads_json.as_array().unwrap();
+    assert_eq!(threads_arr.len(), 1);
+    assert_eq!(threads_arr[0]["title"], "Release 1.18.0");
+    assert_eq!(
+        threads_arr[0]["thread_url"],
+        "https://app.t3.codes/threads/env-42/thr-99"
+    );
+
+    // GET /api/v1/code/skills?repo=Zareix/zhermex -> returns skills list
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/code/skills?repo=Zareix/zhermex&tier=low")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let skills_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(skills_json.as_array().unwrap().len(), 2);
+    assert_eq!(skills_json[0]["name"], "commit-release");
+
+    // GET /api/v1/code/skills degrades gracefully to [] when worker errors
+    *skills.lock().unwrap() = Err("T3 unreachable".to_string());
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/code/skills?repo=Zareix/zhermex")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let degraded_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(degraded_json, serde_json::json!([]));
 }

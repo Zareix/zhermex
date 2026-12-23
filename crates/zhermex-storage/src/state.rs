@@ -513,6 +513,26 @@ impl ProfileStore {
 
             CREATE INDEX IF NOT EXISTS idx_code_issue_launches_repo
                 ON code_issue_launches(repo, issue_number);
+
+            CREATE TABLE IF NOT EXISTS code_thread_launches (
+                id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL,
+                t3_project TEXT NOT NULL,
+                title TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                status TEXT NOT NULL,
+                tier TEXT NOT NULL,
+                model TEXT NOT NULL,
+                base_ref TEXT NOT NULL,
+                environment_id TEXT,
+                thread_id TEXT,
+                error TEXT,
+                launched_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_code_thread_launches_repo
+                ON code_thread_launches(repo, launched_at DESC);
             "#,
         )
         .map_err(|e| ZhermexError::Storage(format!("state.db migration failed: {e}")))?;

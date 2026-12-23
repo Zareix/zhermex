@@ -4,7 +4,7 @@ description: Native 0-token orchestration of GitHub issues and T3 Code coding th
 icon: GitPullRequest
 ---
 
-Zhermex includes a native **Code Orchestration** pipeline (`CodeEngine`) that scans your GitHub repositories via native GraphQL/REST (`GitHubCodeTracker`, zero `gh` CLI dependency), evaluates open issues, launches coding threads on **T3 Code** (`T3CodeWorker`), and persists launch history in SQLite (`code_issue_launches`).
+Zhermex includes a native **Code Orchestration** pipeline (`CodeEngine`) that scans your GitHub repositories via native GraphQL/REST (`GitHubCodeTracker`, zero `gh` CLI dependency), evaluates open issues, launches coding threads (issue-bound or standalone) on **T3 Code** (`T3CodeWorker`), and persists launch history in SQLite (`code_issue_launches` and `code_thread_launches`).
 
 The same `CodeEngine` powers **`CronKind::Code`**, the **`zhermex code`** CLI, the **`code_issues`** agent tool, the **`/api/v1/code/*`** REST API, the **`/code`** webapp view, and the conditional **`Code`** iOS tab.
 
@@ -74,9 +74,18 @@ You can launch any single issue manually from the `/code` UI, the iOS **Code** t
 - **Dry run**: simulate the launch without creating a T3 Code thread or recording a launch row (available via CLI, `code_issues`, and `POST /api/v1/code/launch`).
 - **Open PR confirmation**: if the issue already has an open PR, `POST /api/v1/code/launch` returns `409 Conflict` unless `force: true` is passed (prompting for explicit confirmation in the Webapp and iOS UIs).
 
+## Standalone Threads (`New thread`), `$skill` Mentions & Skill Listing
+
+Beyond GitHub issues, you can launch a free T3 Code thread directly on any repository listed in `code.repos` (for releases, dependency updates, refactoring, or ad-hoc code questions) from the `/code` **New thread** dialog, the iOS **Code** tab (`+` **New Thread** sheet), or `POST /api/v1/code/threads`:
+
+- **Worktree execution**: resolves `t3_project` from `code.repos` (returning `400 Bad Request` if the repository is not configured), selects `models.low` (default) or `models.high`, and launches a `worktree` (`origin/main` or configured `base_ref`) + `full-access` T3 Code thread. Launches are persisted in `code_thread_launches` and shown in the **Launched threads** section on `/code` (`GET /api/v1/code/threads?repo=...`).
+- **Dry run**: pass `dry_run: true` (or check **Dry run** in the dialog) to inspect the resolved project, model, base ref, and assembled prompt without calling T3 Code or writing to SQLite.
+- **`$skill` mentions**: T3 Code parses `$skill-name` tokens natively in the initial message (`SKILL_MENTION_PATTERN`), validates them against the provider's loaded skills, and forwards them to the provider. Zhermex sends your prompt verbatim without reformatting it; you can also pass an optional `skills: ["commit-release"]` array on `POST /api/v1/code/threads` to prepend missing `$slug` mentions automatically.
+- **Loaded T3 skills autocomplete (`GET /api/v1/code/skills?repo=&tier=`)**: queries T3 Code over Effect WebSocket RPC (`server.refreshProviders` on the project workspace `cwd`, with `server.getConfig` fallback) to return `[{ name, description }]` for the active provider. Typing `$` in the **New thread** prompt opens inline autocomplete suggestions and inserts `$slug ` on selection. If T3 Code is unreachable, the endpoint degrades gracefully to an empty list and the prompt textarea remains usable without errors.
+
 ## Daily Cron, CLI, Agent Tool & UI Surfaces
 
 - **Daily `CronKind::Code` workflow**: schedule a `kind: "code"` cron (e.g. `0 9 * * *`) with optional `dry_run` and `max_per_run` overrides. It runs **in-process with 0 LLM tokens** (`tracing`-only diagnostics), opens a simplified cron session when actions occur, and stays silent under `on_output` when there is nothing to launch.
 - **CLI**: `zhermex code` exposes the same `CodeEngine` operations directly from the terminal (including `--dry-run` on manual launches).
 - **Agent tool (`code_issues`)**: lets the conversational agent inspect issues (`list`), run a cycle (`run`), or launch a specific issue (`launch`, with optional `dry_run`).
-- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Manual-launch `dry_run` is available via CLI, agent tool, and REST API. Both UI surfaces remain visible as long as at least one of the user's profiles is `code_enabled` (opening `/code` or selecting the `Code` tab from an incompatible profile automatically switches to a compatible profile), and are hidden only when no profile is compatible.
+- **Webapp (`/code`) & iOS (`Code` tab)**: dedicated views supporting live scan, active/ignored filtering, manual single-issue launch (with tier override and open-PR confirmation) with clickable T3 Code thread links, standalone thread creation (`New thread` with `$skill` autocomplete/quick-insert, dry-run preview, and **Launched threads** history on both Webapp and iOS), and running an automatic cycle (`Run auto`; iOS also offers Dry Run vs Live). Manual-launch `dry_run` is available via CLI, agent tool, and REST API. Both UI surfaces remain visible as long as at least one of the user's profiles is `code_enabled` (opening `/code` or selecting the `Code` tab from an incompatible profile automatically switches to a compatible profile), and are hidden only when no profile is compatible.

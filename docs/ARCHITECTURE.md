@@ -306,13 +306,18 @@ pub trait CodeWorker: Send + Sync {
     async fn test_connection(&self) -> Result<WorkerConnectionStatus>;
     async fn launch_issue(&self, req: &WorkerLaunchRequest) -> Result<WorkerLaunchResult>;
     fn build_session_url(&self, environment_id: &str, thread_id: &str) -> Option<String>;
+    async fn list_skills(
+        &self,
+        _project: Option<&str>,
+        _provider_instance: Option<&str>,
+    ) -> Result<Vec<WorkerSkillInfo>>;
 }
 ```
 
 ### Orchestration Code native (`CodeEngine`)
 - **`CodeTracker`** : implémenté par `GitHubCodeTracker` via `reqwest` natif (GraphQL + REST GitHub, zéro dépendance `gh` CLI).
-- **`CodeWorker`** : implémenté par `T3CodeWorker` (HTTP descriptor/projects/ws-ticket + Effect RPC WebSocket v2 via `tokio-tungstenite`).
-- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
+- **`CodeWorker`** : implémenté par `T3CodeWorker` (HTTP descriptor/projects/ws-ticket + Effect RPC WebSocket v2 via `tokio-tungstenite`, y compris `server.refreshProviders` / `server.getConfig` pour lister les skills chargées).
+- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue`, `launch_thread`, `list_thread_launches`, `list_skills` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
 - **`CronKind::Code`** : s'exécute in-process à 0 token LLM avec diagnostics via `tracing` uniquement, ouvre une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer.
 
 ---
@@ -357,6 +362,7 @@ pub trait CodeWorker: Send + Sync {
 - **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script` | `code`), `payload_json`, `notify_policy`, `notifier_name`, `notify_group`, `hide_from_sessions`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
 - **`code_issue_launches`** : `id`, `repo`, `issue_number`, `issue_title`, `issue_url`, `status`, `tier`, `model`, `t3_project`, `environment_id`, `thread_id`, `error`, `launched_at`, `last_human_comment_at`, `launch_count`, `updated_at` (`UNIQUE(repo, issue_number)` — historique de lancement et persistance `environment_id` + `thread_id` + `launch_count`, sans snapshot complet des issues).
+- **`code_thread_launches`** : `id`, `repo`, `t3_project`, `title`, `prompt`, `status`, `tier`, `model`, `base_ref`, `environment_id`, `thread_id`, `error`, `launched_at`, `updated_at` (historique des threads T3 libres lancés hors issue GitHub).
 - **`secrets`** : `name`, `description`, `nonce`, `ciphertext`, `created_at`, `updated_at` (coffre AEAD `AES-256-GCM` intégré lorsque `tools.secrets.provider: builtin`, chiffré par `ZHERMEX_SECRETS_KEY` avec AAD lié au nom ; ou délégué à OpenBao KV v2 via `SecretProvider`).
 - **`content_revisions`** : `id`, `kind` (`memory` | `skill`), `target` (cible mémoire ou slug complet de skill), `action` (`created` | `updated` | `deleted` | `restored`), `actor` (`api` | `tool` | `restore`), `source` (`manual` | `requested` | `proactive` | `restore`), `session_id`, `run_id`, `snapshot_json` (fichiers encodés base64, y compris fichiers annexes et contenu supprimé), `size_bytes`, `files_count`, `created_at`. Rétention intégrée : les 50 révisions les plus récentes par `(kind, target)` sont conservées. Remplace l'ancien dossier plat `skills/.backups/`.
 
@@ -396,7 +402,7 @@ pub trait CodeWorker: Send + Sync {
 - **Skills** : `GET /api/v1/skills` · `GET /api/v1/skills/{name}` · `PUT /api/v1/skills/{name}` · `DELETE /api/v1/skills/{name}`
 - **Versioning mémoire & skills** : `GET /api/v1/revisions?kind=...&target=...` · `GET /api/v1/revision-targets?kind=...` · `GET /api/v1/revisions/{id}` · `GET /api/v1/revisions/{id}/diff` · `POST /api/v1/revisions/{id}/restore` (restauration non destructive : crée une nouvelle révision `restored`)
 - **Crons** : `GET /api/v1/crons` · `POST /api/v1/crons` · `PATCH /api/v1/crons/{id}` · `DELETE /api/v1/crons/{id}` · `POST /api/v1/crons/{id}/run` · `GET /api/v1/crons/{id}/runs`
-- **Code** : `GET /api/v1/code/issues?repo=...` · `POST /api/v1/code/launch` · `POST /api/v1/code/run` · `POST /api/v1/code/test` (visibilité pilotée par `code_enabled_by_profile` sur `/auth/status` et `/auth/me` — affichée tant qu'au moins un profil est compatible, avec auto-switch vers un profil compatible à l'ouverture ; `code_enabled` reste exposé pour le profil actif et `/config`)
+- **Code** : `GET /api/v1/code/issues?repo=...` · `POST /api/v1/code/launch` · `POST /api/v1/code/threads` · `GET /api/v1/code/threads?repo=...` · `GET /api/v1/code/skills?repo=...&tier=...` · `POST /api/v1/code/run` · `POST /api/v1/code/test` (visibilité pilotée par `code_enabled_by_profile` sur `/auth/status` et `/auth/me` — affichée tant qu'au moins un profil est compatible, avec auto-switch vers un profil compatible à l'ouverture ; `code_enabled` reste exposé pour le profil actif et `/config`)
 - **Config, Notifs & MCP** : `GET /api/v1/config` · `PUT /api/v1/config` · `POST /api/v1/notify/test` · `GET/POST /api/v1/devices/apns` · `DELETE /api/v1/devices/apns/{token}` · `GET /api/v1/mcp/status` · `POST /api/v1/mcp/reload`
 
 ---
@@ -407,6 +413,6 @@ pub trait CodeWorker: Send + Sync {
 - **Stack** : Vite + React 19 + TypeScript + TanStack Router + TanStack Query + Tailwind CSS v4 + shadcn/ui.
 - **Authentification** : page Login (et Setup initial si 0 utilisateur) utilisant les cookies `HttpOnly`, transparente sur les reconnexions SSE.
 - **Vues** : Chat temps réel (streaming markdown via `streamdown`, coloration Shiki, diagrammes Mermaid via `pele`, formules LaTeX inline/bloc via `@streamdown/math` + `katex`, thinking replié par défaut et absorbé comme step du groupe de tool calls live courant, groupe de tool calls replié par défaut via `Trace`, avatar du profil + chrono écoulé affichés en continu pendant tout le run — thinking, outils et streaming texte — sans doublon à la bascule live → commité, puis durée finale en footer, cancel, images), **vue simplifiée centrée plein écran pour les sessions cron** (`prompt`, `script` & `code` produisant une sortie ou échouant, avec bascule discrète vers le thread complet), écran dédié `/code` (visible tant qu'au moins un profil est `code_enabled`, avec bascule automatique vers un profil compatible à l'ouverture), Recherche FTS5, Éditeur Mémoire/Soul avec historique de versions (diff + restauration), Skills avec historique et récupération des skills supprimés, Crons (logs & Run now), Config & Statut MCP. Changer de profil via le sélecteur conserve la route courante (plus de redirection forcée vers `/`).
-- **Client iOS (`mobile/`)** : App SwiftUI native iOS 26+ (`ZhermexCore` SPM + `MarkdownParser` streaming), avec onglet conditionnel `Code` (4e onglet, visible tant qu'au moins un profil est `code_enabled` avec auto-switch vers un profil compatible à la sélection), rendu offline des diagrammes Mermaid (`pele`) et des formules LaTeX inline & bloc (`katex` + polices `.woff2` embarquées) via `WKWebView` dans `MermaidDiagramView` et `MathContentView` (ressources générées via `bun mobile/scripts/build-renderers.mjs`).
+- **Client iOS (`mobile/`)** : App SwiftUI native iOS 26+ (`ZhermexCore` SPM + `MarkdownParser` streaming), avec onglet conditionnel `Code` (4e onglet, visible tant qu'au moins un profil est `code_enabled` avec auto-switch vers un profil compatible à la sélection : issues GitHub, lancement de threads libres `New Thread` avec mentions `$skill` et aperçu `dry-run`, et historique `Launched Threads`), rendu offline des diagrammes Mermaid (`pele`) et des formules LaTeX inline & bloc (`katex` + polices `.woff2` embarquées) via `WKWebView` dans `MermaidDiagramView` et `MathContentView` (ressources générées via `bun mobile/scripts/build-renderers.mjs`).
 - **Préférences UI locales** : le thème 3 modes et l'affichage des sessions cron sont persistés côté client dans `localStorage` ; l'avatar du **New chat** est toujours interactif (survol/clic via `bot-avatars`), tandis que les autres avatars (`ProfileBotAvatar` 14–24 px / sidebar) restent non interactifs et sans saut spontané.
 - **Embed** : `bun run build` produit `web/dist`, embarqué dans `zhermex` via `rust-embed` avec SPA fallback sur `index.html`. En dev, `just dev` lance le serveur Rust + Vite HMR avec proxy `/api`.

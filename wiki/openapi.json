@@ -475,6 +475,49 @@
         }
       }
     },
+    "/api/v1/code/skills": {
+      "get": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "list_code_skills",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "Optional repository (owner/name) to query project-scoped T3 skills",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tier",
+            "in": "query",
+            "description": "Execution tier used to pick the active T3 provider (defaults to low)",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CodeTier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkerSkillInfo"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/code/test": {
       "post": {
         "tags": [
@@ -498,6 +541,98 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CodeTestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/code/threads": {
+      "get": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "list_code_threads",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "Optional repository filter (owner/name)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum entries to return (default 50, max 200)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CodeThreadLaunch"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "crate::code"
+        ],
+        "operationId": "launch_code_thread",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeThreadLaunchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeThreadLaunchOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -3105,9 +3240,202 @@
           }
         }
       },
+      "CodeThreadLaunch": {
+        "type": "object",
+        "description": "Persisted free coding thread launch entry enriched with its worker URL.",
+        "required": [
+          "id",
+          "repo",
+          "t3_project",
+          "title",
+          "prompt",
+          "status",
+          "tier",
+          "model",
+          "base_ref",
+          "launched_at",
+          "updated_at"
+        ],
+        "properties": {
+          "base_ref": {
+            "type": "string"
+          },
+          "environment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "launched_at": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "t3_project": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "$ref": "#/components/schemas/CodeTier"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "CodeThreadLaunchOutcome": {
+        "type": "object",
+        "description": "Outcome of launching (or simulating in dry-run) a free coding thread.",
+        "required": [
+          "repo",
+          "t3_project",
+          "title",
+          "prompt",
+          "tier",
+          "model",
+          "base_ref",
+          "dry_run",
+          "status"
+        ],
+        "properties": {
+          "base_ref": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "environment_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "launched_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "t3_project": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "$ref": "#/components/schemas/CodeTier"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CodeThreadLaunchRequest": {
+        "type": "object",
+        "required": [
+          "repo",
+          "title",
+          "prompt"
+        ],
+        "properties": {
+          "base_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tier": {
+            "$ref": "#/components/schemas/CodeTier"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "CodeTier": {
         "type": "string",
-        "description": "Resolved execution tier for a code issue.",
+        "description": "Resolved execution tier for a code issue or free thread.",
         "enum": [
           "low",
           "high"
@@ -7919,6 +8247,21 @@
           },
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "WorkerSkillInfo": {
+        "type": "object",
+        "description": "A skill loaded by a `CodeWorker` provider (used for `$skill` mentions).",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       }

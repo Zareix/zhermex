@@ -262,4 +262,98 @@ struct CodeModelsTests {
     #expect(global.objectValue?.keys.sorted() == ["global", "scope"])
     #expect(global.objectValue?["global"] == document)
   }
+
+  @Test("Free thread request encoding and outcome/list/skill decoding")
+  func freeThreadModelsAndSkills() throws {
+    let minimal = try encode(
+      CodeThreadLaunchRequest(
+        repo: "Zareix/zhermex",
+        title: "Release 1.18.0",
+        prompt: "$commit-release prépare la release 1.18.0"
+      )
+    )
+    #expect(
+      minimal
+        == .object([
+          "repo": .string("Zareix/zhermex"),
+          "title": .string("Release 1.18.0"),
+          "prompt": .string("$commit-release prépare la release 1.18.0"),
+          "tier": .string("low"),
+          "dry_run": .bool(false)
+        ])
+    )
+
+    let withSkills = try encode(
+      CodeThreadLaunchRequest(
+        repo: "Zareix/zhermex",
+        title: "Release",
+        prompt: "go",
+        tier: .high,
+        baseRef: "origin/main",
+        skills: ["commit-release"],
+        dryRun: true
+      )
+    )
+    #expect(withSkills.objectValue?["tier"] == .string("high"))
+    #expect(withSkills.objectValue?["base_ref"] == .string("origin/main"))
+    #expect(withSkills.objectValue?["skills"] == .array([.string("commit-release")]))
+    #expect(withSkills.objectValue?["dry_run"] == .bool(true))
+
+    let outcome = try decode(
+      CodeThreadLaunchOutcome.self,
+      """
+      {
+        "id": "th-1", "repo": "Zareix/zhermex", "t3_project": "zhermex", "title": "Release 1.18.0",
+        "prompt": "$commit-release prépare la release 1.18.0", "tier": "low",
+        "model": "opencode:opencode-go/deepseek-v4.1-flash", "base_ref": "origin/main",
+        "dry_run": false, "status": "launched", "environment_id": "env-1", "thread_id": "thr-1",
+        "thread_url": "https://app.t3.codes/threads/env-1/thr-1", "error": null,
+        "launched_at": "2026-12-23T22:00:00Z"
+      }
+      """
+    )
+    #expect(outcome.status == "launched")
+    #expect(outcome.threadUrl == "https://app.t3.codes/threads/env-1/thr-1")
+
+    let thread = try decode(
+      CodeThreadLaunch.self,
+      """
+      {
+        "id": "th-1", "repo": "Zareix/zhermex", "t3_project": "zhermex", "title": "Release 1.18.0",
+        "prompt": "$commit-release", "status": "launched", "tier": "high",
+        "model": "antigravity:gemini-4-neon", "base_ref": "origin/main", "environment_id": "env-1",
+        "thread_id": "thr-1", "thread_url": "https://app.t3.codes/threads/env-1/thr-1", "error": null,
+        "launched_at": "2026-12-23T22:00:00Z", "updated_at": "2026-12-23T22:00:00Z"
+      }
+      """
+    )
+    #expect(thread.id == "th-1")
+    #expect(thread.tier == .high)
+
+    let skills = try decode(
+      [WorkerSkillInfo].self,
+      #"[{"name": "commit-release", "description": "Release workflow"}, {"name": "how-to"}]"#
+    )
+    #expect(skills.count == 2)
+    #expect(skills[0].id == "commit-release")
+    #expect(skills[1].description.isEmpty)
+  }
+
+  @Test("Skill mention detection and insertion preserves existing prompt text")
+  func skillMentionHelper() {
+    #expect(CodeSkillMention.findTrailingMention(in: "$co")?.query == "co")
+    #expect(CodeSkillMention.findTrailingMention(in: "run $")?.query == "")
+    #expect(CodeSkillMention.findTrailingMention(in: "foo$bar") == nil)
+    #expect(CodeSkillMention.findTrailingMention(in: "hello") == nil)
+
+    #expect(CodeSkillMention.apply(skillName: "commit-release", to: "$co") == "$commit-release ")
+    #expect(
+      CodeSkillMention.apply(skillName: "update-deps", to: "please run $up") == "please run $update-deps "
+    )
+    #expect(CodeSkillMention.apply(skillName: "commit-release", to: "") == "$commit-release ")
+    #expect(
+      CodeSkillMention.apply(skillName: "commit-release", to: "prepare release")
+        == "prepare release $commit-release "
+    )
+  }
 }

@@ -47,6 +47,43 @@ pub struct UpsertCodeLaunchInput {
     pub last_human_comment_at: Option<String>,
 }
 
+/// Persisted launch history row for a free coding thread (`code_thread_launches`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct CodeThreadLaunchRecord {
+    pub id: String,
+    pub repo: String,
+    pub t3_project: String,
+    pub title: String,
+    pub prompt: String,
+    /// `"launched"` or `"failed"`.
+    pub status: String,
+    /// `"low"` or `"high"`.
+    pub tier: String,
+    pub model: String,
+    pub base_ref: String,
+    pub environment_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub error: Option<String>,
+    pub launched_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InsertCodeThreadLaunchInput {
+    pub repo: String,
+    pub t3_project: String,
+    pub title: String,
+    pub prompt: String,
+    pub status: String,
+    pub tier: String,
+    pub model: String,
+    pub base_ref: String,
+    pub environment_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub error: Option<String>,
+    pub launched_at: Option<String>,
+}
+
 impl ProfileStore {
     pub fn list_code_issue_launches(
         &self,
@@ -167,6 +204,123 @@ impl ProfileStore {
         self.get_code_issue_launch(&input.repo, input.issue_number)?
             .ok_or_else(|| ZhermexError::Storage("failed to reload code issue launch".to_string()))
     }
+
+    /// Inserts a new free coding thread launch entry into `code_thread_launches`.
+    pub fn insert_code_thread_launch(
+        &self,
+        input: InsertCodeThreadLaunchInput,
+    ) -> Result<CodeThreadLaunchRecord> {
+        let now = Utc::now().to_rfc3339();
+        let launched_at = input.launched_at.unwrap_or_else(|| now.clone());
+        let id = Uuid::now_v7().to_string();
+
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "INSERT INTO code_thread_launches (
+                id, repo, t3_project, title, prompt, status, tier, model,
+                base_ref, environment_id, thread_id, error, launched_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                id,
+                input.repo,
+                input.t3_project,
+                input.title,
+                input.prompt,
+                input.status,
+                input.tier,
+                input.model,
+                input.base_ref,
+                input.environment_id,
+                input.thread_id,
+                input.error,
+                launched_at,
+                now,
+            ],
+        )
+        .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+
+        Ok(CodeThreadLaunchRecord {
+            id,
+            repo: input.repo,
+            t3_project: input.t3_project,
+            title: input.title,
+            prompt: input.prompt,
+            status: input.status,
+            tier: input.tier,
+            model: input.model,
+            base_ref: input.base_ref,
+            environment_id: input.environment_id,
+            thread_id: input.thread_id,
+            error: input.error,
+            launched_at,
+            updated_at: now,
+        })
+    }
+
+    /// Lists persisted free coding thread launches, most recent first.
+    pub fn list_code_thread_launches(
+        &self,
+        repo: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<CodeThreadLaunchRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let limit = limit.unwrap_or(50).clamp(1, 200) as i64;
+        let mut out = Vec::new();
+        if let Some(repo_filter) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, repo, t3_project, title, prompt, status, tier, model,
+                            base_ref, environment_id, thread_id, error, launched_at, updated_at
+                     FROM code_thread_launches
+                     WHERE LOWER(repo) = LOWER(?1)
+                     ORDER BY launched_at DESC, id DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![repo_filter, limit], map_thread_launch_row)
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            for row in rows {
+                out.push(row.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, repo, t3_project, title, prompt, status, tier, model,
+                            base_ref, environment_id, thread_id, error, launched_at, updated_at
+                     FROM code_thread_launches
+                     ORDER BY launched_at DESC, id DESC
+                     LIMIT ?1",
+                )
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            let rows = stmt
+                .query_map(params![limit], map_thread_launch_row)
+                .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+            for row in rows {
+                out.push(row.map_err(|e| ZhermexError::Storage(e.to_string()))?);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn map_thread_launch_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeThreadLaunchRecord> {
+    Ok(CodeThreadLaunchRecord {
+        id: row.get(0)?,
+        repo: row.get(1)?,
+        t3_project: row.get(2)?,
+        title: row.get(3)?,
+        prompt: row.get(4)?,
+        status: row.get(5)?,
+        tier: row.get(6)?,
+        model: row.get(7)?,
+        base_ref: row.get(8)?,
+        environment_id: row.get(9)?,
+        thread_id: row.get(10)?,
+        error: row.get(11)?,
+        launched_at: row.get(12)?,
+        updated_at: row.get(13)?,
+    })
 }
 
 fn map_launch_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CodeIssueLaunchRecord> {
@@ -255,6 +409,60 @@ mod tests {
                 .unwrap()
                 .len(),
             0
+        );
+    }
+
+    #[test]
+    fn inserts_and_lists_code_thread_launches() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+
+        let first = store
+            .insert_code_thread_launch(InsertCodeThreadLaunchInput {
+                repo: "Zareix/zhermex".to_string(),
+                t3_project: "zhermex".to_string(),
+                title: "Prepare release 1.18.0".to_string(),
+                prompt: "$commit-release prépare la release 1.18.0".to_string(),
+                status: "launched".to_string(),
+                tier: "low".to_string(),
+                model: "opencode:opencode-go/deepseek-v4.1-flash".to_string(),
+                base_ref: "origin/main".to_string(),
+                environment_id: Some("env-1".to_string()),
+                thread_id: Some("thr-1".to_string()),
+                error: None,
+                launched_at: Some("2026-12-23T09:00:00Z".to_string()),
+            })
+            .unwrap();
+        let second = store
+            .insert_code_thread_launch(InsertCodeThreadLaunchInput {
+                repo: "Zareix/other".to_string(),
+                t3_project: "other".to_string(),
+                title: "Update deps".to_string(),
+                prompt: "$update-deps".to_string(),
+                status: "failed".to_string(),
+                tier: "high".to_string(),
+                model: "antigravity:gemini-4-neon".to_string(),
+                base_ref: "origin/main".to_string(),
+                environment_id: None,
+                thread_id: None,
+                error: Some("T3 unreachable".to_string()),
+                launched_at: Some("2026-12-23T10:00:00Z".to_string()),
+            })
+            .unwrap();
+
+        let all = store.list_code_thread_launches(None, None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, second.id);
+        assert_eq!(all[1].id, first.id);
+
+        let filtered = store
+            .list_code_thread_launches(Some("zareix/zhermex"), None)
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, first.id);
+        assert_eq!(
+            filtered[0].prompt,
+            "$commit-release prépare la release 1.18.0"
         );
     }
 }
