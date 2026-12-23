@@ -19,7 +19,6 @@ import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { type ConfigResponse, type ProfileConfig } from "@/lib/api"
-import { useNewChatAvatarInteractive } from "@/lib/preferences"
 
 export interface EnvRow {
   key: string
@@ -128,7 +127,6 @@ export function ProfileSettingsForm({
   onSave: (profile: ProfileConfig) => Promise<void>
   isSaving: boolean
 }) {
-  const [avatarInteractive, setAvatarInteractive] = useNewChatAvatarInteractive()
   const form = useForm({
     defaultValues: profileToFormValues(data.profile),
     onSubmit: async ({ value }) => {
@@ -156,33 +154,6 @@ export function ProfileSettingsForm({
       }}
       className="space-y-4"
     >
-      {/* Web interface preference (client-side only) */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Web interface</CardTitle>
-          <CardDescription>
-            Browser-local display preference (not saved to profile.yaml).
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Field orientation="horizontal" className="justify-between">
-            <FieldContent>
-              <FieldLabel htmlFor="newchat-avatar-interactive">
-                Interactive New chat avatar
-              </FieldLabel>
-              <FieldHint>
-                Lets the large avatar follow the pointer and jump/turn when clicked.
-              </FieldHint>
-            </FieldContent>
-            <Switch
-              id="newchat-avatar-interactive"
-              checked={avatarInteractive}
-              onCheckedChange={setAvatarInteractive}
-            />
-          </Field>
-        </CardContent>
-      </Card>
-
       {/* Model Card */}
       <Card>
         <CardHeader>
