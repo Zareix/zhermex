@@ -832,6 +832,47 @@ export interface CodeCycleReport {
   markdown: string
 }
 
+export interface CodeThreadLaunchOutcome {
+  id: string | null
+  repo: string
+  t3_project: string
+  title: string
+  prompt: string
+  tier: CodeTier
+  model: string
+  base_ref: string
+  dry_run: boolean
+  status: string
+  environment_id: string | null
+  thread_id: string | null
+  thread_url: string | null
+  error: string | null
+  launched_at: string | null
+}
+
+export interface CodeThreadLaunch {
+  id: string
+  repo: string
+  t3_project: string
+  title: string
+  prompt: string
+  status: string
+  tier: CodeTier
+  model: string
+  base_ref: string
+  environment_id: string | null
+  thread_id: string | null
+  thread_url: string | null
+  error: string | null
+  launched_at: string
+  updated_at: string
+}
+
+export interface WorkerSkillInfo {
+  name: string
+  description: string
+}
+
 export interface CodeConnectionStatus {
   ok: boolean
   kind: string
@@ -1309,6 +1350,33 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  listCodeThreads: (repo?: string, limit?: number) => {
+    const params = new URLSearchParams()
+    if (repo) params.set("repo", repo)
+    if (limit != null) params.set("limit", String(limit))
+    const qs = params.toString() ? `?${params.toString()}` : ""
+    return request<CodeThreadLaunch[]>(`/code/threads${qs}`)
+  },
+  launchCodeThread: (body: {
+    repo: string
+    title: string
+    prompt: string
+    tier?: CodeTier
+    base_ref?: string
+    skills?: string[]
+    dry_run?: boolean
+  }) =>
+    request<CodeThreadLaunchOutcome>("/code/threads", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listCodeSkills: (repo?: string, tier?: CodeTier) => {
+    const params = new URLSearchParams()
+    if (repo) params.set("repo", repo)
+    if (tier) params.set("tier", tier)
+    const qs = params.toString() ? `?${params.toString()}` : ""
+    return request<WorkerSkillInfo[]>(`/code/skills${qs}`)
+  },
   runCodeCycle: (body?: {
     dry_run?: boolean
     max_per_run?: number

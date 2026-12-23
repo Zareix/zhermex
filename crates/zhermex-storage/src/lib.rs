@@ -11,7 +11,10 @@ pub use analytics::{
     DailyUsagePoint, McpServerUsageStat, ModelUsageStat, SourceBucket, SourceSplitStats,
     ToolUsageStat, UsageStatsReport, UsageTotals,
 };
-pub use code::{CodeIssueLaunchRecord, UpsertCodeLaunchInput};
+pub use code::{
+    CodeIssueLaunchRecord, CodeThreadLaunchRecord, InsertCodeThreadLaunchInput,
+    UpsertCodeLaunchInput,
+};
 pub use crons::{
     CreateCronInput, CronKind, CronNotifyPolicy, CronPayload, CronRecord, CronRunRecord,
     UpdateCronInput, compute_next_run,

@@ -6,14 +6,17 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use zhermex_core::code::{
-    CodeCycleReport, CodeLaunchOutcome, CodeTestResult, EvaluatedIssue, TierPreference,
+    CodeCycleReport, CodeLaunchOutcome, CodeTestResult, CodeThreadLaunch, CodeThreadLaunchOutcome,
+    CodeTier, EvaluatedIssue, TierPreference, WorkerSkillInfo,
 };
 use zhermex_core::config::{
     GitHubIntegrationConfig, ProfileConfig, T3CodeIntegrationConfig, is_code_enabled,
 };
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{ProfileRecord, UserRole};
-use zhermex_tools::code::engine::{CodeEngine, LaunchIssueOptions, RunCycleOptions};
+use zhermex_tools::code::engine::{
+    CodeEngine, LaunchIssueOptions, LaunchThreadOptions, RunCycleOptions,
+};
 use zhermex_tools::code::{build_code_engine, test_code_connections as probe_code_connections};
 use zhermex_tools::secrets::build_secret_provider;
 
@@ -122,6 +125,37 @@ pub struct CodeTestRequest {
     pub t3_code: Option<T3CodeIntegrationConfig>,
     #[serde(default)]
     pub github: Option<GitHubIntegrationConfig>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CodeThreadLaunchRequest {
+    pub repo: String,
+    pub title: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub tier: CodeTier,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListCodeThreadsQuery {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListCodeSkillsQuery {
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub tier: Option<CodeTier>,
 }
 
 #[utoipa::path(
@@ -284,4 +318,88 @@ pub async fn test_code_connections(
 
     let result = probe_code_connections(&global_cfg, secret_provider.as_deref()).await;
     Ok(Json(result))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/code/threads",
+    request_body = CodeThreadLaunchRequest,
+    responses(
+        (status = 200, body = CodeThreadLaunchOutcome),
+        (status = 400, body = ErrorBody)
+    )
+)]
+pub async fn launch_code_thread(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<CodeThreadLaunchRequest>,
+) -> std::result::Result<Json<CodeThreadLaunchOutcome>, ApiError> {
+    let engine = build_server_code_engine(&state, &auth.active_profile.slug).await?;
+    let outcome = engine
+        .launch_thread(LaunchThreadOptions {
+            repo: req.repo,
+            title: req.title,
+            prompt: req.prompt,
+            tier: req.tier,
+            base_ref: req.base_ref,
+            skills: req.skills,
+            dry_run: req.dry_run,
+        })
+        .await?;
+    Ok(Json(outcome))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/code/threads",
+    params(
+        ("repo" = Option<String>, Query, description = "Optional repository filter (owner/name)"),
+        ("limit" = Option<usize>, Query, description = "Maximum entries to return (default 50, max 200)")
+    ),
+    responses(
+        (status = 200, body = Vec<CodeThreadLaunch>),
+        (status = 400, body = ErrorBody)
+    )
+)]
+pub async fn list_code_threads(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<ListCodeThreadsQuery>,
+) -> std::result::Result<Json<Vec<CodeThreadLaunch>>, ApiError> {
+    let engine = build_server_code_engine(&state, &auth.active_profile.slug).await?;
+    let repo_filter = query
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let threads = engine.list_thread_launches(repo_filter, query.limit)?;
+    Ok(Json(threads))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/code/skills",
+    params(
+        ("repo" = Option<String>, Query, description = "Optional repository (owner/name) to query project-scoped T3 skills"),
+        ("tier" = Option<CodeTier>, Query, description = "Execution tier used to pick the active T3 provider (defaults to low)")
+    ),
+    responses(
+        (status = 200, body = Vec<WorkerSkillInfo>)
+    )
+)]
+pub async fn list_code_skills(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<ListCodeSkillsQuery>,
+) -> std::result::Result<Json<Vec<WorkerSkillInfo>>, ApiError> {
+    let Ok(engine) = build_server_code_engine(&state, &auth.active_profile.slug).await else {
+        return Ok(Json(Vec::new()));
+    };
+    let repo_filter = query
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let skills = engine.list_skills(repo_filter, query.tier).await;
+    Ok(Json(skills))
 }

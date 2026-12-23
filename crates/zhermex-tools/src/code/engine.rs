@@ -4,13 +4,15 @@ use std::sync::{Arc, LazyLock};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use regex::Regex;
 use zhermex_core::code::{
-    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTier, CodeTracker, CodeWorker,
-    EvaluatedIssue, TierPreference, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot,
-    WorkerLaunchRequest,
+    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeThreadLaunch, CodeThreadLaunchOutcome,
+    CodeTier, CodeTracker, CodeWorker, EvaluatedIssue, TierPreference, TrackedIssue, TrackedOpenPr,
+    TrackedRepoSnapshot, WorkerLaunchRequest, WorkerSkillInfo,
 };
 use zhermex_core::config::{CodeRepoConfig, ProfileCodeConfig};
 use zhermex_core::{Result, ZhermexError};
-use zhermex_storage::{CodeIssueLaunchRecord, ProfileStore, UpsertCodeLaunchInput};
+use zhermex_storage::{
+    CodeIssueLaunchRecord, InsertCodeThreadLaunchInput, ProfileStore, UpsertCodeLaunchInput,
+};
 
 use super::prompt::build_issue_prompt;
 
@@ -26,6 +28,18 @@ pub struct LaunchIssueOptions {
     pub tier: TierPreference,
     pub dry_run: bool,
     pub force: bool,
+}
+
+/// Options for launching a free coding thread (not tied to a GitHub issue).
+#[derive(Debug, Clone, Default)]
+pub struct LaunchThreadOptions {
+    pub repo: String,
+    pub title: String,
+    pub prompt: String,
+    pub tier: CodeTier,
+    pub base_ref: Option<String>,
+    pub skills: Vec<String>,
+    pub dry_run: bool,
 }
 
 /// Options for an automated scan/launch cycle.
@@ -296,6 +310,237 @@ impl CodeEngine {
         }
         self.launch_evaluated_issue(&evaluated, previous_launch.as_ref(), opts.dry_run, now)
             .await
+    }
+
+    /// Launches a free coding thread on a configured repository (not tied to an issue).
+    pub async fn launch_thread(
+        &self,
+        opts: LaunchThreadOptions,
+    ) -> Result<CodeThreadLaunchOutcome> {
+        let repo_cfg = self
+            .config
+            .repos
+            .iter()
+            .find(|r| r.repo.trim().eq_ignore_ascii_case(opts.repo.trim()))
+            .ok_or_else(|| {
+                ZhermexError::Validation(format!(
+                    "repository '{}' is not configured in code.repos",
+                    opts.repo
+                ))
+            })?;
+        let title = opts.title.trim().to_string();
+        if title.is_empty() {
+            return Err(ZhermexError::Validation(
+                "thread title must not be empty".to_string(),
+            ));
+        }
+        let prompt = assemble_thread_prompt(&opts.prompt, &opts.skills);
+        if prompt.trim().is_empty() {
+            return Err(ZhermexError::Validation(
+                "thread prompt must not be empty".to_string(),
+            ));
+        }
+        let base_ref = opts
+            .base_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                repo_cfg
+                    .base_ref
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("origin/main")
+            .to_string();
+        let tier = opts.tier;
+        let model = match tier {
+            CodeTier::High => self.config.models.high.clone(),
+            CodeTier::Low => self.config.models.low.clone(),
+        };
+
+        let mut outcome = CodeThreadLaunchOutcome {
+            id: None,
+            repo: repo_cfg.repo.clone(),
+            t3_project: repo_cfg.t3_project.clone(),
+            title: title.clone(),
+            prompt: prompt.clone(),
+            tier,
+            model: model.clone(),
+            base_ref: base_ref.clone(),
+            dry_run: opts.dry_run,
+            status: String::new(),
+            environment_id: None,
+            thread_id: None,
+            thread_url: None,
+            error: None,
+            launched_at: None,
+        };
+        if opts.dry_run {
+            outcome.status = "dry_run".to_string();
+            return Ok(outcome);
+        }
+
+        let now = Utc::now();
+        let launched_at = format_ts(now);
+        let request = WorkerLaunchRequest {
+            project: repo_cfg.t3_project.clone(),
+            title: title.clone(),
+            prompt: prompt.clone(),
+            model: model.clone(),
+            base_ref: base_ref.clone(),
+        };
+
+        match self.worker.launch_issue(&request).await {
+            Ok(result) => {
+                let thread_url = result.session_url.clone().or_else(|| {
+                    self.worker
+                        .build_session_url(&result.environment_id, &result.thread_id)
+                });
+                let record = self
+                    .store
+                    .insert_code_thread_launch(InsertCodeThreadLaunchInput {
+                        repo: repo_cfg.repo.clone(),
+                        t3_project: repo_cfg.t3_project.clone(),
+                        title,
+                        prompt,
+                        status: "launched".to_string(),
+                        tier: tier.as_str().to_string(),
+                        model,
+                        base_ref,
+                        environment_id: Some(result.environment_id.clone()),
+                        thread_id: Some(result.thread_id.clone()),
+                        error: None,
+                        launched_at: Some(launched_at),
+                    })?;
+                outcome.id = Some(record.id);
+                outcome.status = "launched".to_string();
+                outcome.environment_id = Some(result.environment_id);
+                outcome.thread_id = Some(result.thread_id);
+                outcome.thread_url = thread_url;
+                outcome.launched_at = Some(record.launched_at);
+                Ok(outcome)
+            }
+            Err(err) => {
+                let error = err.to_string();
+                tracing::warn!(
+                    repo = %repo_cfg.repo,
+                    title = %outcome.title,
+                    error = %error,
+                    "free code thread launch failed"
+                );
+                let record = self
+                    .store
+                    .insert_code_thread_launch(InsertCodeThreadLaunchInput {
+                        repo: repo_cfg.repo.clone(),
+                        t3_project: repo_cfg.t3_project.clone(),
+                        title,
+                        prompt,
+                        status: "failed".to_string(),
+                        tier: tier.as_str().to_string(),
+                        model,
+                        base_ref,
+                        environment_id: None,
+                        thread_id: None,
+                        error: Some(error.clone()),
+                        launched_at: Some(launched_at),
+                    })?;
+                outcome.id = Some(record.id);
+                outcome.status = "failed".to_string();
+                outcome.error = Some(error);
+                outcome.launched_at = Some(record.launched_at);
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// Lists persisted free coding thread launches with computed worker URLs.
+    pub fn list_thread_launches(
+        &self,
+        repo_filter: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<CodeThreadLaunch>> {
+        let records = self.store.list_code_thread_launches(repo_filter, limit)?;
+        Ok(records
+            .into_iter()
+            .map(|r| {
+                let thread_url = r
+                    .environment_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .zip(
+                        r.thread_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
+                    )
+                    .and_then(|(env, thread)| self.worker.build_session_url(env, thread));
+                CodeThreadLaunch {
+                    id: r.id,
+                    repo: r.repo,
+                    t3_project: r.t3_project,
+                    title: r.title,
+                    prompt: r.prompt,
+                    status: r.status,
+                    tier: CodeTier::from_str_lossy(&r.tier),
+                    model: r.model,
+                    base_ref: r.base_ref,
+                    environment_id: r.environment_id,
+                    thread_id: r.thread_id,
+                    thread_url,
+                    error: r.error,
+                    launched_at: r.launched_at,
+                    updated_at: r.updated_at,
+                }
+            })
+            .collect())
+    }
+
+    /// Lists worker skills loaded for an optional repo/tier, degrading to empty on worker error.
+    pub async fn list_skills(
+        &self,
+        repo: Option<&str>,
+        tier: Option<CodeTier>,
+    ) -> Vec<WorkerSkillInfo> {
+        let project = match repo.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(wanted) => {
+                let Some(repo_cfg) = self
+                    .config
+                    .repos
+                    .iter()
+                    .find(|r| r.repo.trim().eq_ignore_ascii_case(wanted))
+                else {
+                    return Vec::new();
+                };
+                Some(repo_cfg.t3_project.as_str())
+            }
+            None => None,
+        };
+        let model = match tier.unwrap_or(CodeTier::Low) {
+            CodeTier::High => &self.config.models.high,
+            CodeTier::Low => &self.config.models.low,
+        };
+        let provider_instance = model
+            .trim()
+            .split_once(':')
+            .map(|(provider, _)| provider.trim())
+            .filter(|s| !s.is_empty());
+
+        match self.worker.list_skills(project, provider_instance).await {
+            Ok(skills) => skills,
+            Err(err) => {
+                tracing::warn!(
+                    repo = ?repo,
+                    project = ?project,
+                    provider = ?provider_instance,
+                    error = %err,
+                    "failed to list worker skills; returning empty list"
+                );
+                Vec::new()
+            }
+        }
     }
 
     pub async fn run_cycle(&self, opts: RunCycleOptions) -> Result<CodeCycleReport> {
@@ -692,6 +937,56 @@ fn parse_ts(raw: Option<&str>) -> Option<DateTime<Utc>> {
 
 fn format_ts(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Prepends `$slug` mentions for optional `skills` without altering the user prompt when none are needed.
+fn assemble_thread_prompt(prompt: &str, skills: &[String]) -> String {
+    if skills.is_empty() {
+        return prompt.to_string();
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut mentions: Vec<String> = Vec::new();
+    for raw in skills {
+        let slug = raw.trim().trim_start_matches('$').trim();
+        if slug.is_empty() {
+            continue;
+        }
+        let lower = slug.to_ascii_lowercase();
+        if !seen.insert(lower) {
+            continue;
+        }
+        if prompt_contains_skill_mention(prompt, slug) {
+            continue;
+        }
+        mentions.push(format!("${slug}"));
+    }
+    if mentions.is_empty() {
+        return prompt.to_string();
+    }
+    if prompt.is_empty() {
+        mentions.join(" ")
+    } else {
+        format!("{} {prompt}", mentions.join(" "))
+    }
+}
+
+fn prompt_contains_skill_mention(prompt: &str, slug: &str) -> bool {
+    let needle = format!("${slug}");
+    let bytes = prompt.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = prompt[start..].find(&needle) {
+        let abs = start + pos;
+        let end = abs + needle.len();
+        let before_ok = abs == 0 || bytes[abs - 1].is_ascii_whitespace();
+        let after_ok = end == bytes.len()
+            || bytes[end].is_ascii_whitespace()
+            || matches!(bytes[end], b',' | b'.' | b':' | b';' | b')');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
 }
 
 /// Returns true for Renovate's noisy pinned "Dependency Dashboard" tracking issue,
@@ -1512,5 +1807,89 @@ mod tests {
             ..dashboard
         };
         assert!(!is_renovate_dependency_dashboard(&human_issue));
+    }
+
+    #[tokio::test]
+    async fn launch_thread_persists_validates_and_supports_dry_run_and_skills() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let tracker = Arc::new(MockTracker::new());
+        let worker = Arc::new(MockWorker::new());
+        let engine = CodeEngine::new(
+            tracker,
+            worker.clone(),
+            store,
+            code_config(&[("Zareix/zhermex", "zhermex")]),
+        );
+
+        // Unknown repo returns Validation (HTTP 400) without calling worker
+        let err = engine
+            .launch_thread(LaunchThreadOptions {
+                repo: "Zareix/unknown".to_string(),
+                title: "Nope".to_string(),
+                prompt: "hello".to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ZhermexError::Validation(_)));
+        assert_eq!(worker.call_count(), 0);
+
+        // Dry run assembles skills, does not call worker or persist
+        let dry = engine
+            .launch_thread(LaunchThreadOptions {
+                repo: "Zareix/zhermex".to_string(),
+                title: "Release 1.18.0".to_string(),
+                prompt: "prépare la release 1.18.0".to_string(),
+                tier: CodeTier::High,
+                base_ref: None,
+                skills: vec!["commit-release".to_string(), "$update-deps".to_string()],
+                dry_run: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(dry.status, "dry_run");
+        assert!(dry.id.is_none());
+        assert_eq!(dry.t3_project, "zhermex");
+        assert_eq!(dry.base_ref, "origin/main");
+        assert_eq!(dry.model, "antigravity:gemini-4-neon");
+        assert_eq!(
+            dry.prompt,
+            "$commit-release $update-deps prépare la release 1.18.0"
+        );
+        assert_eq!(worker.call_count(), 0);
+        assert!(engine.list_thread_launches(None, None).unwrap().is_empty());
+
+        // Live launch preserves prompt with $skill verbatim and persists in code_thread_launches
+        let raw_prompt = "$commit-release prépare la release 1.18.0\n  ligne 2";
+        let live = engine
+            .launch_thread(LaunchThreadOptions {
+                repo: "Zareix/zhermex".to_string(),
+                title: "Prepare release 1.18.0".to_string(),
+                prompt: raw_prompt.to_string(),
+                tier: CodeTier::Low,
+                base_ref: None,
+                skills: vec!["commit-release".to_string()],
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(live.status, "launched");
+        assert!(live.id.is_some());
+        assert_eq!(live.thread_id.as_deref(), Some("thr-1"));
+        assert_eq!(
+            live.thread_url.as_deref(),
+            Some("https://app.t3.codes/threads/env-1/thr-1")
+        );
+        assert_eq!(live.prompt, raw_prompt);
+        assert_eq!(worker.call_count(), 1);
+        assert_eq!(worker.calls.lock().unwrap()[0].prompt, raw_prompt);
+
+        let listed = engine
+            .list_thread_launches(Some("Zareix/zhermex"), None)
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "Prepare release 1.18.0");
+        assert_eq!(listed[0].thread_url, live.thread_url);
     }
 }

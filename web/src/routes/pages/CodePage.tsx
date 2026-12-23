@@ -7,8 +7,10 @@ import {
   GitPullRequestIcon,
   MinusCircleIcon,
   PlayIcon,
+  PlusIcon,
   ProhibitIcon,
   RocketLaunchIcon,
+  TerminalWindowIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -28,6 +30,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import {
   ResponsiveDialog,
   ResponsiveDialogBody,
@@ -45,13 +48,19 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/components/ui/toast"
 import {
   ApiClientError,
   type CodeIssueStatus,
   type CodeLaunchOutcome,
+  type CodeRepoConfig,
+  type CodeThreadLaunch,
+  type CodeThreadLaunchOutcome,
+  type CodeTier,
   type EvaluatedIssue,
   type TierPreference,
+  type WorkerSkillInfo,
   api,
   setActiveProfileSlug,
   setLastCodeProfileSlug,
@@ -411,6 +420,479 @@ function LaunchIssueDialog({
   )
 }
 
+interface SkillMentionMatch {
+  start: number
+  end: number
+  query: string
+}
+
+function findActiveSkillMention(text: string, cursor: number): SkillMentionMatch | null {
+  if (cursor <= 0 || cursor > text.length) return null
+  let i = cursor
+  while (i > 0 && /[A-Za-z0-9_-]/.test(text[i - 1])) {
+    i -= 1
+  }
+  if (i === 0 || text[i - 1] !== "$") return null
+  const dollarIdx = i - 1
+  if (dollarIdx > 0 && !/\s/.test(text[dollarIdx - 1])) return null
+  return {
+    start: dollarIdx,
+    end: cursor,
+    query: text.slice(i, cursor),
+  }
+}
+
+function ThreadRow({ thread }: { thread: CodeThreadLaunch }) {
+  const isFailed = thread.status === "failed"
+  return (
+    <div className="px-4 py-3 transition-colors hover:bg-muted/30">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <div className="pt-0.5">
+            {isFailed ? (
+              <WarningCircleIcon className="size-4 shrink-0 text-destructive" weight="fill" />
+            ) : (
+              <RocketLaunchIcon
+                className="size-4 shrink-0 text-sky-600 dark:text-sky-400"
+                weight="fill"
+              />
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <span className="text-sm font-medium text-foreground">{thread.title}</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+              <span className="font-mono text-foreground/80">{thread.repo}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px]">{thread.model}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatTimestamp(thread.launched_at)}</span>
+              {thread.thread_url && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={thread.thread_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
+                  >
+                    <span>Thread</span>
+                    <ArrowSquareOutIcon className="size-3" />
+                  </a>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            title={thread.model}
+            className={
+              thread.tier === "high"
+                ? "inline-flex items-center rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                : "inline-flex items-center rounded-md border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+            }
+          >
+            {thread.tier === "high" ? "High" : "Low"}
+          </span>
+        </div>
+      </div>
+
+      {thread.error && (
+        <div className="mt-2 ml-6.5 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+          <WarningCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span className="min-w-0 break-words">{thread.error}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function NewThreadDialog({
+  open,
+  onOpenChange,
+  repos,
+  defaultRepo,
+  models,
+  activeProfileSlug,
+  onLaunched,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  repos: CodeRepoConfig[]
+  defaultRepo: string
+  models?: { low: string; high: string }
+  activeProfileSlug?: string
+  onLaunched: (outcome: CodeThreadLaunchOutcome) => void
+}) {
+  const queryClient = useQueryClient()
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const [repo, setRepo] = useState(defaultRepo)
+  const [title, setTitle] = useState("")
+  const [prompt, setPrompt] = useState("")
+  const [tier, setTier] = useState<CodeTier>("low")
+  const [dryRun, setDryRun] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [dryRunPreview, setDryRunPreview] = useState<CodeThreadLaunchOutcome | null>(null)
+
+  const [cursor, setCursor] = useState<number>(0)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
+  const [activeSkillIdx, setActiveSkillIdx] = useState(0)
+
+  const repoItems = useMemo(() => Object.fromEntries(repos.map((r) => [r.repo, r.repo])), [repos])
+  const selectedRepoCfg = useMemo(() => repos.find((r) => r.repo === repo), [repos, repo])
+
+  const threadTierItems = useMemo(
+    () => ({
+      low: models?.low ? `Low tier (${models.low})` : "Low tier",
+      high: models?.high ? `High tier (${models.high})` : "High tier",
+    }),
+    [models],
+  )
+
+  const skillsQuery = useQuery({
+    queryKey: ["code-skills", activeProfileSlug ?? "__active__", repo, tier],
+    queryFn: () => api.listCodeSkills(repo, tier),
+    enabled: open && Boolean(repo),
+    retry: false,
+    staleTime: 60_000,
+  })
+
+  const availableSkills: WorkerSkillInfo[] = useMemo(
+    () => (skillsQuery.isError ? [] : (skillsQuery.data ?? [])),
+    [skillsQuery.data, skillsQuery.isError],
+  )
+
+  const activeMention = useMemo(
+    () => (mentionDismissed ? null : findActiveSkillMention(prompt, cursor)),
+    [prompt, cursor, mentionDismissed],
+  )
+
+  const filteredSkills = useMemo(() => {
+    if (!activeMention || availableSkills.length === 0) return []
+    const q = activeMention.query.toLowerCase()
+    if (!q) return availableSkills
+    return availableSkills
+      .filter((s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1
+        const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1
+        return aStarts - bStarts || a.name.localeCompare(b.name)
+      })
+  }, [activeMention, availableSkills])
+
+  const clampedSkillIdx =
+    filteredSkills.length === 0 ? 0 : Math.min(activeSkillIdx, filteredSkills.length - 1)
+
+  function insertSkill(skill: WorkerSkillInfo) {
+    if (!activeMention) return
+    const inserted = `$${skill.name} `
+    const nextPrompt =
+      prompt.slice(0, activeMention.start) + inserted + prompt.slice(activeMention.end)
+    const nextCursor = activeMention.start + inserted.length
+    setPrompt(nextPrompt)
+    setCursor(nextCursor)
+    setMentionDismissed(false)
+    setActiveSkillIdx(0)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(nextCursor, nextCursor)
+      }
+    })
+  }
+
+  function resetAndClose() {
+    setRepo(defaultRepo)
+    setTitle("")
+    setPrompt("")
+    setTier("low")
+    setDryRun(false)
+    setErrorMsg(null)
+    setDryRunPreview(null)
+    setCursor(0)
+    setMentionDismissed(false)
+    setActiveSkillIdx(0)
+    onOpenChange(false)
+  }
+
+  const launchMutation = useMutation({
+    mutationFn: () =>
+      api.launchCodeThread({
+        repo,
+        title: title.trim(),
+        prompt,
+        tier,
+        dry_run: dryRun,
+      }),
+    onSuccess: (outcome) => {
+      setErrorMsg(null)
+      if (outcome.dry_run) {
+        setDryRunPreview(outcome)
+        return
+      }
+      queryClient.invalidateQueries({ queryKey: ["code-threads"] })
+      if (outcome.status === "failed") {
+        setErrorMsg(outcome.error ?? "Failed to launch thread")
+        return
+      }
+      resetAndClose()
+      onLaunched(outcome)
+    },
+    onError: (err) => {
+      setDryRunPreview(null)
+      setErrorMsg(err instanceof ApiClientError ? err.message : "Failed to launch thread")
+    },
+  })
+
+  const canSubmit = Boolean(repo && title.trim() && prompt.trim()) && !launchMutation.isPending
+
+  return (
+    <ResponsiveDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          resetAndClose()
+        } else {
+          onOpenChange(true)
+        }
+      }}
+    >
+      <ResponsiveDialogContent className="sm:max-w-lg">
+        <ResponsiveDialogHeader>
+          <ResponsiveDialogTitle>New Code Thread</ResponsiveDialogTitle>
+          <ResponsiveDialogDescription>
+            Launch a standalone T3 Code thread on a configured repository.
+          </ResponsiveDialogDescription>
+        </ResponsiveDialogHeader>
+
+        <ResponsiveDialogBody className="space-y-4">
+          <Field>
+            <FieldLabel htmlFor="new-thread-repo">Repository</FieldLabel>
+            <Select
+              value={repo}
+              items={repoItems}
+              onValueChange={(val) => {
+                if (val) {
+                  setRepo(val)
+                  setDryRunPreview(null)
+                }
+              }}
+            >
+              <SelectTrigger id="new-thread-repo" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {repos.map((item) => (
+                  <SelectItem key={item.repo} value={item.repo}>
+                    {item.repo}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {selectedRepoCfg && (
+              <p className="text-[11px] text-muted-foreground">
+                T3 project: <span className="font-mono">{selectedRepoCfg.t3_project}</span> · base{" "}
+                <span className="font-mono">{selectedRepoCfg.base_ref ?? "origin/main"}</span>
+              </p>
+            )}
+          </Field>
+
+          <Field>
+            <FieldLabel htmlFor="new-thread-title">Title</FieldLabel>
+            <Input
+              id="new-thread-title"
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value)
+                setDryRunPreview(null)
+              }}
+              placeholder="Prepare release 1.18.0"
+            />
+          </Field>
+
+          <Field>
+            <FieldLabel htmlFor="new-thread-prompt">Prompt</FieldLabel>
+            <div className="relative">
+              <Textarea
+                ref={textareaRef}
+                id="new-thread-prompt"
+                rows={4}
+                value={prompt}
+                onChange={(e) => {
+                  setPrompt(e.target.value)
+                  setCursor(e.target.selectionStart)
+                  setMentionDismissed(false)
+                  setActiveSkillIdx(0)
+                  setDryRunPreview(null)
+                }}
+                onClick={(e) => {
+                  setCursor(e.currentTarget.selectionStart)
+                  setMentionDismissed(false)
+                }}
+                onKeyUp={(e) => {
+                  if (
+                    e.key !== "ArrowDown" &&
+                    e.key !== "ArrowUp" &&
+                    e.key !== "Enter" &&
+                    e.key !== "Tab" &&
+                    e.key !== "Escape"
+                  ) {
+                    setCursor(e.currentTarget.selectionStart)
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (filteredSkills.length === 0) return
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault()
+                    setActiveSkillIdx((idx) => (idx + 1) % filteredSkills.length)
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault()
+                    setActiveSkillIdx(
+                      (idx) => (idx - 1 + filteredSkills.length) % filteredSkills.length,
+                    )
+                  } else if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault()
+                    insertSkill(filteredSkills[clampedSkillIdx])
+                  } else if (e.key === "Escape") {
+                    e.preventDefault()
+                    setMentionDismissed(true)
+                  }
+                }}
+                placeholder="Describe the task… Type $ to mention a T3 skill (e.g. $commit-release)"
+                className="min-h-24"
+              />
+
+              {filteredSkills.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="T3 skills"
+                  className="mt-1.5 max-h-44 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md"
+                >
+                  {filteredSkills.map((skill, idx) => (
+                    <button
+                      key={skill.name}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === clampedSkillIdx}
+                      onMouseDown={(e) => {
+                        e.preventDefault()
+                        insertSkill(skill)
+                      }}
+                      className={`flex w-full items-baseline justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                        idx === clampedSkillIdx
+                          ? "bg-accent text-accent-foreground"
+                          : "hover:bg-accent/60"
+                      }`}
+                    >
+                      <span className="shrink-0 font-mono font-medium text-foreground">
+                        ${skill.name}
+                      </span>
+                      {skill.description && (
+                        <span className="truncate text-muted-foreground">{skill.description}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {availableSkills.length > 0 && filteredSkills.length === 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                Type <span className="font-mono">$</span> to autocomplete loaded T3 skills (
+                {availableSkills.length} available).
+              </p>
+            )}
+          </Field>
+
+          <Field>
+            <FieldLabel htmlFor="new-thread-tier">Tier</FieldLabel>
+            <Select
+              value={tier}
+              items={threadTierItems}
+              onValueChange={(val) => {
+                if (val) {
+                  setTier(val as CodeTier)
+                  setDryRunPreview(null)
+                }
+              }}
+            >
+              <SelectTrigger id="new-thread-tier" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="low">{threadTierItems.low}</SelectItem>
+                <SelectItem value="high">{threadTierItems.high}</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+            <input
+              type="checkbox"
+              checked={dryRun}
+              onChange={(e) => {
+                setDryRun(e.target.checked)
+                setDryRunPreview(null)
+              }}
+              className="size-4 rounded border-border accent-primary"
+            />
+            <span>Dry run (preview assembled prompt without calling T3)</span>
+          </label>
+
+          {dryRunPreview && (
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  dry-run
+                </Badge>
+                <span className="font-mono">{dryRunPreview.t3_project}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{dryRunPreview.base_ref}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{dryRunPreview.model}</span>
+              </div>
+              <pre className="max-h-36 overflow-auto rounded-md bg-background/70 p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground">
+                {dryRunPreview.prompt}
+              </pre>
+            </div>
+          )}
+
+          {errorMsg && (
+            <Alert variant="destructive">
+              <WarningCircleIcon className="size-4" />
+              <AlertDescription>{errorMsg}</AlertDescription>
+            </Alert>
+          )}
+        </ResponsiveDialogBody>
+
+        <ResponsiveDialogFooter>
+          <Button type="button" variant="outline" onClick={resetAndClose}>
+            Cancel
+          </Button>
+          <Button type="button" disabled={!canSubmit} onClick={() => launchMutation.mutate()}>
+            <RocketLaunchIcon className="size-4" />
+            <span>
+              {launchMutation.isPending
+                ? dryRun
+                  ? "Previewing..."
+                  : "Launching..."
+                : dryRun
+                  ? "Preview dry-run"
+                  : "Launch thread"}
+            </span>
+          </Button>
+        </ResponsiveDialogFooter>
+      </ResponsiveDialogContent>
+    </ResponsiveDialog>
+  )
+}
+
 export function CodePage() {
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -428,6 +910,7 @@ export function CodePage() {
   const [repoFilter, setRepoFilter] = useState<string>("__all__")
   const [showIgnored, setShowIgnored] = useState(false)
   const [selectedIssue, setSelectedIssue] = useState<EvaluatedIssue | null>(null)
+  const [newThreadOpen, setNewThreadOpen] = useState(false)
 
   // Remember the most recently used Code-enabled profile for future auto-switches.
   useEffect(() => {
@@ -471,13 +954,26 @@ export function CodePage() {
     ) {
       setRepoFilter("__all__")
       setSelectedIssue(null)
+      setNewThreadOpen(false)
     }
     prevProfileRef.current = activeProfileSlug
   }, [activeProfileSlug])
 
+  const configQuery = useQuery({
+    queryKey: ["config", activeProfileSlug ?? "__active__"],
+    queryFn: api.getConfig,
+    enabled: codeEnabled,
+  })
+
   const issuesQuery = useQuery({
     queryKey: ["code-issues", activeProfileSlug ?? "__active__"],
     queryFn: () => api.listCodeIssues(),
+    enabled: codeEnabled,
+  })
+
+  const threadsQuery = useQuery({
+    queryKey: ["code-threads", activeProfileSlug ?? "__active__", repoFilter],
+    queryFn: () => api.listCodeThreads(repoFilter === "__all__" ? undefined : repoFilter),
     enabled: codeEnabled,
   })
 
@@ -524,7 +1020,24 @@ export function CodePage() {
   })
 
   const issues = issuesQuery.data?.issues ?? []
-  const uniqueRepos = useMemo(() => Array.from(new Set(issues.map((i) => i.repo))).sort(), [issues])
+  const configuredRepos = useMemo(
+    () => configQuery.data?.profile.code?.repos ?? [],
+    [configQuery.data],
+  )
+  const codeModels = configQuery.data?.profile.code?.models
+  const uniqueRepos = useMemo(
+    () =>
+      Array.from(
+        new Set([...configuredRepos.map((r) => r.repo), ...issues.map((i) => i.repo)]),
+      ).sort(),
+    [configuredRepos, issues],
+  )
+  const defaultNewThreadRepo = useMemo(() => {
+    if (repoFilter !== "__all__" && configuredRepos.some((r) => r.repo === repoFilter)) {
+      return repoFilter
+    }
+    return configuredRepos[0]?.repo ?? ""
+  }, [repoFilter, configuredRepos])
   const repoItems = useMemo(
     () => ({
       __all__: "All repositories",
@@ -646,12 +1159,28 @@ export function CodePage() {
                 variant="outline"
                 size="icon-sm"
                 aria-label="Refresh"
-                disabled={issuesQuery.isFetching}
-                onClick={() => issuesQuery.refetch()}
+                disabled={issuesQuery.isFetching || threadsQuery.isFetching}
+                onClick={() => {
+                  void issuesQuery.refetch()
+                  void threadsQuery.refetch()
+                }}
               >
                 <ArrowClockwiseIcon
-                  className={`size-4 ${issuesQuery.isFetching ? "animate-spin" : ""}`}
+                  className={`size-4 ${
+                    issuesQuery.isFetching || threadsQuery.isFetching ? "animate-spin" : ""
+                  }`}
                 />
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={configuredRepos.length === 0}
+                onClick={() => setNewThreadOpen(true)}
+              >
+                <PlusIcon className="size-4" />
+                <span>New thread</span>
               </Button>
 
               <Button
@@ -775,6 +1304,40 @@ export function CodePage() {
           </div>
         )}
 
+        {/* Launched free threads */}
+        <section className="space-y-2 pt-2">
+          <div className="flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
+            <TerminalWindowIcon className="size-3.5" />
+            <span className="text-foreground/80">Launched threads</span>
+            {threadsQuery.data && (
+              <span className="text-muted-foreground/70">({threadsQuery.data.length})</span>
+            )}
+          </div>
+
+          {threadsQuery.isLoading ? (
+            <Skeleton className="h-20 w-full rounded-xl" />
+          ) : threadsQuery.isError ? (
+            <Alert variant="destructive">
+              <WarningCircleIcon className="size-4" />
+              <AlertDescription>
+                {threadsQuery.error instanceof ApiClientError
+                  ? threadsQuery.error.message
+                  : "Failed to load launched threads"}
+              </AlertDescription>
+            </Alert>
+          ) : (threadsQuery.data?.length ?? 0) === 0 ? (
+            <div className="rounded-xl border border-border bg-card px-4 py-5 text-center text-xs text-muted-foreground">
+              No standalone threads launched yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+              {(threadsQuery.data ?? []).map((thread) => (
+                <ThreadRow key={thread.id} thread={thread} />
+              ))}
+            </div>
+          )}
+        </section>
+
         <LaunchIssueDialog
           key={selectedIssue ? `${selectedIssue.repo}#${selectedIssue.number}` : "none"}
           issue={selectedIssue}
@@ -785,6 +1348,24 @@ export function CodePage() {
           onLaunched={(outcome) => {
             toast.success(
               `Launched ${outcome.repo}#${outcome.issue_number} (${outcome.tier}, ${outcome.model})`,
+              outcome.thread_url
+                ? { action: { label: "Open thread", href: outcome.thread_url } }
+                : undefined,
+            )
+          }}
+        />
+
+        <NewThreadDialog
+          key={`${activeProfileSlug ?? "active"}-${defaultNewThreadRepo}-${newThreadOpen ? "open" : "closed"}`}
+          open={newThreadOpen}
+          onOpenChange={setNewThreadOpen}
+          repos={configuredRepos}
+          defaultRepo={defaultNewThreadRepo}
+          models={codeModels}
+          activeProfileSlug={activeProfileSlug}
+          onLaunched={(outcome) => {
+            toast.success(
+              `Launched "${outcome.title}" on ${outcome.repo} (${outcome.tier}, ${outcome.model})`,
               outcome.thread_url
                 ? { action: { label: "Open thread", href: outcome.thread_url } }
                 : undefined,

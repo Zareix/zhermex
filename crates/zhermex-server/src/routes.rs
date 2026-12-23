@@ -21,8 +21,9 @@ use tokio::sync::broadcast::error::RecvError;
 use utoipa::{OpenApi, ToSchema};
 use zhermex_core::ZhermexError;
 use zhermex_core::code::{
-    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTestResult, CodeTier, EvaluatedIssue,
-    TierPreference, TrackerConnectionStatus, WorkerConnectionStatus,
+    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTestResult, CodeThreadLaunch,
+    CodeThreadLaunchOutcome, CodeTier, EvaluatedIssue, TierPreference, TrackerConnectionStatus,
+    WorkerConnectionStatus, WorkerSkillInfo,
 };
 use zhermex_core::config::{
     ApnsConfig, CodeModelsConfig, CodeRepoConfig, GitHubIntegrationConfig, GlobalConfig,
@@ -150,6 +151,9 @@ use crate::telemetry::RequestId;
         run_cron_now,
         crate::code::list_code_issues,
         crate::code::launch_code_issue,
+        crate::code::launch_code_thread,
+        crate::code::list_code_threads,
+        crate::code::list_code_skills,
         crate::code::run_code_cycle,
         crate::code::test_code_connections,
         crate::attachments::upload_attachment,
@@ -277,12 +281,16 @@ use crate::telemetry::RequestId;
         CodeIssueStatus,
         EvaluatedIssue,
         CodeLaunchOutcome,
+        CodeThreadLaunchOutcome,
+        CodeThreadLaunch,
+        WorkerSkillInfo,
         CodeCycleReport,
         TrackerConnectionStatus,
         WorkerConnectionStatus,
         CodeTestResult,
         crate::code::CodeIssuesResponse,
         crate::code::CodeLaunchRequest,
+        crate::code::CodeThreadLaunchRequest,
         crate::code::CodeRunRequest,
         crate::code::CodeTestRequest,
         UploadsConfig,
@@ -374,6 +382,11 @@ pub fn api_router() -> Router<AppState> {
         .route("/crons/{id}/run", post(run_cron_now))
         .route("/code/issues", get(crate::code::list_code_issues))
         .route("/code/launch", post(crate::code::launch_code_issue))
+        .route(
+            "/code/threads",
+            get(crate::code::list_code_threads).post(crate::code::launch_code_thread),
+        )
+        .route("/code/skills", get(crate::code::list_code_skills))
         .route("/code/run", post(crate::code::run_code_cycle))
         .route("/code/test", post(crate::code::test_code_connections))
         // Only the upload route drops axum's fixed 2 MiB body limit; it

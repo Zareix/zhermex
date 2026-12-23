@@ -8,10 +8,10 @@ pub mod secrets;
 pub mod traits;
 
 pub use code::{
-    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTestResult, CodeTier, CodeTracker,
-    CodeWorker, EvaluatedIssue, TierPreference, TrackedComment, TrackedIssue, TrackedOpenPr,
-    TrackedRepoSnapshot, TrackerConnectionStatus, WorkerConnectionStatus, WorkerLaunchRequest,
-    WorkerLaunchResult,
+    CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeTestResult, CodeThreadLaunch,
+    CodeThreadLaunchOutcome, CodeTier, CodeTracker, CodeWorker, EvaluatedIssue, TierPreference,
+    TrackedComment, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot, TrackerConnectionStatus,
+    WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult, WorkerSkillInfo,
 };
 pub use config::{
     CodeModelsConfig, CodeRepoConfig, GitHubIntegrationConfig, GlobalConfig, IntegrationsConfig,
