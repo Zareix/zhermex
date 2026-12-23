@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -7,9 +8,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
-use zhermex_core::context::discover_skills;
+use zhermex_core::context::{PreloadedSkill, SkillSummary, discover_skills};
 use zhermex_core::profile::{ProfileLayout, validate_slug};
-use zhermex_core::traits::{Tool, ToolContext, ToolDefinition, ToolOutput};
+use zhermex_core::traits::{ContentPart, Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::ProfileStore;
 
@@ -19,6 +20,9 @@ use crate::versioning::{
 
 /// Hard cap on a single `SKILL.md` file (64 KiB).
 pub const MAX_SKILL_BYTES: usize = 64 * 1024;
+
+/// Hard cap on the combined size of all preloaded skills in a single run (256 KiB).
+pub const MAX_PRELOADED_SKILLS_TOTAL_BYTES: usize = 4 * MAX_SKILL_BYTES;
 
 /// Maximum proactive `skill_manage` writes (create/update/patch) per background reflection.
 pub const MAX_PROACTIVE_SKILL_WRITES_PER_RUN: usize = 3;
@@ -72,9 +76,14 @@ pub(crate) fn validate_skill_slug(slug: &str) -> Result<()> {
 
 /// Resolves a short skill name to its full slug when unambiguous (`our-home` ->
 /// `productivity/our-home`). An exact slug always wins over a nested match.
-fn resolve_skill_slug(layout: &ProfileLayout, slug: &str) -> Result<Option<String>> {
+pub fn resolve_skill_slug(layout: &ProfileLayout, slug: &str) -> Result<Option<String>> {
     validate_skill_slug(slug)?;
     let skills = discover_skills(&layout.skills_dir());
+    resolve_skill_slug_in(&skills, slug)
+}
+
+fn resolve_skill_slug_in(skills: &[SkillSummary], slug: &str) -> Result<Option<String>> {
+    validate_skill_slug(slug)?;
     if skills.iter().any(|s| s.slug == slug) {
         return Ok(Some(slug.to_string()));
     }
@@ -93,6 +102,93 @@ fn resolve_skill_slug(layout: &ProfileLayout, slug: &str) -> Result<Option<Strin
         ))),
         _ => Ok(None),
     }
+}
+
+/// Extracts slash-invoked skills (`/slug` or `/category/slug`) from user message
+/// text parts (ignoring fenced code blocks, URLs, paths, and unknown `/tokens`),
+/// merges them with any explicit `skills` slugs, resolves short names via
+/// [`resolve_skill_slug`], and loads each `SKILL.md` under `MAX_SKILL_BYTES` and
+/// `MAX_PRELOADED_SKILLS_TOTAL_BYTES`.
+///
+/// - Explicit `explicit_skills` entries must exist (missing → `NotFound`,
+///   invalid/ambiguous → `Validation`).
+/// - Inline `/token`s that do not match an installed skill are ignored as plain
+///   text, while an ambiguous short name returns the `Validation` error.
+pub fn resolve_preloaded_skills(
+    layout: &ProfileLayout,
+    parts: &[ContentPart],
+    explicit_skills: &[String],
+) -> Result<Vec<PreloadedSkill>> {
+    let discovered = discover_skills(&layout.skills_dir());
+    let mut seen = HashSet::new();
+    let mut resolved_slugs = Vec::new();
+
+    for raw in explicit_skills {
+        let candidate = raw.trim().strip_prefix('/').unwrap_or(raw.trim());
+        let resolved = resolve_skill_slug_in(&discovered, candidate)?
+            .ok_or_else(|| ZhermexError::NotFound(format!("skill '{candidate}' not found")))?;
+        if seen.insert(resolved.clone()) {
+            resolved_slugs.push(resolved);
+        }
+    }
+
+    if !discovered.is_empty() {
+        for part in parts {
+            let ContentPart::Text { text } = part else {
+                continue;
+            };
+            let mut in_fence = false;
+            for line in text.lines() {
+                if line.trim_start().starts_with("```") {
+                    in_fence = !in_fence;
+                    continue;
+                }
+                if in_fence {
+                    continue;
+                }
+                for token in line.split_whitespace() {
+                    let Some(candidate) = token.strip_prefix('/') else {
+                        continue;
+                    };
+                    if validate_skill_slug(candidate).is_err() {
+                        continue;
+                    }
+                    if let Some(resolved) = resolve_skill_slug_in(&discovered, candidate)?
+                        && seen.insert(resolved.clone())
+                    {
+                        resolved_slugs.push(resolved);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut preloaded = Vec::with_capacity(resolved_slugs.len());
+    let mut total_bytes: usize = 0;
+    for slug in resolved_slugs {
+        let detail = read_skill_detail(layout, &slug)?;
+        let len = detail.content.len();
+        if len > MAX_SKILL_BYTES {
+            return Err(ZhermexError::Validation(format!(
+                "preloaded skill '{}' is {} bytes, exceeding the {MAX_SKILL_BYTES} byte limit",
+                detail.slug, len
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(len);
+        if total_bytes > MAX_PRELOADED_SKILLS_TOTAL_BYTES {
+            return Err(ZhermexError::Validation(format!(
+                "preloaded skills total {} bytes, exceeding the {MAX_PRELOADED_SKILLS_TOTAL_BYTES} byte limit",
+                total_bytes
+            )));
+        }
+        preloaded.push(PreloadedSkill {
+            slug: detail.slug,
+            content: detail.content,
+            files: detail.files,
+        });
+    }
+
+    Ok(preloaded)
 }
 
 /// Whether a skill with this slug (or a unique short name) already exists,
@@ -1188,5 +1284,168 @@ mod tests {
             .unwrap();
         assert!(!confirmed.is_error, "{}", confirmed.content);
         assert!(!layout.skills_dir().join("requested-skill").exists());
+    }
+
+    #[test]
+    fn resolves_slash_and_explicit_preloaded_skills() {
+        let (_dir, layout, store) = setup();
+        write_skill_content(
+            &layout,
+            &store,
+            "devops/dockstack-api",
+            "---\nname: dockstack-api\ndescription: Docker stacks\n---\n# Dockstack steps",
+            &origin("api", "manual"),
+        )
+        .unwrap();
+        write_skill_content(
+            &layout,
+            &store,
+            "productivity/our-home",
+            "---\nname: our-home\ndescription: Home ops\n---\n# Home steps",
+            &origin("api", "manual"),
+        )
+        .unwrap();
+
+        // Short name + categorized slug + deduplication + unknown paths ignored.
+        let parts = vec![ContentPart::Text {
+            text: "/dockstack-api /devops/dockstack-api check /etc/hosts and https://x.test/our-home and /our-home"
+                .to_string(),
+        }];
+        let preloaded = resolve_preloaded_skills(&layout, &parts, &[]).unwrap();
+        let slugs: Vec<_> = preloaded.iter().map(|s| s.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["devops/dockstack-api", "productivity/our-home"]);
+        assert!(preloaded[0].content.contains("# Dockstack steps"));
+
+        // Explicit skills work without slash tokens in text.
+        let explicit = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "repair the stack".to_string(),
+            }],
+            &["dockstack-api".to_string()],
+        )
+        .unwrap();
+        assert_eq!(explicit.len(), 1);
+        assert_eq!(explicit[0].slug, "devops/dockstack-api");
+
+        // Unknown slash tokens leave message untouched and return empty list.
+        let unknown = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "/unknown /etc/hosts /api/v1 /UPPER".to_string(),
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(unknown.is_empty());
+
+        // Slash tokens inside fenced code blocks are ignored.
+        let fenced = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "Look:\n```\n/our-home\n```\nDone.".to_string(),
+            }],
+            &[],
+        )
+        .unwrap();
+        assert!(fenced.is_empty());
+
+        // Missing explicit skill returns NotFound.
+        let missing = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "hello".to_string(),
+            }],
+            &["does-not-exist".to_string()],
+        )
+        .unwrap_err();
+        assert!(matches!(missing, ZhermexError::NotFound(_)));
+    }
+
+    #[test]
+    fn ambiguous_slash_skill_returns_validation_error() {
+        let (_dir, layout, store) = setup();
+        write_skill_content(
+            &layout,
+            &store,
+            "a/deploy",
+            "---\nname: deploy\ndescription: A\n---\n# A",
+            &origin("api", "manual"),
+        )
+        .unwrap();
+        write_skill_content(
+            &layout,
+            &store,
+            "b/deploy",
+            "---\nname: deploy\ndescription: B\n---\n# B",
+            &origin("api", "manual"),
+        )
+        .unwrap();
+
+        let err = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "/deploy now".to_string(),
+            }],
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ZhermexError::Validation(_)));
+        assert!(err.to_string().contains("ambiguous"));
+
+        // Categorized slug disambiguates cleanly.
+        let ok = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "/a/deploy now".to_string(),
+            }],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].slug, "a/deploy");
+    }
+
+    #[test]
+    fn preloaded_skills_enforce_size_caps() {
+        let (_dir, layout, _store) = setup();
+        let big_dir = layout.skills_dir().join("oversized");
+        std::fs::create_dir_all(&big_dir).unwrap();
+        let oversized = format!(
+            "---\nname: oversized\ndescription: Too big\n---\n{}",
+            "x".repeat(MAX_SKILL_BYTES)
+        );
+        std::fs::write(big_dir.join("SKILL.md"), oversized).unwrap();
+
+        let err = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "/oversized".to_string(),
+            }],
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ZhermexError::Validation(_)));
+
+        // Five 60 KiB skills exceed MAX_PRELOADED_SKILLS_TOTAL_BYTES (256 KiB).
+        for idx in 1..=5 {
+            let dir = layout.skills_dir().join(format!("chunk-{idx}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let body = format!(
+                "---\nname: chunk-{idx}\ndescription: Chunk\n---\n{}",
+                "a".repeat(60 * 1024)
+            );
+            std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        }
+        let err = resolve_preloaded_skills(
+            &layout,
+            &[ContentPart::Text {
+                text: "/chunk-1 /chunk-2 /chunk-3 /chunk-4 /chunk-5".to_string(),
+            }],
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, ZhermexError::Validation(_)));
+        assert!(err.to_string().contains("exceeding"));
     }
 }

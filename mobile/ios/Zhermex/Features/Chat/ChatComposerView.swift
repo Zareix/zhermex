@@ -33,6 +33,7 @@ struct DraftAttachment: Identifiable, Equatable {
 struct ChatComposerView: View {
   @Binding var text: String
   let draftAttachments: [DraftAttachment]
+  let availableSkills: [SkillInfo]
   let modelLabel: String
   let statusColor: Color
   let isRunning: Bool
@@ -47,125 +48,300 @@ struct ChatComposerView: View {
   let onStop: () -> Void
 
   @Environment(\.colorScheme) private var colorScheme
+  @State private var selection: TextSelection?
+  @State private var dismissedTokenKey: String?
+  @State private var highlightedIndex = 0
 
   private var stopMode: Bool {
     isRunning && !canSend
   }
 
+  private var cursorIndex: String.Index {
+    guard let selection else { return text.endIndex }
+    switch selection.indices {
+    case .selection(let range):
+      if range.upperBound >= text.startIndex, range.upperBound <= text.endIndex {
+        return range.upperBound
+      }
+      return text.endIndex
+    case .multiSelection(let rangeSet):
+      if let upper = rangeSet.ranges.last?.upperBound,
+        upper >= text.startIndex, upper <= text.endIndex
+      {
+        return upper
+      }
+      return text.endIndex
+    @unknown default:
+      return text.endIndex
+    }
+  }
+
+  private var activeSlashToken: SlashSkillToken? {
+    detectSlashSkillToken(in: text, cursor: cursorIndex)
+  }
+
+  private var slashTokenKey: String? {
+    guard let token = activeSlashToken else { return nil }
+    let offset = text.distance(from: text.startIndex, to: token.range.lowerBound)
+    return "\(offset):\(token.query)"
+  }
+
+  private var filteredSkills: [SkillInfo] {
+    guard let token = activeSlashToken else { return [] }
+    return filterSkillsForSlash(availableSkills, query: token.query)
+  }
+
+  private var showSlashSuggestions: Bool {
+    guard activeSlashToken != nil, !filteredSkills.isEmpty else { return false }
+    return dismissedTokenKey != slashTokenKey
+  }
+
+  private var clampedHighlightedIndex: Int {
+    guard !filteredSkills.isEmpty else { return 0 }
+    return min(max(0, highlightedIndex), filteredSkills.count - 1)
+  }
+
+  private func selectSkill(_ skill: SkillInfo) {
+    guard let token = activeSlashToken else { return }
+    let applied = applySlashSkillSelection(in: text, token: token, slug: skill.slug)
+    text = applied.text
+    selection = TextSelection(insertionPoint: applied.cursor)
+    dismissedTokenKey = nil
+    highlightedIndex = 0
+  }
+
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
-    GlassEffectContainer(spacing: 10) {
-      VStack(alignment: .leading, spacing: 8) {
-        if !draftAttachments.isEmpty {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-              ForEach(draftAttachments) { item in
-                attachmentChip(item, palette: palette)
-              }
-            }
-          }
-        }
+    VStack(alignment: .leading, spacing: 8) {
+      if showSlashSuggestions {
+        slashSuggestionsCard(palette: palette)
+      }
 
-        TextField("Message Zhermex…", text: $text, axis: .vertical)
-          .lineLimit(1...6)
-          .font(.body)
-          .padding(.horizontal, 4)
-          .padding(.vertical, 2)
-
-        HStack(spacing: 8) {
-          Menu {
-            Button {
-              onSelectAttachment(.files)
-            } label: {
-              Label("Choose Files", systemImage: "folder")
-            }
-
-            Button {
-              onSelectAttachment(.photoLibrary)
-            } label: {
-              Label("Photo Library", systemImage: "photo.on.rectangle")
-            }
-            .disabled(visionBlocked)
-
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-              Button {
-                onSelectAttachment(.camera)
-              } label: {
-                Label("Take Photo", systemImage: "camera")
-              }
-              .disabled(visionBlocked)
-            }
-
-            Button {
-              onSelectAttachment(.pasteClipboard)
-            } label: {
-              Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
-            }
-          } label: {
-            Image(systemName: "plus")
-              .font(.subheadline.weight(.semibold))
-              .frame(width: 30, height: 30)
-          }
-          .menuOrder(.fixed)
-          .buttonStyle(.glass)
-          .buttonBorderShape(.circle)
-          .accessibilityLabel("Add attachment")
-
-          Button(action: onTapModel) {
-            HStack(spacing: 6) {
-              Circle()
-                .fill(statusColor)
-                .frame(width: 7, height: 7)
-              Text(modelLabel)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(palette.textMuted)
-                .lineLimit(1)
-              Image(systemName: "chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(palette.textMuted)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-          }
-          .buttonStyle(.glass)
-
-          Spacer(minLength: 4)
-
-          if stopMode {
-            Button(action: onStop) {
-              Image(systemName: "stop.fill")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(palette.error, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop run")
-          } else {
-            Button(action: onSend) {
-              Group {
-                if isSending {
-                  ProgressView()
-                    .controlSize(.small)
-                } else {
-                  Image(systemName: "arrow.up")
-                    .font(.subheadline.weight(.bold))
+      GlassEffectContainer(spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
+          if !draftAttachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(spacing: 8) {
+                ForEach(draftAttachments) { item in
+                  attachmentChip(item, palette: palette)
                 }
               }
-              .frame(width: 34, height: 34)
             }
-            .buttonStyle(.glassProminent)
+          }
+
+          TextField("Message Zhermex…", text: $text, selection: $selection, axis: .vertical)
+            .lineLimit(1...6)
+            .font(.body)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .onKeyPress(.downArrow) {
+              guard showSlashSuggestions else { return .ignored }
+              highlightedIndex = (clampedHighlightedIndex + 1) % filteredSkills.count
+              return .handled
+            }
+            .onKeyPress(.upArrow) {
+              guard showSlashSuggestions else { return .ignored }
+              highlightedIndex =
+                (clampedHighlightedIndex - 1 + filteredSkills.count) % filteredSkills.count
+              return .handled
+            }
+            .onKeyPress(.tab) {
+              guard showSlashSuggestions else { return .ignored }
+              selectSkill(filteredSkills[clampedHighlightedIndex])
+              return .handled
+            }
+            .onKeyPress(.return) {
+              guard showSlashSuggestions else { return .ignored }
+              selectSkill(filteredSkills[clampedHighlightedIndex])
+              return .handled
+            }
+            .onKeyPress(.escape) {
+              guard showSlashSuggestions else { return .ignored }
+              dismissedTokenKey = slashTokenKey
+              return .handled
+            }
+
+          HStack(spacing: 8) {
+            Menu {
+              Button {
+                onSelectAttachment(.files)
+              } label: {
+                Label("Choose Files", systemImage: "folder")
+              }
+
+              Button {
+                onSelectAttachment(.photoLibrary)
+              } label: {
+                Label("Photo Library", systemImage: "photo.on.rectangle")
+              }
+              .disabled(visionBlocked)
+
+              if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button {
+                  onSelectAttachment(.camera)
+                } label: {
+                  Label("Take Photo", systemImage: "camera")
+                }
+                .disabled(visionBlocked)
+              }
+
+              Button {
+                onSelectAttachment(.pasteClipboard)
+              } label: {
+                Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+              }
+            } label: {
+              Image(systemName: "plus")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 30, height: 30)
+            }
+            .menuOrder(.fixed)
+            .buttonStyle(.glass)
             .buttonBorderShape(.circle)
-            .disabled(!canSend)
-            .accessibilityLabel("Send message")
+            .accessibilityLabel("Add attachment")
+
+            Button(action: onTapModel) {
+              HStack(spacing: 6) {
+                Circle()
+                  .fill(statusColor)
+                  .frame(width: 7, height: 7)
+                Text(modelLabel)
+                  .font(.footnote.weight(.medium))
+                  .foregroundStyle(palette.textMuted)
+                  .lineLimit(1)
+                Image(systemName: "chevron.down")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(palette.textMuted)
+              }
+              .padding(.horizontal, 10)
+              .padding(.vertical, 6)
+            }
+            .buttonStyle(.glass)
+
+            Spacer(minLength: 4)
+
+            if stopMode {
+              Button(action: onStop) {
+                Image(systemName: "stop.fill")
+                  .font(.subheadline.weight(.bold))
+                  .foregroundStyle(.white)
+                  .frame(width: 34, height: 34)
+                  .background(palette.error, in: Circle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Stop run")
+            } else {
+              Button(action: onSend) {
+                Group {
+                  if isSending {
+                    ProgressView()
+                      .controlSize(.small)
+                  } else {
+                    Image(systemName: "arrow.up")
+                      .font(.subheadline.weight(.bold))
+                  }
+                }
+                .frame(width: 34, height: 34)
+              }
+              .buttonStyle(.glassProminent)
+              .buttonBorderShape(.circle)
+              .disabled(!canSend)
+              .accessibilityLabel("Send message")
+            }
           }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+      }
+    }
+    .onChange(of: slashTokenKey) { _, nextKey in
+      highlightedIndex = 0
+      if nextKey == nil {
+        dismissedTokenKey = nil
+      }
+    }
+    .onChange(of: text) { _, nextText in
+      if nextText.isEmpty {
+        selection = nil
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func slashSuggestionsCard(palette: ZhermexPalette) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 6) {
+        Image(systemName: "sparkles")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(palette.textMuted)
+        Text("Skills")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(palette.textMuted)
+        Spacer()
+        Button {
+          dismissedTokenKey = slashTokenKey
+        } label: {
+          Image(systemName: "xmark")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(palette.textMuted)
+            .padding(4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Dismiss skill suggestions")
       }
       .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+      .padding(.vertical, 8)
+
+      Divider()
+
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 2) {
+          ForEach(Array(filteredSkills.enumerated()), id: \.element.id) { index, skill in
+            let isHighlighted = index == clampedHighlightedIndex
+            Button {
+              selectSkill(skill)
+            } label: {
+              VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                  Text("/\(skill.slug)")
+                    .font(.caption.monospaced().weight(.semibold))
+                    .foregroundStyle(palette.text)
+                    .lineLimit(1)
+                  if let category = skill.category, !category.isEmpty {
+                    Text(category)
+                      .font(.caption2.weight(.medium))
+                      .foregroundStyle(palette.textMuted)
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 2)
+                      .background(palette.surfaceMuted, in: Capsule())
+                  }
+                  Spacer(minLength: 0)
+                }
+                if !skill.description.isEmpty {
+                  Text(skill.description)
+                    .font(.caption)
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+                }
+              }
+              .padding(.horizontal, 10)
+              .padding(.vertical, 7)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(
+                isHighlighted ? palette.surfaceMuted : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+              )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(6)
+      }
+      .frame(maxHeight: 200)
     }
+    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
   }
 
   @ViewBuilder

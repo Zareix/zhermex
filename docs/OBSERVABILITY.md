@@ -120,6 +120,7 @@ cron.run (cron_id, cron_name, cron.kind, profile, is_manual, status, duration_ms
 | `skill.created` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`), `source` (`proactive` \| `requested`), `size_bytes` |
 | `skill.updated` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`), `source` (`proactive` \| `requested`), `size_bytes` |
 | `skill.deleted` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `skill_slug`, `actor` (`api` \| `tool`), `source` (`proactive` \| `requested`), `size_bytes` |
+| `skill.preloaded` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `source` (`chat` \| `cron`), `skill_slug`, `size_bytes` |
 | `skill.reflection.started` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `model` |
 | `skill.reflection.skipped` | `debug` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `reason` (`no_tool_calls` \| `explicit_skill_write`) |
 | `skill.reflection.completed` | `info` | `request_id`, `run_id`, `session_id`, `profile`, `user_id`, `model`, `outcome` (`updated` \| `none` \| `skipped`), `iterations`, `skills_written`, `duration_ms` |

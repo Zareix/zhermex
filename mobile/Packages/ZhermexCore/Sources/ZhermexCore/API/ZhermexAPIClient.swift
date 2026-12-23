@@ -415,12 +415,13 @@ public final class ZhermexAPIClient: Sendable {
   public func sendMessage(
     sessionId: String,
     content: MessageContentPayload,
-    queue: Bool? = nil
+    queue: Bool? = nil,
+    skills: [String]? = nil
   ) async throws -> SendMessageResponse {
     try await request(
       path: "/sessions/\(encodePathSegment(sessionId))/messages",
       method: "POST",
-      body: SendMessageBody(content: content, queue: queue)
+      body: SendMessageBody(content: content, queue: queue, skills: skills)
     )
   }
 
@@ -431,7 +432,7 @@ public final class ZhermexAPIClient: Sendable {
     try await request(
       path: "/sessions/\(encodePathSegment(sessionId))/steer",
       method: "POST",
-      body: SendMessageBody(content: content, queue: nil)
+      body: SendMessageBody(content: content, queue: nil, skills: nil)
     )
   }
 
@@ -1022,9 +1023,10 @@ private struct UpdateSessionRequest: Encodable {
 private struct SendMessageBody: Encodable {
   let content: MessageContentPayload
   let queue: Bool?
+  let skills: [String]?
 
   enum CodingKeys: String, CodingKey {
-    case content, parts, queue
+    case content, parts, queue, skills
   }
 
   func encode(to encoder: Encoder) throws {
@@ -1036,6 +1038,9 @@ private struct SendMessageBody: Encodable {
       try container.encode(parts, forKey: .parts)
     }
     try container.encodeIfPresent(queue, forKey: .queue)
+    if let skills, !skills.isEmpty {
+      try container.encode(skills, forKey: .skills)
+    }
   }
 }
 

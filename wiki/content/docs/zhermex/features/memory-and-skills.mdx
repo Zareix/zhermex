@@ -39,6 +39,15 @@ description: Compile a concise morning briefing from calendar, RSS feeds, and ho
 
 To keep token usage low, `ContextBuilder` injects only the lightweight **skills index** (`name` + `description`) into the system prompt. When a task matches a skill, the agent loads the full `SKILL.md` (or auxiliary files) on demand via `skill_view` — or creates/updates skills itself via `skill_manage`.
 
+### Native slash invocation & autocomplete
+
+You can explicitly force one or more skills to load for a turn without waiting for the model to call `skill_view`:
+
+- **Composer autocomplete (Web & iOS)**: type `/` at the start of a message or after a space (never inside URLs or relative paths) to open the active profile's skills menu. Filter live by slug, name, or description, navigate with `↑` / `↓`, insert with `Tab` or `Enter`, or dismiss with `Esc` (`Enter` sends normally when the menu is closed or has no matches).
+- **Categorized slugs & short names**: both full slugs (`/devops/dockstack-api`) and unambiguous short names (`/dockstack-api`) are resolved server-side. Ambiguous short names return a clear validation error listing the matching slugs; unknown `/tokens` (such as `/etc/hosts` or `/api/v1`) are left untouched as normal text.
+- **Prompt-cache-safe preloading**: resolved `SKILL.md` contents are injected into the run's mutable system context block (`<preloaded_skills>`), keeping the cached static system prefix byte-identical. Each preloaded skill is capped at 64 KiB (256 KiB combined per run) and logged as `skill.preloaded`.
+- **API support**: `POST /api/v1/sessions/{id}/messages` also accepts an optional `skills: ["..."]` array to preload skills programmatically without inline `/slug` tokens.
+
 ### Asynchronous skill reflection
 
 The main chat agent never creates or updates skills on its own: during a response it only calls `skill_manage` when the user explicitly asks for it (`source: "requested"`). Memory writes stay synchronous in the main agent process.
