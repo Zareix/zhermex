@@ -2775,12 +2775,39 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(revisions.as_array().unwrap().len(), 2);
+        // Pre-existing DEFAULT_MEMORY_MD baseline + two edits = 3 revisions.
+        assert_eq!(revisions.as_array().unwrap().len(), 3);
+        assert_eq!(revisions[2]["action"], "created");
         assert_eq!(revisions[1]["actor"], "api");
         assert_eq!(revisions[1]["source"], "manual");
         let first_rev_id = revisions[1]["id"].as_str().unwrap().to_string();
         let latest_rev_id = revisions[0]["id"].as_str().unwrap().to_string();
 
+        // Diff against previous revision works on the latest revision too.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/v1/revisions/{latest_rev_id}/diff?compare=previous"
+                ))
+                .header("authorization", &auth)
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let prev_diff: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let prev_diff_text = prev_diff["files"][0]["diff"].as_str().unwrap();
+        assert!(prev_diff_text.contains("-v1"));
+        assert!(prev_diff_text.contains("+v2"));
+
+        // Default diff compares current live file (-) versus the revision (+).
         let res = app
             .clone()
             .oneshot(

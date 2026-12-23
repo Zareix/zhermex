@@ -62,7 +62,9 @@ use zhermex_tools::skills::{
     SkillDetail, SkillInfo, delete_skill as remove_skill_dir, list_skills as discover_skill_infos,
     read_skill_detail, skill_exists, write_skill_content,
 };
-use zhermex_tools::versioning::{RevisionOrigin, record_memory_revision};
+use zhermex_tools::versioning::{
+    RevisionOrigin, capture_memory_baseline, record_memory_baseline, record_memory_revision,
+};
 
 use crate::attachments::{
     AttachmentUploadResponse, delete_attachment, get_attachment, upload_attachment,
@@ -2491,7 +2493,11 @@ async fn put_memory(
     let layout = state.home.profile(&auth.active_profile.slug)?;
     let profile_store = state.profile_store(&auth.active_profile.slug).await?;
     let store = MarkdownMemoryStore::new(layout.clone());
+    let baseline = capture_memory_baseline(&profile_store, &layout, target)?;
     store.write(target, &req.content).await?;
+    if let Some(files) = baseline {
+        record_memory_baseline(&profile_store, target, files)?;
+    }
     record_memory_revision(
         &profile_store,
         &layout,

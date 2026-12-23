@@ -189,6 +189,47 @@ impl ProfileStore {
         Ok(out)
     }
 
+    pub fn has_content_revisions(&self, kind: &str, target: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM content_revisions
+                 WHERE kind = ?1 AND target = ?2
+                 LIMIT 1",
+                params![kind, target],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(exists.is_some())
+    }
+
+    pub fn get_previous_content_revision(
+        &self,
+        current: &ContentRevisionMeta,
+    ) -> Result<Option<ContentRevisionRecord>> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let row = conn
+            .query_row(
+                "SELECT id, kind, target, action, actor, source, session_id, run_id,
+                        size_bytes, files_count, created_at, snapshot_json
+                 FROM content_revisions
+                 WHERE kind = ?1 AND target = ?2
+                   AND (created_at < ?3 OR (created_at = ?3 AND id < ?4))
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 1",
+                params![current.kind, current.target, current.created_at, current.id],
+                |row| {
+                    let meta = row_to_meta(row)?;
+                    let snapshot_json: String = row.get(11)?;
+                    Ok((meta, snapshot_json))
+                },
+            )
+            .optional()
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        decode_revision_row(row)
+    }
+
     pub fn get_content_revision(&self, id: &str) -> Result<Option<ContentRevisionRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let row = conn
@@ -205,20 +246,26 @@ impl ProfileStore {
             )
             .optional()
             .map_err(|e| ZhermexError::Storage(e.to_string()))?;
-        let Some((meta, snapshot_json)) = row else {
-            return Ok(None);
-        };
-        let snapshot: StoredSnapshot = serde_json::from_str(&snapshot_json)
-            .map_err(|e| ZhermexError::Storage(format!("corrupt revision snapshot: {e}")))?;
-        let mut files = Vec::with_capacity(snapshot.files.len());
-        for file in snapshot.files {
-            let bytes = BASE64
-                .decode(file.content_b64)
-                .map_err(|e| ZhermexError::Storage(format!("corrupt revision file: {e}")))?;
-            files.push((file.path, bytes));
-        }
-        Ok(Some(ContentRevisionRecord { meta, files }))
+        decode_revision_row(row)
     }
+}
+
+fn decode_revision_row(
+    row: Option<(ContentRevisionMeta, String)>,
+) -> Result<Option<ContentRevisionRecord>> {
+    let Some((meta, snapshot_json)) = row else {
+        return Ok(None);
+    };
+    let snapshot: StoredSnapshot = serde_json::from_str(&snapshot_json)
+        .map_err(|e| ZhermexError::Storage(format!("corrupt revision snapshot: {e}")))?;
+    let mut files = Vec::with_capacity(snapshot.files.len());
+    for file in snapshot.files {
+        let bytes = BASE64
+            .decode(file.content_b64)
+            .map_err(|e| ZhermexError::Storage(format!("corrupt revision file: {e}")))?;
+        files.push((file.path, bytes));
+    }
+    Ok(Some(ContentRevisionRecord { meta, files }))
 }
 
 fn row_to_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<ContentRevisionMeta> {
@@ -286,6 +333,20 @@ mod tests {
         let rec = store.get_content_revision(&second.id).unwrap().unwrap();
         assert_eq!(rec.files, vec![("MEMORY.md".to_string(), b"v2".to_vec())]);
         assert!(store.get_content_revision("missing").unwrap().is_none());
+        assert!(store.has_content_revisions("memory", "memory").unwrap());
+        assert!(!store.has_content_revisions("memory", "user").unwrap());
+        let prev = store
+            .get_previous_content_revision(&second)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prev.meta.id, first.id);
+        assert_eq!(prev.files, vec![("MEMORY.md".to_string(), b"v1".to_vec())]);
+        assert!(
+            store
+                .get_previous_content_revision(&first)
+                .unwrap()
+                .is_none()
+        );
 
         // Other targets are isolated.
         store.record_content_revision(input("user", "u1")).unwrap();

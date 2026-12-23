@@ -62,6 +62,7 @@ function MemoryEditor({ id: target, file, description }: (typeof TARGETS)[number
       setSavedToast(true)
       queryClient.setQueryData(["memory", target], updated)
       queryClient.invalidateQueries({ queryKey: ["revisions", "memory", target] })
+      queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
       setTimeout(() => setSavedToast(false), 2000)
     },
     onError: (err) => {

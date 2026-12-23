@@ -289,6 +289,8 @@ export interface RevisionDetailResponse {
   files: RevisionFileView[]
 }
 
+export type RevisionDiffCompare = "previous" | "current"
+
 export interface RevisionDiffFile {
   path: string
   status: "added" | "removed" | "modified"
@@ -1220,7 +1222,8 @@ export const api = {
     request<ContentRevisionMeta[]>(`/revisions?kind=${kind}&target=${encodeURIComponent(target)}`),
   listRevisionTargets: (kind: RevisionKind) => request<string[]>(`/revision-targets?kind=${kind}`),
   getRevision: (id: string) => request<RevisionDetailResponse>(`/revisions/${id}`),
-  diffRevision: (id: string) => request<RevisionDiffResponse>(`/revisions/${id}/diff`),
+  diffRevision: (id: string, compare: RevisionDiffCompare = "previous") =>
+    request<RevisionDiffResponse>(`/revisions/${id}/diff?compare=${compare}`),
   restoreRevision: (id: string) =>
     request<RevisionDetailResponse>(`/revisions/${id}/restore`, { method: "POST" }),
   getConfig: () => request<ConfigResponse>("/config"),

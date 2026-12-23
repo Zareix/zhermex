@@ -7,6 +7,9 @@ use zhermex_storage::{ContentRevisionInput, ContentRevisionMeta, ProfileStore};
 
 use crate::skills::{SKILL_WRITE_LOCK, validate_skill_content, validate_skill_slug};
 
+/// Relative file path and raw bytes captured for a content revision snapshot.
+pub type SnapshotFiles = Vec<(String, Vec<u8>)>;
+
 /// Origin metadata attached to every memory/skill revision.
 #[derive(Debug, Clone)]
 pub struct RevisionOrigin {
@@ -120,6 +123,78 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> R
         }
     }
     Ok(())
+}
+
+/// Captures an existing unversioned memory file before its first edit so the
+/// pre-edit content is preserved as a baseline revision once the write succeeds.
+pub fn capture_memory_baseline(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    target: MemoryTarget,
+) -> Result<Option<SnapshotFiles>> {
+    let target_str = memory_target_str(target);
+    if store.has_content_revisions("memory", target_str)? {
+        return Ok(None);
+    }
+    let path = memory_path(layout, target);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(vec![(memory_file_name(target).to_string(), bytes)]))
+}
+
+pub fn record_memory_baseline(
+    store: &ProfileStore,
+    target: MemoryTarget,
+    files: SnapshotFiles,
+) -> Result<ContentRevisionMeta> {
+    store.record_content_revision(ContentRevisionInput {
+        kind: "memory".to_string(),
+        target: memory_target_str(target).to_string(),
+        action: "created".to_string(),
+        actor: "api".to_string(),
+        source: "manual".to_string(),
+        session_id: None,
+        run_id: None,
+        files,
+    })
+}
+
+/// Captures an existing unversioned skill before its first tracked edit.
+pub fn capture_skill_baseline(
+    store: &ProfileStore,
+    layout: &ProfileLayout,
+    slug: &str,
+) -> Result<Option<SnapshotFiles>> {
+    if store.has_content_revisions("skill", slug)? {
+        return Ok(None);
+    }
+    let files = skill_snapshot_files(layout, slug)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(files))
+}
+
+pub fn record_skill_baseline(
+    store: &ProfileStore,
+    slug: &str,
+    files: SnapshotFiles,
+) -> Result<ContentRevisionMeta> {
+    store.record_content_revision(ContentRevisionInput {
+        kind: "skill".to_string(),
+        target: slug.to_string(),
+        action: "created".to_string(),
+        actor: "api".to_string(),
+        source: "manual".to_string(),
+        session_id: None,
+        run_id: None,
+        files,
+    })
 }
 
 pub fn record_memory_revision(

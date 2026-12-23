@@ -30,7 +30,14 @@ import {
   ResponsiveDialogTitle,
 } from "@/components/ui/responsive-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ApiClientError, type ContentRevisionMeta, type RevisionKind, api } from "@/lib/api"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import {
+  ApiClientError,
+  type ContentRevisionMeta,
+  type RevisionDiffCompare,
+  type RevisionKind,
+  api,
+} from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 interface RevisionHistoryProps {
@@ -107,6 +114,7 @@ function DiffLines({ diff }: { diff: string }) {
 export function RevisionHistory({ kind, target, onRestored }: RevisionHistoryProps) {
   const queryClient = useQueryClient()
   const [selected, setSelected] = useState<ContentRevisionMeta | null>(null)
+  const [compare, setCompare] = useState<RevisionDiffCompare>("previous")
   const [error, setError] = useState<string | null>(null)
 
   const revisionsQuery = useQuery({
@@ -116,9 +124,10 @@ export function RevisionHistory({ kind, target, onRestored }: RevisionHistoryPro
   })
 
   const diffQuery = useQuery({
-    queryKey: ["revision-diff", selected?.id],
-    queryFn: () => api.diffRevision(selected!.id),
+    queryKey: ["revision-diff", selected?.id, compare],
+    queryFn: () => api.diffRevision(selected!.id, compare),
     enabled: Boolean(selected),
+    staleTime: 0,
   })
 
   const restoreMutation = useMutation({
@@ -127,6 +136,7 @@ export function RevisionHistory({ kind, target, onRestored }: RevisionHistoryPro
       setSelected(null)
       setError(null)
       queryClient.invalidateQueries({ queryKey: ["revisions", kind, target] })
+      queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
       onRestored?.()
     },
     onError: (err) => {
@@ -214,6 +224,7 @@ export function RevisionHistory({ kind, target, onRestored }: RevisionHistoryPro
                       variant="outline"
                       onClick={() => {
                         setError(null)
+                        setCompare("previous")
                         setSelected(rev)
                       }}
                     >
@@ -245,10 +256,22 @@ export function RevisionHistory({ kind, target, onRestored }: RevisionHistoryPro
                 `${formatTimestamp(selected.created_at)} · ${ACTION_LABELS[selected.action] ?? selected.action} · ${
                   (SOURCE_LABELS[selected.source] ?? { label: selected.source }).label
                 }`}
-              . The diff shows current content (-) versus this revision (+).
+              .{" "}
+              {compare === "previous"
+                ? "Showing changes introduced by this revision: previous (-) versus this revision (+)."
+                : "Showing current content (-) versus this revision (+)."}
             </ResponsiveDialogDescription>
           </ResponsiveDialogHeader>
           <ResponsiveDialogBody className="space-y-3">
+            <Tabs
+              value={compare}
+              onValueChange={(value) => setCompare(value as RevisionDiffCompare)}
+            >
+              <TabsList>
+                <TabsTrigger value="previous">Changes in revision</TabsTrigger>
+                <TabsTrigger value="current">Diff vs current</TabsTrigger>
+              </TabsList>
+            </Tabs>
             {error && (
               <Alert variant="destructive">
                 <WarningCircleIcon className="size-4" />
@@ -268,7 +291,9 @@ export function RevisionHistory({ kind, target, onRestored }: RevisionHistoryPro
               </Alert>
             ) : (diffQuery.data?.files.length ?? 0) === 0 ? (
               <p className="text-sm text-muted-foreground">
-                No differences with the current version.
+                {compare === "previous"
+                  ? "No changes recorded in this revision."
+                  : "No differences with the current version."}
               </p>
             ) : (
               diffQuery.data?.files.map((file) => (

@@ -13,7 +13,9 @@ use zhermex_core::traits::{Tool, ToolContext, ToolDefinition, ToolOutput};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::ProfileStore;
 
-use crate::versioning::{RevisionOrigin, record_skill_revision};
+use crate::versioning::{
+    RevisionOrigin, capture_skill_baseline, record_skill_baseline, record_skill_revision,
+};
 
 /// Hard cap on a single `SKILL.md` file (64 KiB).
 pub const MAX_SKILL_BYTES: usize = 64 * 1024;
@@ -262,10 +264,18 @@ pub fn write_skill_content(
     std::fs::create_dir_all(&dir)?;
     let skill_md = dir.join("SKILL.md");
     let existed = skill_md.is_file();
+    let baseline = if existed {
+        capture_skill_baseline(store, layout, &slug)?
+    } else {
+        None
+    };
     let tmp = dir.join("SKILL.md.tmp");
     std::fs::write(&tmp, content)?;
     std::fs::rename(&tmp, &skill_md)?;
     drop(_guard);
+    if let Some(files) = baseline {
+        record_skill_baseline(store, &slug, files)?;
+    }
     record_skill_revision(
         store,
         layout,

@@ -1367,6 +1367,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "description": "Diff base: 'current' (default, live file vs revision) or 'previous' (previous revision vs this revision)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5884,7 +5893,7 @@
         "properties": {
           "diff": {
             "type": "string",
-            "description": "Unified-style line diff from the current file (`-`) to the revision (`+`)."
+            "description": "Unified-style line diff from the base (`-`) to the target (`+`)."
           },
           "path": {
             "type": "string"

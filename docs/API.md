@@ -87,7 +87,7 @@ export const zhermex = createClient<paths>({
 | | `GET /skills` · `GET/PUT/DELETE /skills/{name}` | CRUD complet des skills `agentskills.io`. `{name}` accepte un chemin de catégorie (`devops/dockstack-api`, encodé `%2F` si besoin) ou un nom court unique. |
 | | `GET /revisions?kind=memory\|skill&target=...` | Liste les révisions d'une mémoire (`memory`/`user`/`soul`) ou d'un skill (historique le plus récent d'abord, métadonnées `action`, `actor`, `source`, `session_id`, `run_id`, timestamp, taille). |
 | | `GET /revision-targets?kind=skill` | Liste les cibles ayant un historique (permet de retrouver un skill supprimé et de le restaurer). |
-| | `GET /revisions/{id}` · `GET /revisions/{id}/diff` | Détail d'une révision (fichiers) et diff ligne à ligne entre le contenu courant (`-`) et la révision (`+`). |
+| | `GET /revisions/{id}` · `GET /revisions/{id}/diff?compare=previous\|current` | Détail d'une révision (fichiers) et diff ligne à ligne par rapport à la révision précédente (`compare=previous`, changements introduits par la révision) ou au fichier courant (`compare=current`, défaut). |
 | | `POST /revisions/{id}/restore` | Restaure une révision mémoire ou skill (y compris un skill supprimé et ses fichiers annexes) de façon non destructive : enregistre une nouvelle révision `action: "restored"`, `source: "restore"`. |
 | **Config & Modèles** | `GET /config` · `PUT /config` | Lecture/écriture structurée ou YAML (`scope: "profile" \| "global"`) avec backup auto, préservation des secrets masqués et flag `code_enabled`. |
 | | `GET /providers/{name}/models` | Découverte dynamique des modèles via `{base_url}/models`. |

@@ -27,7 +27,13 @@ const persister = createAsyncStoragePersister({
 })
 
 // Full session logs / editors would blow the 5 MB localStorage quota; lists and config stay.
-const NON_PERSISTED_QUERIES = new Set(["session", "skill", "memory", "session-queue"])
+const NON_PERSISTED_QUERIES = new Set([
+  "session",
+  "skill",
+  "memory",
+  "session-queue",
+  "revision-diff",
+])
 
 const rootEl = document.getElementById("root")
 if (!rootEl) {

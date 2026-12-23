@@ -98,6 +98,7 @@ export function SkillsPage() {
       queryClient.invalidateQueries({ queryKey: ["skills"] })
       queryClient.invalidateQueries({ queryKey: ["revisions", "skill", selectedSlug] })
       queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
+      queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
       setTimeout(() => setSaved(false), 2000)
     },
     onError: (err) => {
@@ -123,6 +124,7 @@ export function SkillsPage() {
       queryClient.invalidateQueries({ queryKey: ["skills"] })
       queryClient.invalidateQueries({ queryKey: ["revisions", "skill", created.slug] })
       queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
+      queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
     },
     onError: (err) => {
       setError(err instanceof ApiClientError ? err.message : "Failed to create skill")
@@ -137,6 +139,7 @@ export function SkillsPage() {
       queryClient.invalidateQueries({ queryKey: ["skills"] })
       queryClient.invalidateQueries({ queryKey: ["revisions", "skill", slug] })
       queryClient.invalidateQueries({ queryKey: ["revision-targets", "skill"] })
+      queryClient.invalidateQueries({ queryKey: ["revision-diff"] })
     },
     onError: (err) => {
       setError(err instanceof ApiClientError ? err.message : "Failed to delete skill")

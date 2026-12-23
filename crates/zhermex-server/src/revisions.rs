@@ -41,8 +41,14 @@ pub struct RevisionDiffFile {
     pub path: String,
     /// `added` | `removed` | `modified`.
     pub status: String,
-    /// Unified-style line diff from the current file (`-`) to the revision (`+`).
+    /// Unified-style line diff from the base (`-`) to the target (`+`).
     pub diff: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct DiffRevisionQuery {
+    /// `current` (default: live file vs revision) or `previous` (previous revision vs this revision).
+    pub compare: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -221,7 +227,10 @@ pub async fn get_revision(
 #[utoipa::path(
     get,
     path = "/api/v1/revisions/{id}/diff",
-    params(("id" = String, Path, description = "Revision id")),
+    params(
+        ("id" = String, Path, description = "Revision id"),
+        ("compare" = Option<String>, Query, description = "Diff base: 'current' (default, live file vs revision) or 'previous' (previous revision vs this revision)")
+    ),
     responses(
         (status = 200, body = RevisionDiffResponse),
         (status = 404, body = crate::error::ErrorBody)
@@ -231,26 +240,43 @@ pub async fn diff_revision(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(id): Path<String>,
+    Query(query): Query<DiffRevisionQuery>,
 ) -> Result<Json<RevisionDiffResponse>, ApiError> {
     let store = state.profile_store(&auth.active_profile.slug).await?;
     let record = store
         .get_content_revision(&id)?
         .ok_or_else(|| ApiError(ZhermexError::NotFound(format!("revision '{id}' not found"))))?;
     let layout = state.home.profile(&auth.active_profile.slug)?;
-    let current = current_files(&layout, &record)?;
 
-    let current_map: BTreeMap<String, Vec<u8>> = current.into_iter().collect();
-    let revision_map: BTreeMap<String, Vec<u8>> = record.files.iter().cloned().collect();
-    let paths: std::collections::BTreeSet<String> = current_map
-        .keys()
-        .chain(revision_map.keys())
-        .cloned()
-        .collect();
+    let (old_files, new_files) = match query.compare.as_deref().unwrap_or("current") {
+        "current" => (current_files(&layout, &record)?, record.files.clone()),
+        "previous" => {
+            if record.meta.action == "deleted" {
+                (record.files.clone(), Vec::new())
+            } else {
+                let prev = store
+                    .get_previous_content_revision(&record.meta)?
+                    .map(|r| r.files)
+                    .unwrap_or_default();
+                (prev, record.files.clone())
+            }
+        }
+        other => {
+            return Err(ApiError(ZhermexError::Validation(format!(
+                "invalid compare mode '{other}': expected 'current' or 'previous'"
+            ))));
+        }
+    };
+
+    let old_map: BTreeMap<String, Vec<u8>> = old_files.into_iter().collect();
+    let new_map: BTreeMap<String, Vec<u8>> = new_files.into_iter().collect();
+    let paths: std::collections::BTreeSet<String> =
+        old_map.keys().chain(new_map.keys()).cloned().collect();
 
     let mut files = Vec::new();
     for path in paths {
-        let old = current_map.get(&path).map(|b| String::from_utf8_lossy(b));
-        let new = revision_map.get(&path).map(|b| String::from_utf8_lossy(b));
+        let old = old_map.get(&path).map(|b| String::from_utf8_lossy(b));
+        let new = new_map.get(&path).map(|b| String::from_utf8_lossy(b));
         let old_str = old.as_deref().unwrap_or("");
         let new_str = new.as_deref().unwrap_or("");
         if old_str == new_str {

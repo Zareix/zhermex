@@ -11,7 +11,9 @@ use zhermex_core::traits::{
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::ProfileStore;
 
-use crate::versioning::{RevisionOrigin, record_memory_revision};
+use crate::versioning::{
+    RevisionOrigin, capture_memory_baseline, record_memory_baseline, record_memory_revision,
+};
 
 const RECOMMENDED_MEMORY_CHARS: usize = 12_000;
 const RECOMMENDED_USER_CHARS: usize = 6_000;
@@ -194,6 +196,9 @@ impl Tool for MemoryWriteTool {
         let parsed: MemoryWriteArgs = serde_json::from_value(args)
             .map_err(|e| ZhermexError::Validation(format!("invalid memory_write args: {e}")))?;
 
+        let baseline =
+            capture_memory_baseline(&self.profile_store, self.store.layout(), parsed.target)?;
+
         let result = match parsed.mode {
             MemoryWriteMode::Replace => self.store.write(parsed.target, &parsed.content).await,
             MemoryWriteMode::Append => {
@@ -217,6 +222,15 @@ impl Tool for MemoryWriteTool {
 
         match result {
             Ok(()) => {
+                if let Some(files) = baseline
+                    && let Err(e) =
+                        record_memory_baseline(&self.profile_store, parsed.target, files)
+                {
+                    return Ok(ToolOutput {
+                        content: e.to_string(),
+                        is_error: true,
+                    });
+                }
                 let origin = RevisionOrigin::tool("requested", ctx);
                 if let Err(e) = record_memory_revision(
                     &self.profile_store,
