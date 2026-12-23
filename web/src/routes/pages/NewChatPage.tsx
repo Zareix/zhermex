@@ -8,6 +8,7 @@ import { useProviderModels } from "@/components/ModelSelector"
 import { ProfileBotAvatar } from "@/components/ProfileBotAvatar"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { ApiClientError, api } from "@/lib/api"
+import { useNewChatAvatarInteractive } from "@/lib/preferences"
 import { useActiveProfile } from "@/lib/useProfiles"
 
 export function NewChatPage() {
@@ -43,6 +44,7 @@ export function NewChatPage() {
   // Same keys as ChatProfileSelector / ProfileSwitcher: the empty chat greets
   // with the active profile's bot.
   const activeProfile = useActiveProfile()
+  const [avatarInteractive] = useNewChatAvatarInteractive()
 
   const startMutation = useMutation({
     mutationFn: async (parts: ReturnType<typeof attachments.buildParts>) => {
@@ -85,6 +87,7 @@ export function NewChatPage() {
               <ProfileBotAvatar
                 profile={activeProfile}
                 size={72}
+                interactive={avatarInteractive}
                 title={`Profil ${activeProfile.slug}`}
                 className="mb-2"
               />
