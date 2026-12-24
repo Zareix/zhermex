@@ -104,6 +104,14 @@ final class AppRouter {
     )
   }
 
+  func openNewChat(profileSlug: String, auth: AuthStore) async {
+    await openChatRoute(
+      ChatRoute(sessionId: nil, title: "New chat"),
+      profileSlug: profileSlug,
+      auth: auth
+    )
+  }
+
   private func openChatRoute(
     _ route: ChatRoute,
     profileSlug: String?,

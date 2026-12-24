@@ -6,7 +6,6 @@ struct SessionsView: View {
   @Environment(AuthStore.self) private var auth
   @Environment(AppRouter.self) private var router
   @Environment(\.colorScheme) private var colorScheme
-  @Environment(\.displayScale) private var displayScale
   @Environment(\.scenePhase) private var scenePhase
 
   @State private var sessions: [SessionListItem] = []
@@ -18,6 +17,7 @@ struct SessionsView: View {
   @State private var error: String?
   @State private var requestCounter = 0
 
+  @State private var showProfilePicker = false
   @State private var actionTargetSession: SessionListItem?
 
   private var trimmedQuery: String {
@@ -47,55 +47,6 @@ struct SessionsView: View {
     .navigationTitle("Chats")
     .searchable(text: $searchText, prompt: "Search conversations…")
     .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        Menu {
-          Picker(
-            "Switch profile",
-            selection: Binding(
-              get: { auth.activeProfile?.slug ?? "" },
-              set: { nextSlug in
-                guard !nextSlug.isEmpty, nextSlug != auth.activeProfile?.slug else { return }
-                Task {
-                  await auth.switchProfile(slug: nextSlug)
-                }
-              }
-            )
-          ) {
-            ForEach(auth.profiles) { profile in
-              Group {
-                if let icon = ZhermexBotAvatar.snapshotImage(
-                  profile: profile,
-                  size: 24,
-                  colorScheme: colorScheme,
-                  displayScale: displayScale
-                ) {
-                  Label {
-                    Text(profile.displayName)
-                  } icon: {
-                    Image(uiImage: icon)
-                  }
-                } else {
-                  Text(profile.displayName)
-                }
-              }
-              .tag(profile.slug)
-            }
-          }
-        } label: {
-          HStack(spacing: 6) {
-            ZhermexBotAvatar(profile: auth.activeProfile, size: 22)
-            Text(auth.activeProfile?.displayName ?? "Profile")
-              .font(.subheadline.weight(.medium))
-              .lineLimit(1)
-            Image(systemName: "chevron.down")
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(palette.textMuted)
-          }
-        }
-        .menuOrder(.fixed)
-        .accessibilityLabel("Switch profile")
-      }
-
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           includeCrons.toggle()
@@ -165,6 +116,17 @@ struct SessionsView: View {
         Task { await loadSessions(silent: true) }
       }
     }
+    .sheet(isPresented: $showProfilePicker) {
+      ProfilePickerSheet(
+        profiles: auth.profiles,
+        activeSlug: auth.activeProfile?.slug,
+        onSelect: { profile in
+          Task {
+            await router.openNewChat(profileSlug: profile.slug, auth: auth)
+          }
+        }
+      )
+    }
     .sheet(item: $actionTargetSession) { session in
       SessionActionsSheet(
         sessionId: session.id,
@@ -186,9 +148,17 @@ struct SessionsView: View {
     }
   }
 
+  private func composeNewChat() {
+    if auth.profiles.count > 1 {
+      showProfilePicker = true
+    } else {
+      router.openNewChat()
+    }
+  }
+
   private func floatingNewChatButton(palette: ZhermexPalette) -> some View {
     Button {
-      router.openNewChat()
+      composeNewChat()
     } label: {
       Image(systemName: "square.and.pencil")
         .font(.title3.weight(.semibold))
@@ -226,7 +196,7 @@ struct SessionsView: View {
         Text("Tap the compose button to start a new chat.")
       } actions: {
         GlassActionButton(title: "New Chat", systemImage: "square.and.pencil", role: .primary) {
-          router.openNewChat()
+          composeNewChat()
         }
       }
     } else {
