@@ -62,7 +62,7 @@ ring = "0.17"
 sha2 = "0.10"
 hex = "0.4"
 axum = { version = "0.8", features = ["macros", "multipart"] }
-axum-extra = { version = "0.10", features = ["cookie"] }
+axum-extra = { version = "0.12", features = ["cookie"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip", "limit"] }
 utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
