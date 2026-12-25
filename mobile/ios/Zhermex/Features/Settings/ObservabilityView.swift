@@ -2,7 +2,11 @@ import Charts
 import SwiftUI
 import ZhermexCore
 
+/// Profile-scoped usage analytics (`/stats`) and profile storage/health (`state.db`, MCP, crons).
+/// Global instance health, `global.db`, and OTLP settings live in `SystemHealthView`.
 struct ObservabilityView: View {
+  var profileSlug: String?
+
   @Environment(AuthStore.self) private var auth
   @Environment(\.colorScheme) private var colorScheme
 
@@ -11,6 +15,19 @@ struct ObservabilityView: View {
   @State private var health: HealthDetailsResponse?
   @State private var isLoading = true
   @State private var errorMessage: String?
+
+  private var targetProfile: ProfileRecord? {
+    resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
 
   private let dayOptions: [(label: String, days: Int)] = [
     ("7d", 7),
@@ -22,6 +39,15 @@ struct ObservabilityView: View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     List {
+      Section {
+        ProfileTargetBanner(
+          profile: targetProfile,
+          fallbackSlug: effectiveSlug,
+          isActiveProfile: isActiveProfile,
+          fileLabel: "state.db"
+        )
+      }
+
       Section {
         Picker("Window", selection: $days) {
           ForEach(dayOptions, id: \.days) { opt in
@@ -62,14 +88,15 @@ struct ObservabilityView: View {
       }
 
       if let health {
-        systemHealthSection(health: health, palette: palette)
+        profileHealthSection(health: health, palette: palette)
       }
     }
-    .navigationTitle("Usage & Health")
+    .navigationTitle("Usage & Storage")
+    .navigationBarTitleDisplayMode(.inline)
     .refreshable {
       await loadData(showLoader: false)
     }
-    .task(id: "\(days)-\(auth.profileVersion)") {
+    .task(id: "\(days)-\(effectiveSlug ?? "")-\(auth.profileVersion)") {
       await loadData(showLoader: stats == nil && health == nil)
     }
   }
@@ -317,26 +344,17 @@ struct ObservabilityView: View {
   }
 
   @ViewBuilder
-  private func systemHealthSection(health: HealthDetailsResponse, palette: ZhermexPalette) -> some View {
-    Section("System Health") {
-      LabeledContent("Server") {
-        Text("Zhermex v\(health.version) (\(health.status))")
-          .foregroundStyle(palette.text)
-      }
-      LabeledContent("Uptime") {
-        Text(formatUptime(health.uptimeSecs))
-          .foregroundStyle(palette.textMuted)
-      }
+  private func profileHealthSection(health: HealthDetailsResponse, palette: ZhermexPalette) -> some View {
+    Section {
       LabeledContent("Active Runs") {
-        Text("\(health.activeRuns.profileCount) profile / \(health.activeRuns.totalCount) total")
+        Text("\(health.activeRuns.profileCount)")
+          .font(.subheadline.monospacedDigit())
           .foregroundStyle(palette.textMuted)
       }
-      LabeledContent("Storage") {
-        Text(
-          "\(formatBytes(health.storage.profileDbBytes)) state.db · \(formatBytes(health.storage.globalDbBytes)) global.db"
-        )
-        .font(.caption)
-        .foregroundStyle(palette.textMuted)
+      LabeledContent("Profile DB") {
+        Text("\(formatBytes(health.storage.profileDbBytes)) state.db")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(palette.textMuted)
       }
       LabeledContent("Profile Data") {
         Text(
@@ -353,13 +371,10 @@ struct ObservabilityView: View {
         Text("\(health.crons.enabled)/\(health.crons.total) enabled · \(health.crons.running) running")
           .foregroundStyle(palette.textMuted)
       }
-      LabeledContent("Telemetry") {
-        Text(
-          "logs=\(health.observability.logFormat) · OTLP=\(health.observability.otlpEnabled ? health.observability.otlpProtocol : "off")"
-        )
-        .font(.caption)
-        .foregroundStyle(palette.textMuted)
-      }
+    } header: {
+      Text("Profile Health & Storage")
+    } footer: {
+      Text("Server uptime, global.db, LLM providers, and OTLP telemetry live under Global → Server & OTLP.")
     }
   }
 
@@ -387,9 +402,10 @@ struct ObservabilityView: View {
       isLoading = true
     }
     let selectedDays = days
+    let slug = effectiveSlug
     do {
-      async let statsTask = ZhermexAPIClient.shared.usageStats(days: selectedDays)
-      async let healthTask = ZhermexAPIClient.shared.healthDetails()
+      async let statsTask = ZhermexAPIClient.shared.usageStats(days: selectedDays, profileSlug: slug)
+      async let healthTask = ZhermexAPIClient.shared.healthDetails(profileSlug: slug)
       let (statsRes, healthRes) = try await (statsTask, healthTask)
       if Task.isCancelled { return }
       stats = statsRes
@@ -431,16 +447,6 @@ struct ObservabilityView: View {
     if cost == 0 { return "$0.00" }
     if cost < 0.01 { return String(format: "$%.4f", cost) }
     return String(format: "$%.2f", cost)
-  }
-
-  private func formatUptime(_ secs: Int) -> String {
-    let d = secs / 86_400
-    let h = (secs % 86_400) / 3_600
-    let m = (secs % 3_600) / 60
-    if d > 0 { return "\(d)d \(h)h" }
-    if h > 0 { return "\(h)h \(m)m" }
-    if m > 0 { return "\(m)m \(secs % 60)s" }
-    return "\(secs)s"
   }
 
   private func parseDayDate(_ raw: String) -> Date? {

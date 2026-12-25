@@ -166,26 +166,32 @@ private struct MainTabView: View {
           SettingsView()
             .navigationDestination(for: SettingsRoute.self) { route in
               switch route {
-              case .memory:
-                MemoryView()
-              case .skillsList:
-                SkillsListView()
-              case .skillEditor(let slug):
-                SkillEditorView(slug: slug)
-              case .mcp:
-                McpView()
-              case .observability:
-                ObservabilityView()
-              case .notifications:
+              case .systemHealth:
+                SystemHealthView()
+              case .notifiers:
                 NotificationsView()
-              case .configYaml:
-                ConfigYamlView()
+              case .integrations:
+                IntegrationsSettingsView()
               case .profiles:
                 ProfilesView()
               case .tokens:
                 TokensView()
-              case .codeSettings:
-                CodeSettingsView()
+              case .agentWeb(let profileSlug):
+                ProfileAgentWebView(profileSlug: profileSlug)
+              case .memory(let profileSlug):
+                MemoryView(profileSlug: profileSlug)
+              case .skillsList(let profileSlug):
+                SkillsListView(profileSlug: profileSlug)
+              case .skillEditor(let slug, let profileSlug):
+                SkillEditorView(slug: slug, profileSlug: profileSlug)
+              case .mcp(let profileSlug):
+                McpView(profileSlug: profileSlug)
+              case .codeSettings(let profileSlug):
+                CodeSettingsView(profileSlug: profileSlug)
+              case .profileUsage(let profileSlug):
+                ObservabilityView(profileSlug: profileSlug)
+              case .configYaml(let scope, let profileSlug):
+                ConfigYamlView(scope: scope, profileSlug: profileSlug)
               }
             }
         }

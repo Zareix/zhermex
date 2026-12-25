@@ -3,6 +3,9 @@ import UIKit
 import UserNotifications
 import ZhermexCore
 
+/// Global notification channels (`config.yaml` notifiers), device APNs registration,
+/// Live Activities toggle, and test notification sender.
+/// Per-profile alert rules and web tools live in `ProfileAgentWebView`.
 struct NotificationsView: View {
   @Environment(AuthStore.self) private var auth
   @Environment(PushNotificationManager.self) private var pushManager
@@ -10,7 +13,8 @@ struct NotificationsView: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.openURL) private var openURL
 
-  @State private var config: ConfigFullResponse?
+  @State private var notifiers: [String] = []
+  @State private var isLoaded = false
   @State private var isLoading = true
   @State private var isSending = false
   @State private var selectedNotifier: String = ""
@@ -23,48 +27,47 @@ struct NotificationsView: View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     List {
+      Section {
+        GlobalScopeBanner(fileLabel: "config.yaml")
+      }
+
       apnsSection(palette: palette)
       liveActivitiesSection
 
-      if isLoading && config == nil {
+      if isLoading && !isLoaded {
         Section {
           HStack(spacing: 10) {
             ProgressView()
-            Text("Loading configuration…")
+            Text("Loading notifiers…")
               .foregroundStyle(palette.textMuted)
           }
         }
-      } else if let config {
-        Section("Server Notifiers (APNs / Webhook)") {
-          LabeledContent("Default Notifier") {
-            Text(config.profile.notifications.defaultNotifier ?? "None")
-              .foregroundStyle(palette.text)
-          }
-          LabeledContent("Configured Notifiers") {
-            Text(config.notifiers.isEmpty ? "None" : config.notifiers.joined(separator: ", "))
+      } else {
+        Section {
+          if notifiers.isEmpty {
+            Text("No server notifiers configured in config.yaml.")
+              .font(.subheadline)
               .foregroundStyle(palette.textMuted)
-          }
-          LabeledContent("Long Run Alert") {
-            if let secs = config.profile.notifications.onLongRunSecs, secs > 0 {
-              Text("\(secs)s")
-                .foregroundStyle(palette.textMuted)
-            } else {
-              Text("Off")
-                .foregroundStyle(palette.textMuted)
+          } else {
+            ForEach(notifiers, id: \.self) { name in
+              Label(name, systemImage: "bell")
+                .font(.subheadline.monospaced())
+                .foregroundStyle(palette.text)
             }
           }
-          LabeledContent("Cron Failure Alert") {
-            Text(config.profile.notifications.onCronFailure ? "On" : "Off")
-              .foregroundStyle(
-                config.profile.notifications.onCronFailure ? palette.success : palette.textMuted)
-          }
+        } header: {
+          Text("Configured Notifiers (APNs / Webhook)")
+        } footer: {
+          Text(
+            "Shared across all profiles (config.yaml). Per-profile default notifier and alert triggers live under Profile → Agent, Alerts & Web."
+          )
         }
 
         Section("Send Test Notification") {
-          if !config.notifiers.isEmpty {
+          if !notifiers.isEmpty {
             Picker("Notifier", selection: $selectedNotifier) {
               Text("Default").tag("")
-              ForEach(config.notifiers, id: \.self) { notifier in
+              ForEach(notifiers, id: \.self) { notifier in
                 Text(notifier).tag(notifier)
               }
             }
@@ -91,41 +94,7 @@ struct NotificationsView: View {
               Spacer()
             }
           }
-          .disabled(isSending || config.notifiers.isEmpty)
-        }
-
-        Section {
-          LabeledContent("web_fetch") {
-            VStack(alignment: .trailing, spacing: 2) {
-              Text(config.profile.tools.webFetch.provider)
-                .foregroundStyle(palette.text)
-              if !config.profile.tools.webFetch.command.isEmpty {
-                Text(config.profile.tools.webFetch.command)
-                  .font(.caption.monospaced())
-                  .foregroundStyle(palette.textMuted)
-              }
-            }
-          }
-
-          LabeledContent("web_search") {
-            VStack(alignment: .trailing, spacing: 2) {
-              Text(config.profile.tools.webSearch.provider)
-                .foregroundStyle(palette.text)
-              if !config.profile.tools.webSearch.url.isEmpty {
-                Text(config.profile.tools.webSearch.url)
-                  .font(.caption.monospaced())
-                  .foregroundStyle(palette.textMuted)
-              } else if !config.profile.tools.webSearch.command.isEmpty {
-                Text(config.profile.tools.webSearch.command)
-                  .font(.caption.monospaced())
-                  .foregroundStyle(palette.textMuted)
-              }
-            }
-          }
-        } header: {
-          Text("Web Tools")
-        } footer: {
-          Text("Edit providers, notifiers, or web backends in Config YAML.")
+          .disabled(isSending || notifiers.isEmpty)
         }
       }
 
@@ -145,12 +114,13 @@ struct NotificationsView: View {
         }
       }
     }
-    .navigationTitle("Notifications & Web")
+    .navigationTitle("Notifiers & Push")
+    .navigationBarTitleDisplayMode(.inline)
     .refreshable {
       await pushManager.syncAuthenticationState(isAuthenticated: auth.status == .authenticated)
       await loadConfig()
     }
-    .task(id: auth.profileVersion) {
+    .task {
       await pushManager.syncAuthenticationState(isAuthenticated: auth.status == .authenticated)
       await loadConfig()
     }
@@ -286,12 +256,10 @@ struct NotificationsView: View {
     do {
       let res = try await ZhermexAPIClient.shared.getConfig()
       if Task.isCancelled { return }
-      config = res
-      if selectedNotifier.isEmpty,
-        let defaultNotifier = res.profile.notifications.defaultNotifier,
-        res.notifiers.contains(defaultNotifier)
-      {
-        selectedNotifier = defaultNotifier
+      notifiers = res.notifiers.sorted()
+      isLoaded = true
+      if !selectedNotifier.isEmpty && !notifiers.contains(selectedNotifier) {
+        selectedNotifier = ""
       }
       errorMessage = nil
     } catch {

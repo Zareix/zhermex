@@ -2,6 +2,8 @@ import SwiftUI
 import ZhermexCore
 
 struct McpView: View {
+  var profileSlug: String?
+
   @Environment(AuthStore.self) private var auth
   @Environment(\.colorScheme) private var colorScheme
 
@@ -11,10 +13,32 @@ struct McpView: View {
   @State private var flashMessage: String?
   @State private var errorMessage: String?
 
+  private var targetProfile: ProfileRecord? {
+    resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
+
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     List {
+      Section {
+        ProfileTargetBanner(
+          profile: targetProfile,
+          fallbackSlug: effectiveSlug,
+          isActiveProfile: isActiveProfile,
+          fileLabel: "profile.yaml"
+        )
+      }
+
       if let flashMessage {
         Section {
           Text(flashMessage)
@@ -44,7 +68,7 @@ struct McpView: View {
           ContentUnavailableView {
             Label("No MCP Servers", systemImage: "puzzlepiece.extension")
           } description: {
-            Text("No MCP servers configured in this profile. Add them under Config YAML.")
+            Text("No MCP servers configured in this profile. Add them under profile.yaml.")
           }
         }
         .listRowBackground(Color.clear)
@@ -133,7 +157,7 @@ struct McpView: View {
     .refreshable {
       await loadServers()
     }
-    .task(id: auth.profileVersion) {
+    .task(id: "\(effectiveSlug ?? "")-\(auth.profileVersion)") {
       await loadServers()
     }
   }
@@ -150,7 +174,7 @@ struct McpView: View {
 
   private func loadServers() async {
     do {
-      let list = try await ZhermexAPIClient.shared.listMcpServers()
+      let list = try await ZhermexAPIClient.shared.listMcpServers(profileSlug: effectiveSlug)
       if Task.isCancelled { return }
       servers = list
       errorMessage = nil
@@ -168,7 +192,7 @@ struct McpView: View {
     flashMessage = nil
     errorMessage = nil
     do {
-      let list = try await ZhermexAPIClient.shared.reloadMcpServers()
+      let list = try await ZhermexAPIClient.shared.reloadMcpServers(profileSlug: effectiveSlug)
       servers = list
       flashMessage = "Reloaded \(list.count) MCP server(s)."
     } catch {

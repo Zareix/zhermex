@@ -40,16 +40,24 @@ struct CronDetailRoute: Hashable, Sendable {
 }
 
 enum SettingsRoute: Hashable, Sendable {
-  case memory
-  case skillsList
-  case skillEditor(slug: String?)
-  case mcp
-  case observability
-  case notifications
-  case configYaml
+  // Global scope (`config.yaml` & account)
+  case systemHealth
+  case notifiers
+  case integrations
   case profiles
   case tokens
-  case codeSettings
+
+  // Profile scope (`profile.yaml` & workspace; `nil` targets the active profile)
+  case agentWeb(profileSlug: String?)
+  case memory(profileSlug: String?)
+  case skillsList(profileSlug: String?)
+  case skillEditor(slug: String?, profileSlug: String?)
+  case mcp(profileSlug: String?)
+  case codeSettings(profileSlug: String?)
+  case profileUsage(profileSlug: String?)
+
+  // Scope-bound YAML editor
+  case configYaml(scope: ConfigScope, profileSlug: String?)
 }
 
 @Observable

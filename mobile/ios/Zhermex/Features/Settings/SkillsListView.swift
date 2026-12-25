@@ -2,6 +2,8 @@ import SwiftUI
 import ZhermexCore
 
 struct SkillsListView: View {
+  var profileSlug: String?
+
   @Environment(AuthStore.self) private var auth
   @Environment(\.colorScheme) private var colorScheme
 
@@ -10,6 +12,19 @@ struct SkillsListView: View {
   @State private var hasLoadedOnce = false
   @State private var errorMessage: String?
   @State private var pendingDeleteSkill: SkillInfo?
+
+  private var targetProfile: ProfileRecord? {
+    resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
@@ -21,6 +36,15 @@ struct SkillsListView: View {
           .background(palette.background)
       } else if skills.isEmpty {
         List {
+          Section {
+            ProfileTargetBanner(
+              profile: targetProfile,
+              fallbackSlug: effectiveSlug,
+              isActiveProfile: isActiveProfile,
+              fileLabel: "skills/"
+            )
+          }
+
           if let errorMessage {
             Section {
               Text(errorMessage)
@@ -39,6 +63,15 @@ struct SkillsListView: View {
         }
       } else {
         List {
+          Section {
+            ProfileTargetBanner(
+              profile: targetProfile,
+              fallbackSlug: effectiveSlug,
+              isActiveProfile: isActiveProfile,
+              fileLabel: "skills/"
+            )
+          }
+
           if let errorMessage {
             Section {
               Text(errorMessage)
@@ -49,7 +82,9 @@ struct SkillsListView: View {
 
           Section {
             ForEach(skills) { skill in
-              NavigationLink(value: SettingsRoute.skillEditor(slug: skill.slug)) {
+              NavigationLink(
+                value: SettingsRoute.skillEditor(slug: skill.slug, profileSlug: effectiveSlug)
+              ) {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(skill.name.isEmpty ? skill.slug : skill.name)
                     .font(.body.weight(.semibold))
@@ -87,7 +122,7 @@ struct SkillsListView: View {
     .navigationTitle("Skills")
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
-        NavigationLink(value: SettingsRoute.skillEditor(slug: nil)) {
+        NavigationLink(value: SettingsRoute.skillEditor(slug: nil, profileSlug: effectiveSlug)) {
           Image(systemName: "plus")
         }
         .accessibilityLabel("New Skill")
@@ -96,7 +131,7 @@ struct SkillsListView: View {
     .refreshable {
       await loadSkills(showLoader: false)
     }
-    .task(id: auth.profileVersion) {
+    .task(id: "\(effectiveSlug ?? "")-\(auth.profileVersion)") {
       await loadSkills(showLoader: !hasLoadedOnce)
     }
     .onAppear {
@@ -132,7 +167,7 @@ struct SkillsListView: View {
       isLoading = true
     }
     do {
-      let fetched = try await ZhermexAPIClient.shared.listSkills()
+      let fetched = try await ZhermexAPIClient.shared.listSkills(profileSlug: effectiveSlug)
       if Task.isCancelled { return }
       skills = fetched
       errorMessage = nil
@@ -149,7 +184,7 @@ struct SkillsListView: View {
   private func deleteSkill(_ skill: SkillInfo) async {
     errorMessage = nil
     do {
-      try await ZhermexAPIClient.shared.deleteSkill(slug: skill.slug)
+      try await ZhermexAPIClient.shared.deleteSkill(slug: skill.slug, profileSlug: effectiveSlug)
       skills.removeAll { $0.slug == skill.slug }
     } catch {
       errorMessage = formatNetworkError(error)

@@ -2,6 +2,8 @@ import SwiftUI
 import ZhermexCore
 
 struct MemoryView: View {
+  var profileSlug: String?
+
   @Environment(AuthStore.self) private var auth
   @Environment(\.colorScheme) private var colorScheme
 
@@ -15,6 +17,19 @@ struct MemoryView: View {
   @State private var flashMessage: String?
   @State private var errorMessage: String?
 
+  private var targetProfile: ProfileRecord? {
+    resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
+
   private var hasUnsavedChanges: Bool {
     loadedTarget == target && content != savedContent
   }
@@ -27,6 +42,22 @@ struct MemoryView: View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     VStack(spacing: 12) {
+      ProfileTargetBanner(
+        profile: targetProfile,
+        fallbackSlug: effectiveSlug,
+        isActiveProfile: isActiveProfile,
+        fileLabel: fileName(for: target)
+      )
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(palette.border, lineWidth: 1)
+      )
+      .padding(.horizontal)
+      .padding(.top, 8)
+
       Picker("Memory Target", selection: $target) {
         ForEach(MemoryTarget.allCases) { item in
           Text(fileName(for: item)).tag(item)
@@ -34,7 +65,6 @@ struct MemoryView: View {
       }
       .pickerStyle(.segmented)
       .padding(.horizontal)
-      .padding(.top, 8)
 
       HStack(spacing: 8) {
         Text("\(content.count) / \(recommendedChars) recommended chars")
@@ -104,7 +134,7 @@ struct MemoryView: View {
         .disabled(isLoading || isSaving || loadedTarget != target)
       }
     }
-    .task(id: "\(target.rawValue)-\(auth.profileVersion)") {
+    .task(id: "\(target.rawValue)-\(effectiveSlug ?? "")-\(auth.profileVersion)") {
       await load(target: target)
     }
   }
@@ -133,7 +163,10 @@ struct MemoryView: View {
     flashMessage = nil
     errorMessage = nil
     do {
-      let response = try await ZhermexAPIClient.shared.getMemory(target: requestedTarget)
+      let response = try await ZhermexAPIClient.shared.getMemory(
+        target: requestedTarget,
+        profileSlug: effectiveSlug
+      )
       if Task.isCancelled || requestedTarget != target { return }
       content = response.content
       savedContent = response.content
@@ -154,7 +187,11 @@ struct MemoryView: View {
     errorMessage = nil
     let activeTarget = target
     do {
-      let updated = try await ZhermexAPIClient.shared.putMemory(target: activeTarget, content: content)
+      let updated = try await ZhermexAPIClient.shared.putMemory(
+        target: activeTarget,
+        content: content,
+        profileSlug: effectiveSlug
+      )
       savedContent = content
       recommendedChars = updated.recommendedChars
       flashMessage = "Saved \(fileName(for: activeTarget)) (\(updated.chars) chars)."
