@@ -24,5 +24,6 @@ just mobile-check        # Verify swift-format + swift-format lint + SwiftLint (
 just mobile-test         # Run ZhermexCore Swift Testing suite (-warnings-as-errors)
 just mobile-ios-build    # Build Debug for iOS Simulator (SWIFT_TREAT_WARNINGS_AS_ERRORS=YES)
 just mobile-ios-release  # Build Release for iOS Simulator (SWIFT_TREAT_WARNINGS_AS_ERRORS=YES)
+just mobile-ios-run      # Build Debug and launch in iOS Simulator (optional simulator name/UDID)
 just mobile-open         # Open Zhermex.xcodeproj in Xcode
 ```

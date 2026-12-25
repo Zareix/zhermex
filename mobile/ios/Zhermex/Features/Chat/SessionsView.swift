@@ -47,55 +47,6 @@ struct SessionsView: View {
     .navigationTitle("Chats")
     .searchable(text: $searchText, prompt: "Search conversations…")
     .toolbar {
-      ToolbarItem(placement: .topBarLeading) {
-        Menu {
-          Picker(
-            "Switch profile",
-            selection: Binding(
-              get: { auth.activeProfile?.slug ?? "" },
-              set: { nextSlug in
-                guard !nextSlug.isEmpty, nextSlug != auth.activeProfile?.slug else { return }
-                Task {
-                  await auth.switchProfile(slug: nextSlug)
-                }
-              }
-            )
-          ) {
-            ForEach(auth.profiles) { profile in
-              Group {
-                if let icon = ZhermexBotAvatar.snapshotImage(
-                  profile: profile,
-                  size: 24,
-                  colorScheme: colorScheme,
-                  displayScale: displayScale
-                ) {
-                  Label {
-                    Text(profile.displayName)
-                  } icon: {
-                    Image(uiImage: icon)
-                  }
-                } else {
-                  Text(profile.displayName)
-                }
-              }
-              .tag(profile.slug)
-            }
-          }
-        } label: {
-          HStack(spacing: 6) {
-            ZhermexBotAvatar(profile: auth.activeProfile, size: 22)
-            Text(auth.activeProfile?.displayName ?? "Profile")
-              .font(.subheadline.weight(.medium))
-              .lineLimit(1)
-            Image(systemName: "chevron.down")
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(palette.textMuted)
-          }
-        }
-        .menuOrder(.fixed)
-        .accessibilityLabel("Switch profile")
-      }
-
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           includeCrons.toggle()
@@ -186,15 +137,59 @@ struct SessionsView: View {
     }
   }
 
+  @ViewBuilder
+  private func profileMenuContent() -> some View {
+    Section("New Chat") {
+      ForEach(auth.profiles) { profile in
+        Button {
+          Task {
+            await router.openNewChat(profileSlug: profile.slug, auth: auth)
+          }
+        } label: {
+          if let icon = ZhermexBotAvatar.snapshotImage(
+            profile: profile,
+            size: 24,
+            colorScheme: colorScheme,
+            displayScale: displayScale
+          ) {
+            Label {
+              Text(profile.displayName)
+            } icon: {
+              Image(uiImage: icon)
+            }
+          } else {
+            Text(profile.displayName)
+          }
+        }
+      }
+    }
+  }
+
+  private func newChatButtonIcon(palette: ZhermexPalette) -> some View {
+    Image(systemName: "square.and.pencil")
+      .font(.title3.weight(.semibold))
+      .foregroundStyle(palette.text)
+      .frame(width: 36, height: 36)
+      .contentShape(Circle())
+      .accessibilityHidden(true)
+  }
+
   private func floatingNewChatButton(palette: ZhermexPalette) -> some View {
-    Button {
-      router.openNewChat()
-    } label: {
-      Image(systemName: "square.and.pencil")
-        .font(.title3.weight(.semibold))
-        .foregroundStyle(palette.text)
-        .frame(width: 36, height: 36)
-        .contentShape(Circle())
+    Group {
+      if auth.profiles.count > 1 {
+        Menu {
+          profileMenuContent()
+        } label: {
+          newChatButtonIcon(palette: palette)
+        }
+        .menuOrder(.fixed)
+      } else {
+        Button {
+          router.openNewChat()
+        } label: {
+          newChatButtonIcon(palette: palette)
+        }
+      }
     }
     .buttonStyle(.glass)
     .buttonBorderShape(.circle)
@@ -225,8 +220,25 @@ struct SessionsView: View {
       } description: {
         Text("Tap the compose button to start a new chat.")
       } actions: {
-        GlassActionButton(title: "New Chat", systemImage: "square.and.pencil", role: .primary) {
-          router.openNewChat()
+        if auth.profiles.count > 1 {
+          Menu {
+            profileMenuContent()
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: "square.and.pencil")
+                .font(.subheadline.weight(.semibold))
+              Text("New Chat")
+                .font(.subheadline.weight(.semibold))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+          }
+          .menuOrder(.fixed)
+          .buttonStyle(.glassProminent)
+        } else {
+          GlassActionButton(title: "New Chat", systemImage: "square.and.pencil", role: .primary) {
+            router.openNewChat()
+          }
         }
       }
     } else {

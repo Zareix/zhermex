@@ -8,7 +8,7 @@ Alongside the embedded webapp, Zhermex includes a native iOS 26+ application in 
 
 ## Capabilities
 
-- **Secure authentication** — username/password login or personal Bearer tokens stored natively in the **iOS Keychain** (`KeychainStore` in `ZhermexCore`, Apple `Security` framework), with multi-profile switching via `X-Zhermex-Profile`.
+- **Secure authentication** — username/password login or personal Bearer tokens stored natively in the **iOS Keychain** (`KeychainStore` in `ZhermexCore`, Apple `Security` framework), with multi-profile support via `X-Zhermex-Profile`: pick the profile when composing a new chat (when several profiles exist) or change it from Settings → Profiles.
 - **Sessions & real-time chat** — date-grouped session list with pull-to-refresh, FTS5 search, cron filter (hidden by default), native rename/compact/delete sheets, bottom-anchored streaming chat with soft progressive top navigation blur (`scrollEdgeEffectStyle(.soft, for: .top)`), subtle entry animation for sent user messages and blur icon transition on running thinking/tool states (honoring Reduce Motion), multi-line floating Liquid Glass composer, photo/camera/file/clipboard attachments, dynamic model picker, collapsed-by-default thinking and grouped tool-call traces, native **Select Text** sheet (`UITextView`) for fine-grained text selection across messages, queue/steer controls, and cooperative run cancellation.
 - **Rich Markdown, Mermaid, LaTeX, HTML & URL embeds** — streaming GFM parser (`ZhermexCore`) with syntax-highlighted code blocks, offline **Mermaid** diagram rendering (`pele`, with diagram/source toggle, error fallback, and fullscreen pinch-to-zoom sheet), offline **LaTeX** math rendering (`katex`, supporting `$...$`, `$$...$$`, `\(...\)`, `\[...\]`, and `math` fences, both inline and display, in Light & Dark themes), sandboxed inline **HTML** previews for assistant `MEDIA:*.html` attachments under a strict offline CSP (with source toggle, copy, and fullscreen sheet), and inline **URL** iframe/web embeds for `MEDIA:https://...` directives (with fullscreen sheet, Safari link, and copy).
 - **Background-resilient streaming** — persists the last received `seq` per session and resumes immediately with `?after_seq=<seq>` when returning from background (`scenePhase`).
@@ -30,6 +30,9 @@ just mobile-test
 # Build iOS simulator target (Debug or Release)
 just mobile-ios-build
 just mobile-ios-release
+
+# Build and launch in iOS Simulator (optional device name or UDID)
+just mobile-ios-run
 
 # Open in Xcode
 just mobile-open
