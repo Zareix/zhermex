@@ -1,47 +1,72 @@
 import SwiftUI
 import ZhermexCore
 
+/// Direct validated YAML editor bound to a single scope (`profile.yaml` or `config.yaml`).
 struct ConfigYamlView: View {
+  let scope: ConfigScope
+  var profileSlug: String?
+
   @Environment(AuthStore.self) private var auth
   @Environment(\.colorScheme) private var colorScheme
 
-  @State private var scope: ConfigScope = .profile
-  @State private var profileYaml: String = ""
-  @State private var globalYaml: String = ""
+  @State private var yamlContent: String = ""
   @State private var isLoaded = false
   @State private var isLoading = true
   @State private var isSaving = false
   @State private var flashMessage: String?
   @State private var errorMessage: String?
 
-  private var activeYamlBinding: Binding<String> {
-    Binding(
-      get: { scope == .profile ? profileYaml : globalYaml },
-      set: { newValue in
-        if scope == .profile {
-          profileYaml = newValue
-        } else {
-          globalYaml = newValue
-        }
-      }
-    )
+  private var targetProfile: ProfileRecord? {
+    guard scope == .profile else { return nil }
+    return resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    guard scope == .profile else { return nil }
+    return targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
+
+  private var fileName: String {
+    scope == .profile ? "profile.yaml" : "config.yaml"
+  }
+
+  private var reloadKey: String {
+    if scope == .profile {
+      return "profile-\(effectiveSlug ?? "")-\(auth.profileVersion)"
+    }
+    return "global-\(auth.profileVersion)"
   }
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     VStack(spacing: 12) {
-      Picker("Config Scope", selection: $scope) {
-        Text("profile.yaml").tag(ConfigScope.profile)
-        Text("config.yaml").tag(ConfigScope.global)
+      Group {
+        if scope == .profile {
+          ProfileTargetBanner(
+            profile: targetProfile,
+            fallbackSlug: effectiveSlug,
+            isActiveProfile: isActiveProfile,
+            fileLabel: "profile.yaml"
+          )
+        } else {
+          GlobalScopeBanner(fileLabel: "config.yaml")
+        }
       }
-      .pickerStyle(.segmented)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(palette.border, lineWidth: 1)
+      )
       .padding(.horizontal)
       .padding(.top, 8)
-      .onChange(of: scope) { _, _ in
-        flashMessage = nil
-        errorMessage = nil
-      }
 
       HStack {
         Text("Auto-backup & schema validation enabled")
@@ -63,11 +88,11 @@ struct ConfigYamlView: View {
 
       if isLoading {
         Spacer()
-        ProgressView("Loading YAML…")
+        ProgressView("Loading \(fileName)…")
           .tint(palette.textMuted)
         Spacer()
       } else {
-        TextEditor(text: activeYamlBinding)
+        TextEditor(text: $yamlContent)
           .font(.system(.footnote, design: .monospaced))
           .textInputAutocapitalization(.never)
           .autocorrectionDisabled()
@@ -83,7 +108,7 @@ struct ConfigYamlView: View {
       }
     }
     .background(palette.background.ignoresSafeArea())
-    .navigationTitle("Config YAML")
+    .navigationTitle(fileName)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
@@ -103,7 +128,7 @@ struct ConfigYamlView: View {
         .disabled(!isLoaded || isLoading || isSaving)
       }
     }
-    .task(id: auth.profileVersion) {
+    .task(id: reloadKey) {
       await loadConfig()
     }
   }
@@ -122,12 +147,12 @@ struct ConfigYamlView: View {
   private func loadConfig() async {
     isLoading = true
     isLoaded = false
+    flashMessage = nil
     errorMessage = nil
     do {
-      let res = try await ZhermexAPIClient.shared.getConfig()
+      let res = try await ZhermexAPIClient.shared.getConfig(profileSlug: effectiveSlug)
       if Task.isCancelled { return }
-      profileYaml = res.profileYaml
-      globalYaml = res.globalYaml
+      yamlContent = scope == .profile ? res.profileYaml : res.globalYaml
       isLoaded = true
     } catch {
       if Task.isCancelled { return }
@@ -142,13 +167,21 @@ struct ConfigYamlView: View {
     isSaving = true
     flashMessage = nil
     errorMessage = nil
-    let activeScope = scope
-    let yaml = activeScope == .profile ? profileYaml : globalYaml
     do {
-      let updated = try await ZhermexAPIClient.shared.putConfigYaml(scope: activeScope, yaml: yaml)
-      profileYaml = updated.profileYaml
-      globalYaml = updated.globalYaml
-      flashMessage = "Saved & validated \(activeScope == .profile ? "profile.yaml" : "config.yaml")."
+      let updated = try await ZhermexAPIClient.shared.putConfigYaml(
+        scope: scope,
+        yaml: yamlContent,
+        profileSlug: effectiveSlug
+      )
+      yamlContent = scope == .profile ? updated.profileYaml : updated.globalYaml
+      let label =
+        if scope == .profile, let slug = effectiveSlug {
+          "\(slug)/profile.yaml"
+        } else {
+          fileName
+        }
+      flashMessage = "Saved & validated \(label)."
+      await auth.refreshCodeEnabled()
     } catch {
       errorMessage = formatNetworkError(error)
     }

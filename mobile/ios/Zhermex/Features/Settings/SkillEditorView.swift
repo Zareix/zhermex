@@ -14,7 +14,9 @@ private let defaultSkillTemplate = """
 
 struct SkillEditorView: View {
   let slug: String?
+  let profileSlug: String?
 
+  @Environment(AuthStore.self) private var auth
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var colorScheme
 
@@ -31,8 +33,22 @@ struct SkillEditorView: View {
 
   private var isNew: Bool { slug == nil }
 
-  init(slug: String?) {
+  private var targetProfile: ProfileRecord? {
+    resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
+
+  init(slug: String?, profileSlug: String? = nil) {
     self.slug = slug
+    self.profileSlug = profileSlug
     _draftSlug = State(initialValue: slug ?? "")
     _content = State(initialValue: slug == nil ? defaultSkillTemplate : "")
     _isLoaded = State(initialValue: slug == nil)
@@ -43,6 +59,22 @@ struct SkillEditorView: View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     VStack(spacing: 12) {
+      ProfileTargetBanner(
+        profile: targetProfile,
+        fallbackSlug: effectiveSlug,
+        isActiveProfile: isActiveProfile,
+        fileLabel: "SKILL.md"
+      )
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(palette.border, lineWidth: 1)
+      )
+      .padding(.horizontal)
+      .padding(.top, 8)
+
       if isNew {
         VStack(alignment: .leading, spacing: 6) {
           Text("SKILL SLUG")
@@ -61,7 +93,6 @@ struct SkillEditorView: View {
             )
         }
         .padding(.horizontal)
-        .padding(.top, 8)
       }
 
       if !files.isEmpty {
@@ -145,7 +176,7 @@ struct SkillEditorView: View {
     .background(palette.background.ignoresSafeArea())
     .navigationTitle(resolvedTitle)
     .navigationBarTitleDisplayMode(.inline)
-    .task(id: slug) {
+    .task(id: "\(slug ?? "")-\(effectiveSlug ?? "")-\(auth.profileVersion)") {
       if let slug {
         await loadSkill(slug: slug)
       }
@@ -183,7 +214,7 @@ struct SkillEditorView: View {
     isLoading = true
     errorMessage = nil
     do {
-      let detail = try await ZhermexAPIClient.shared.getSkill(slug: slug)
+      let detail = try await ZhermexAPIClient.shared.getSkill(slug: slug, profileSlug: effectiveSlug)
       if Task.isCancelled { return }
       skillName = detail.name
       content = detail.content
@@ -208,7 +239,11 @@ struct SkillEditorView: View {
     flashMessage = nil
     errorMessage = nil
     do {
-      let updated = try await ZhermexAPIClient.shared.putSkill(slug: targetSlug, content: content)
+      let updated = try await ZhermexAPIClient.shared.putSkill(
+        slug: targetSlug,
+        content: content,
+        profileSlug: effectiveSlug
+      )
       skillName = updated.name
       files = updated.files
       flashMessage = "Saved skill \"\(updated.slug)\"."
@@ -226,7 +261,7 @@ struct SkillEditorView: View {
     isSaving = true
     errorMessage = nil
     do {
-      try await ZhermexAPIClient.shared.deleteSkill(slug: slug)
+      try await ZhermexAPIClient.shared.deleteSkill(slug: slug, profileSlug: effectiveSlug)
       dismiss()
     } catch {
       errorMessage = formatNetworkError(error)

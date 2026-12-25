@@ -1,37 +1,55 @@
 import SwiftUI
 import ZhermexCore
 
-/// Forms for the global Code integrations (`integrations.*`) and the active profile's rules (`code.*`).
+/// Profile-scoped Code orchestration rules (`code.*` in `profile.yaml`).
+/// Global T3 Code and GitHub credentials live under Global → Integrations (`IntegrationsSettingsView`).
 struct CodeSettingsView: View {
+  var profileSlug: String?
+
   @Environment(AuthStore.self) private var auth
   @Environment(\.colorScheme) private var colorScheme
 
-  @State private var form = CodeConfigForm()
-  /// Verbatim documents from `GET /config`. `PUT /config` replaces the whole document, so they are
-  /// resent with only the Code keys swapped; without them nothing is saved.
-  @State private var globalObject: [String: JSONValue]?
+  @State private var form = ProfileCodeForm()
+  /// Verbatim `profile` document from `GET /config`; resent with only `code` swapped.
   @State private var profileObject: [String: JSONValue]?
   @State private var isLoaded = false
   @State private var isLoading = true
-  @State private var isSavingGlobal = false
-  @State private var isSavingProfile = false
-  @State private var isTesting = false
-  @State private var testResult: CodeTestResult?
-  @State private var flashMessage: String?
+  @State private var isSaving = false
   @State private var errorMessage: String?
-  @State private var globalFeedback: SaveFeedback?
-  @State private var profileFeedback: SaveFeedback?
+  @State private var saveFeedback: CodeSaveFeedback?
+
+  private var targetProfile: ProfileRecord? {
+    resolvedSettingsProfile(for: profileSlug, auth: auth)
+  }
+
+  private var effectiveSlug: String? {
+    targetProfile?.slug ?? profileSlug
+  }
+
+  private var isActiveProfile: Bool {
+    guard let effectiveSlug else { return true }
+    return effectiveSlug == auth.activeProfile?.slug
+  }
 
   var body: some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
 
     Form {
-      if let flashMessage {
-        banner(flashMessage, color: palette.success)
+      Section {
+        ProfileTargetBanner(
+          profile: targetProfile,
+          fallbackSlug: effectiveSlug,
+          isActiveProfile: isActiveProfile,
+          fileLabel: "profile.yaml"
+        )
       }
 
       if let errorMessage {
-        banner(errorMessage, color: palette.error)
+        Section {
+          Text(errorMessage)
+            .font(.caption)
+            .foregroundStyle(palette.error)
+        }
       }
 
       if !isLoaded {
@@ -51,128 +69,51 @@ struct CodeSettingsView: View {
           }
         }
       } else {
-        globalSection
-        connectionTestSection(palette: palette)
         reposSection
         rulesSection
         modelsSection
 
         Section {
-          saveButton("Save Profile Rules", isLoading: isSavingProfile) {
+          Button {
             Task { await saveProfile() }
+          } label: {
+            HStack {
+              Spacer()
+              if isSaving {
+                ProgressView()
+                  .controlSize(.small)
+              } else {
+                Label("Save Profile Rules", systemImage: "tray.and.arrow.down")
+                  .font(.body.weight(.semibold))
+              }
+              Spacer()
+            }
           }
-          if let profileFeedback {
-            feedbackRow(profileFeedback, palette: palette)
+          .disabled(isSaving)
+
+          if let saveFeedback {
+            Label(
+              saveFeedback.message,
+              systemImage: saveFeedback.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(saveFeedback.isError ? palette.error : palette.success)
           }
         } footer: {
           Text(
-            "The Code tab appears when both integrations are configured and at least one profile has a repository."
+            "Global T3 Code & GitHub credentials are configured under Global → Integrations. The Code tab appears when integrations are configured and at least one profile has a repository."
           )
         }
       }
     }
-    .navigationTitle("Code & Integrations")
+    .navigationTitle("Code")
     .navigationBarTitleDisplayMode(.inline)
-    .task(id: auth.profileVersion) {
+    .task(id: "\(effectiveSlug ?? "")-\(auth.profileVersion)") {
       await loadConfig()
     }
   }
 
   // MARK: - Sections
-
-  private var globalSection: some View {
-    Section {
-      field("T3 Code URL", text: $form.t3Url, prompt: "http://jupiter.zrx.sh:3773", keyboard: .URL)
-      field("T3 Public URL", text: $form.t3PublicUrl, prompt: "https://app.t3.codes", keyboard: .URL)
-      field(
-        "Thread URL Template (optional)",
-        text: $form.t3ThreadUrlTemplate,
-        prompt: "{public_url}/threads/{environment_id}/{thread_id}"
-      )
-      field("T3 Code Token", text: $form.t3Token, prompt: "${T3CODE_TOKEN}", monospaced: true)
-      field("GitHub Token", text: $form.githubToken, prompt: "${GITHUB_TOKEN}", monospaced: true)
-
-      saveButton("Save Global Integrations", isLoading: isSavingGlobal) {
-        Task { await saveGlobal() }
-      }
-
-      if let globalFeedback {
-        feedbackRow(globalFeedback, palette: ZhermexPalette.forScheme(colorScheme))
-      }
-    } header: {
-      Text("Global Integrations")
-    } footer: {
-      Text(
-        "Shared by every profile (config.yaml). Tokens accept ${ENV_VAR} and ${SECRET:name} references. Saving requires an admin account."
-      )
-    }
-  }
-
-  private func connectionTestSection(palette: ZhermexPalette) -> some View {
-    Section {
-      Button {
-        Task { await testConnections() }
-      } label: {
-        HStack {
-          Spacer()
-          if isTesting {
-            ProgressView()
-              .controlSize(.small)
-          } else {
-            Label("Test Connection", systemImage: "bolt")
-              .font(.body.weight(.semibold))
-          }
-          Spacer()
-        }
-      }
-      .disabled(isTesting)
-
-      if let testResult {
-        connectionRow("GitHub (tracker)", status: testResult.tracker, palette: palette)
-        connectionRow("T3 Code (worker)", status: testResult.worker, palette: palette)
-      }
-    } header: {
-      Text("Connection Test")
-    } footer: {
-      Text("Tests the current form values against GitHub and T3 Code without saving them first.")
-    }
-  }
-
-  private func connectionRow(
-    _ title: String,
-    status: CodeConnectionStatus,
-    palette: ZhermexPalette
-  ) -> some View {
-    let color = status.ok ? palette.success : palette.error
-
-    return VStack(alignment: .leading, spacing: 4) {
-      HStack(alignment: .top, spacing: 10) {
-        Image(systemName: status.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-          .foregroundStyle(color)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title)
-            .font(.subheadline)
-          Text(status.identity ?? status.kind)
-            .font(.caption)
-            .foregroundStyle(palette.textMuted)
-        }
-        Spacer(minLength: 0)
-      }
-
-      if let detail = status.detail, !detail.isEmpty {
-        Text(detail)
-          .font(.caption)
-          .foregroundStyle(palette.textMuted)
-      }
-
-      if let error = status.error, !error.isEmpty {
-        Text(error)
-          .font(.caption)
-          .foregroundStyle(palette.error)
-      }
-    }
-    .padding(.vertical, 2)
-  }
 
   private var reposSection: some View {
     Section {
@@ -197,7 +138,7 @@ struct CodeSettingsView: View {
         Label("Add Repository", systemImage: "plus")
       }
     } header: {
-      Text("Repositories · \(auth.activeProfile?.displayName ?? "Profile")")
+      Text("Repositories")
     } footer: {
       Text(
         "Only issues from these GitHub repositories are tracked. The T3 project is the workspace title opened in T3 Code; the base ref defaults to origin/<default branch>."
@@ -224,30 +165,11 @@ struct CodeSettingsView: View {
 
   // MARK: - Shared Builders
 
-  private func banner(_ text: String, color: Color) -> some View {
-    Section {
-      Text(text)
-        .font(.caption)
-        .foregroundStyle(color)
-    }
-  }
-
-  private func feedbackRow(_ feedback: SaveFeedback, palette: ZhermexPalette) -> some View {
-    Label(
-      feedback.message,
-      systemImage: feedback.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
-    )
-    .font(.caption)
-    .foregroundStyle(feedback.isError ? palette.error : palette.success)
-  }
-
-  /// A captioned single-line input; the caption stays visible once a value is typed.
   @ViewBuilder
   private func field(
     _ title: String,
     text: Binding<String>,
     prompt: String = "",
-    monospaced: Bool = false,
     keyboard: UIKeyboardType = .default
   ) -> some View {
     let palette = ZhermexPalette.forScheme(colorScheme)
@@ -258,28 +180,11 @@ struct CodeSettingsView: View {
         .foregroundStyle(palette.textMuted)
 
       TextField(title, text: text, prompt: Text(prompt))
-        .font(monospaced ? .body.monospaced() : .body)
+        .font(.body)
     }
     .textInputAutocapitalization(.never)
     .autocorrectionDisabled()
     .keyboardType(keyboard)
-  }
-
-  private func saveButton(_ title: String, isLoading: Bool, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      HStack {
-        Spacer()
-        if isLoading {
-          ProgressView()
-            .controlSize(.small)
-        } else {
-          Label(title, systemImage: "tray.and.arrow.down")
-            .font(.body.weight(.semibold))
-        }
-        Spacer()
-      }
-    }
-    .disabled(isLoading)
   }
 
   // MARK: - Data
@@ -287,23 +192,18 @@ struct CodeSettingsView: View {
   private func loadConfig() async {
     isLoading = true
     isLoaded = false
-    flashMessage = nil
     errorMessage = nil
-    globalFeedback = nil
-    profileFeedback = nil
-    testResult = nil
+    saveFeedback = nil
     do {
-      let config = try await ZhermexAPIClient.shared.getConfig()
+      let config = try await ZhermexAPIClient.shared.getConfig(profileSlug: effectiveSlug)
       if Task.isCancelled { return }
-      guard let global = config.globalObject?.objectValue, let profile = config.profileObject.objectValue
-      else {
-        errorMessage = "The server returned an unexpected configuration document."
+      guard let profile = config.profileObject.objectValue else {
+        errorMessage = "The server returned an unexpected profile configuration document."
         isLoading = false
         return
       }
-      globalObject = global
       profileObject = profile
-      form = CodeConfigForm(config: config)
+      form = ProfileCodeForm(config: config)
       isLoaded = true
     } catch {
       if !Task.isCancelled {
@@ -315,61 +215,31 @@ struct CodeSettingsView: View {
     }
   }
 
-  private func saveGlobal() async {
-    guard var object = globalObject else { return }
-    isSavingGlobal = true
-    errorMessage = nil
-    flashMessage = nil
-    globalFeedback = nil
-    do {
-      object["integrations"] = try JSONValue(encoding: form.integrations)
-      let updated = try await ZhermexAPIClient.shared.putConfig(scope: .global, object: .object(object))
-      globalObject = updated.globalObject?.objectValue
-      globalFeedback = SaveFeedback(message: "Global integrations saved.", isError: false)
-      await auth.refreshCodeEnabled()
-    } catch {
-      globalFeedback = SaveFeedback(message: formatNetworkError(error), isError: true)
-    }
-    isSavingGlobal = false
-  }
-
   private func saveProfile() async {
     guard var object = profileObject else { return }
-    isSavingProfile = true
+    isSaving = true
     errorMessage = nil
-    flashMessage = nil
-    profileFeedback = nil
+    saveFeedback = nil
     do {
       object["code"] = try JSONValue(encoding: form.code())
-      let updated = try await ZhermexAPIClient.shared.putConfig(scope: .profile, object: .object(object))
+      let updated = try await ZhermexAPIClient.shared.putConfig(
+        scope: .profile,
+        object: .object(object),
+        profileSlug: effectiveSlug
+      )
       profileObject = updated.profileObject.objectValue
-      profileFeedback = SaveFeedback(message: "Profile code rules saved.", isError: false)
+      saveFeedback = CodeSaveFeedback(message: "Profile code rules saved.", isError: false)
       await auth.refreshCodeEnabled()
     } catch {
-      profileFeedback = SaveFeedback(message: formatNetworkError(error), isError: true)
+      saveFeedback = CodeSaveFeedback(message: formatNetworkError(error), isError: true)
     }
-    isSavingProfile = false
-  }
-
-  private func testConnections() async {
-    isTesting = true
-    errorMessage = nil
-    testResult = nil
-    do {
-      let integrations = form.integrations
-      testResult = try await ZhermexAPIClient.shared.testCodeConnections(
-        CodeTestRequest(t3Code: integrations.t3Code, github: integrations.github)
-      )
-    } catch {
-      errorMessage = formatNetworkError(error)
-    }
-    isTesting = false
+    isSaving = false
   }
 }
 
 // MARK: - Form State
 
-private struct SaveFeedback {
+private struct CodeSaveFeedback {
   let message: String
   let isError: Bool
 }
@@ -381,13 +251,8 @@ private struct RepoDraft: Identifiable {
   var baseRef = ""
 }
 
-/// Editable copy of the Code config; starts from the server-side defaults.
-private struct CodeConfigForm {
-  var t3Url = ""
-  var t3PublicUrl = ""
-  var t3ThreadUrlTemplate = ""
-  var t3Token = ""
-  var githubToken = ""
+/// Editable copy of the profile Code config; starts from the server-side defaults.
+private struct ProfileCodeForm {
   var repos: [RepoDraft] = []
   var maxPerRun = "2"
   var retryAfterDays = "7"
@@ -398,16 +263,9 @@ private struct CodeConfigForm {
   var modelLow = ProfileCodeConfig().models.low
 }
 
-extension CodeConfigForm {
+extension ProfileCodeForm {
   init(config: ConfigFullResponse) {
     self.init()
-
-    let t3Code = config.global?.integrations?.t3Code
-    t3Url = t3Code?.url ?? ""
-    t3PublicUrl = t3Code?.publicUrl ?? ""
-    t3ThreadUrlTemplate = t3Code?.threadUrlTemplate ?? ""
-    t3Token = t3Code?.token ?? ""
-    githubToken = config.global?.integrations?.github.token ?? ""
 
     // Servers predating Code orchestration omit `code`; keep their document intact and edit defaults.
     let code = config.profile.code ?? ProfileCodeConfig()
@@ -423,25 +281,13 @@ extension CodeConfigForm {
     modelLow = code.models.low
   }
 
-  var integrations: IntegrationsConfig {
-    IntegrationsConfig(
-      t3Code: T3CodeIntegrationConfig(
-        url: t3Url.trimmed,
-        publicUrl: t3PublicUrl.trimmed.isEmpty ? "https://app.t3.codes" : t3PublicUrl.trimmed,
-        threadUrlTemplate: t3ThreadUrlTemplate.trimmed.isEmpty ? nil : t3ThreadUrlTemplate.trimmed,
-        token: t3Token.trimmed
-      ),
-      github: GitHubIntegrationConfig(token: githubToken.trimmed)
-    )
-  }
-
   /// Throws an `APIClientError` describing the first invalid rule, so nothing is sent to the server.
   func code() throws -> ProfileCodeConfig {
     var entries: [CodeRepoConfig] = []
     for draft in repos {
-      let repo = draft.repo.trimmed
-      let project = draft.project.trimmed
-      let baseRef = draft.baseRef.trimmed
+      let repo = trim(draft.repo)
+      let project = trim(draft.project)
+      let baseRef = trim(draft.baseRef)
       // A row left completely blank is dropped instead of rejected.
       if repo.isEmpty && project.isEmpty && baseRef.isEmpty { continue }
       guard !repo.isEmpty, !project.isEmpty else {
@@ -459,7 +305,7 @@ extension CodeConfigForm {
     guard let retryAfterDays = nonNegativeInt(retryAfterDays) else {
       throw APIClientError(status: 0, message: "Retry after (days) must be a non-negative whole number.")
     }
-    guard !modelHigh.trimmed.isEmpty, !modelLow.trimmed.isEmpty else {
+    guard !trim(modelHigh).isEmpty, !trim(modelLow).isEmpty else {
       throw APIClientError(status: 0, message: "Both tier models are required.")
     }
 
@@ -468,30 +314,28 @@ extension CodeConfigForm {
       maxPerRun: maxPerRun,
       retryAfterDays: retryAfterDays,
       skipLabels: splitList(skipLabels),
-      tierHighLabel: tierHighLabel.trimmed,
-      tierLowLabel: tierLowLabel.trimmed,
-      models: CodeModelsConfig(high: modelHigh.trimmed, low: modelLow.trimmed)
+      tierHighLabel: trim(tierHighLabel),
+      tierLowLabel: trim(tierLowLabel),
+      models: CodeModelsConfig(high: trim(modelHigh), low: trim(modelLow))
     )
   }
 
+  private func trim(_ text: some StringProtocol) -> String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   private func positiveInt(_ text: String) -> Int? {
-    guard let value = Int(text.trimmed) else { return nil }
+    guard let value = Int(trim(text)) else { return nil }
     return value > 0 ? value : nil
   }
 
   private func nonNegativeInt(_ text: String) -> Int? {
-    guard let value = Int(text.trimmed) else { return nil }
+    guard let value = Int(trim(text)) else { return nil }
     return value >= 0 ? value : nil
   }
 
   private func splitList(_ text: String) -> [String] {
     var seen = Set<String>()
-    return text.split(separator: ",").map(\.trimmed).filter { !$0.isEmpty && seen.insert($0).inserted }
-  }
-}
-
-extension StringProtocol {
-  fileprivate var trimmed: String {
-    trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.split(separator: ",").map(trim).filter { !$0.isEmpty && seen.insert($0).inserted }
   }
 }

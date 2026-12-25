@@ -304,12 +304,12 @@ public final class ZhermexAPIClient: Sendable {
     )
   }
 
-  public func healthDetails() async throws -> HealthDetailsResponse {
-    try await request(path: "/health/details")
+  public func healthDetails(profileSlug: String? = nil) async throws -> HealthDetailsResponse {
+    try await request(path: "/health/details", profile: profileOverride(profileSlug))
   }
 
-  public func usageStats(days: Int = 30) async throws -> UsageStatsResponse {
-    try await request(path: "/stats?days=\(days)")
+  public func usageStats(days: Int = 30, profileSlug: String? = nil) async throws -> UsageStatsResponse {
+    try await request(path: "/stats?days=\(days)", profile: profileOverride(profileSlug))
   }
 
   // MARK: - Auth & Profiles
@@ -428,15 +428,9 @@ public final class ZhermexAPIClient: Sendable {
   }
 
   public func getSession(id: String, profileSlug: String? = nil) async throws -> SessionDetailResponse {
-    let profile: ProfileOverride =
-      if let profileSlug, !profileSlug.isEmpty {
-        .slug(profileSlug)
-      } else {
-        .stored
-      }
-    return try await request(
+    try await request(
       path: "/sessions/\(encodePathSegment(id))",
-      profile: profile
+      profile: profileOverride(profileSlug)
     )
   }
 
@@ -531,25 +525,35 @@ public final class ZhermexAPIClient: Sendable {
 
   // MARK: - Config, Providers, Notify, Memory, Skills, MCP
 
-  public func getConfig() async throws -> ConfigFullResponse {
-    try await request(path: "/config")
+  public func getConfig(profileSlug: String? = nil) async throws -> ConfigFullResponse {
+    try await request(path: "/config", profile: profileOverride(profileSlug))
   }
 
-  public func putConfigYaml(scope: ConfigScope, yaml: String) async throws -> ConfigFullResponse {
+  public func putConfigYaml(
+    scope: ConfigScope,
+    yaml: String,
+    profileSlug: String? = nil
+  ) async throws -> ConfigFullResponse {
     try await request(
       path: "/config",
       method: "PUT",
-      body: PutConfigYamlRequest(scope: scope, yaml: yaml)
+      body: PutConfigYamlRequest(scope: scope, yaml: yaml),
+      profile: profileOverride(profileSlug)
     )
   }
 
   /// Replaces the whole `profile` or `global` config document with `object` (send the object
   /// from `ConfigFullResponse.profileObject` / `globalObject` with only the edited keys changed).
-  public func putConfig(scope: ConfigScope, object: JSONValue) async throws -> ConfigFullResponse {
+  public func putConfig(
+    scope: ConfigScope,
+    object: JSONValue,
+    profileSlug: String? = nil
+  ) async throws -> ConfigFullResponse {
     try await request(
       path: "/config",
       method: "PUT",
-      body: PutConfigObjectRequest(scope: scope, object: object)
+      body: PutConfigObjectRequest(scope: scope, object: object),
+      profile: profileOverride(profileSlug)
     )
   }
 
@@ -560,12 +564,14 @@ public final class ZhermexAPIClient: Sendable {
   public func testNotify(
     notifier: String? = nil,
     title: String? = nil,
-    body: String? = nil
+    body: String? = nil,
+    profileSlug: String? = nil
   ) async throws -> TestNotifyResponse {
     try await request(
       path: "/notify/test",
       method: "POST",
-      body: TestNotifyRequest(notifier: notifier, title: title, body: body)
+      body: TestNotifyRequest(notifier: notifier, title: title, body: body),
+      profile: profileOverride(profileSlug)
     )
   }
 
@@ -612,44 +618,58 @@ public final class ZhermexAPIClient: Sendable {
     )
   }
 
-  public func getMemory(target: MemoryTarget) async throws -> MemoryResponse {
-    try await request(path: "/memory/\(target.rawValue)")
+  public func getMemory(target: MemoryTarget, profileSlug: String? = nil) async throws -> MemoryResponse {
+    try await request(path: "/memory/\(target.rawValue)", profile: profileOverride(profileSlug))
   }
 
-  public func putMemory(target: MemoryTarget, content: String) async throws -> MemoryResponse {
+  public func putMemory(
+    target: MemoryTarget,
+    content: String,
+    profileSlug: String? = nil
+  ) async throws -> MemoryResponse {
     try await request(
       path: "/memory/\(target.rawValue)",
       method: "PUT",
-      body: PutContentRequest(content: content)
+      body: PutContentRequest(content: content),
+      profile: profileOverride(profileSlug)
     )
   }
 
-  public func listSkills() async throws -> [SkillInfo] {
-    try await request(path: "/skills")
+  public func listSkills(profileSlug: String? = nil) async throws -> [SkillInfo] {
+    try await request(path: "/skills", profile: profileOverride(profileSlug))
   }
 
-  public func getSkill(slug: String) async throws -> SkillDetail {
-    try await request(path: "/skills/\(encodePathSegment(slug))")
+  public func getSkill(slug: String, profileSlug: String? = nil) async throws -> SkillDetail {
+    try await request(path: "/skills/\(encodePathSegment(slug))", profile: profileOverride(profileSlug))
   }
 
-  public func putSkill(slug: String, content: String) async throws -> SkillDetail {
+  public func putSkill(
+    slug: String,
+    content: String,
+    profileSlug: String? = nil
+  ) async throws -> SkillDetail {
     try await request(
       path: "/skills/\(encodePathSegment(slug))",
       method: "PUT",
-      body: PutContentRequest(content: content)
+      body: PutContentRequest(content: content),
+      profile: profileOverride(profileSlug)
     )
   }
 
-  public func deleteSkill(slug: String) async throws {
-    try await requestVoid(path: "/skills/\(encodePathSegment(slug))", method: "DELETE")
+  public func deleteSkill(slug: String, profileSlug: String? = nil) async throws {
+    try await requestVoid(
+      path: "/skills/\(encodePathSegment(slug))",
+      method: "DELETE",
+      profile: profileOverride(profileSlug)
+    )
   }
 
-  public func listMcpServers() async throws -> [McpServerStatus] {
-    try await request(path: "/mcp")
+  public func listMcpServers(profileSlug: String? = nil) async throws -> [McpServerStatus] {
+    try await request(path: "/mcp", profile: profileOverride(profileSlug))
   }
 
-  public func reloadMcpServers() async throws -> [McpServerStatus] {
-    try await request(path: "/mcp/reload", method: "POST")
+  public func reloadMcpServers(profileSlug: String? = nil) async throws -> [McpServerStatus] {
+    try await request(path: "/mcp/reload", method: "POST", profile: profileOverride(profileSlug))
   }
 
   // MARK: - Crons
@@ -974,6 +994,13 @@ public final class ZhermexAPIClient: Sendable {
       return nil
     }
     return raw
+  }
+
+  private func profileOverride(_ profileSlug: String?) -> ProfileOverride {
+    if let profileSlug, !profileSlug.isEmpty {
+      return .slug(profileSlug)
+    }
+    return .stored
   }
 
   private func resolveProfile(_ profile: ProfileOverride) -> String? {
