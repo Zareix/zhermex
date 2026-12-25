@@ -6,6 +6,7 @@ struct SessionsView: View {
   @Environment(AuthStore.self) private var auth
   @Environment(AppRouter.self) private var router
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.displayScale) private var displayScale
   @Environment(\.scenePhase) private var scenePhase
 
   @State private var sessions: [SessionListItem] = []
@@ -17,7 +18,6 @@ struct SessionsView: View {
   @State private var error: String?
   @State private var requestCounter = 0
 
-  @State private var showProfilePicker = false
   @State private var actionTargetSession: SessionListItem?
 
   private var trimmedQuery: String {
@@ -116,17 +116,6 @@ struct SessionsView: View {
         Task { await loadSessions(silent: true) }
       }
     }
-    .sheet(isPresented: $showProfilePicker) {
-      ProfilePickerSheet(
-        profiles: auth.profiles,
-        activeSlug: auth.activeProfile?.slug,
-        onSelect: { profile in
-          Task {
-            await router.openNewChat(profileSlug: profile.slug, auth: auth)
-          }
-        }
-      )
-    }
     .sheet(item: $actionTargetSession) { session in
       SessionActionsSheet(
         sessionId: session.id,
@@ -148,23 +137,58 @@ struct SessionsView: View {
     }
   }
 
-  private func composeNewChat() {
-    if auth.profiles.count > 1 {
-      showProfilePicker = true
-    } else {
-      router.openNewChat()
+  @ViewBuilder
+  private func profileMenuContent() -> some View {
+    Section("New Chat") {
+      ForEach(auth.profiles) { profile in
+        Button {
+          Task {
+            await router.openNewChat(profileSlug: profile.slug, auth: auth)
+          }
+        } label: {
+          if let icon = ZhermexBotAvatar.snapshotImage(
+            profile: profile,
+            size: 24,
+            colorScheme: colorScheme,
+            displayScale: displayScale
+          ) {
+            Label {
+              Text(profile.displayName)
+            } icon: {
+              Image(uiImage: icon)
+            }
+          } else {
+            Text(profile.displayName)
+          }
+        }
+      }
     }
   }
 
+  private func newChatButtonIcon(palette: ZhermexPalette) -> some View {
+    Image(systemName: "square.and.pencil")
+      .font(.title3.weight(.semibold))
+      .foregroundStyle(palette.text)
+      .frame(width: 36, height: 36)
+      .contentShape(Circle())
+  }
+
   private func floatingNewChatButton(palette: ZhermexPalette) -> some View {
-    Button {
-      composeNewChat()
-    } label: {
-      Image(systemName: "square.and.pencil")
-        .font(.title3.weight(.semibold))
-        .foregroundStyle(palette.text)
-        .frame(width: 36, height: 36)
-        .contentShape(Circle())
+    Group {
+      if auth.profiles.count > 1 {
+        Menu {
+          profileMenuContent()
+        } label: {
+          newChatButtonIcon(palette: palette)
+        }
+        .menuOrder(.fixed)
+      } else {
+        Button {
+          router.openNewChat()
+        } label: {
+          newChatButtonIcon(palette: palette)
+        }
+      }
     }
     .buttonStyle(.glass)
     .buttonBorderShape(.circle)
@@ -195,8 +219,25 @@ struct SessionsView: View {
       } description: {
         Text("Tap the compose button to start a new chat.")
       } actions: {
-        GlassActionButton(title: "New Chat", systemImage: "square.and.pencil", role: .primary) {
-          composeNewChat()
+        if auth.profiles.count > 1 {
+          Menu {
+            profileMenuContent()
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: "square.and.pencil")
+                .font(.subheadline.weight(.semibold))
+              Text("New Chat")
+                .font(.subheadline.weight(.semibold))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+          }
+          .menuOrder(.fixed)
+          .buttonStyle(.glassProminent)
+        } else {
+          GlassActionButton(title: "New Chat", systemImage: "square.and.pencil", role: .primary) {
+            router.openNewChat()
+          }
         }
       }
     } else {
