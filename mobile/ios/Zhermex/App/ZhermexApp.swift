@@ -80,7 +80,7 @@ struct ZhermexApp: App {
           }
         }
         .onChange(of: auth.profileVersion) { oldVal, newVal in
-          if oldVal != 0 && oldVal != newVal {
+          if oldVal != newVal {
             router.resetPathsForProfileSwitch()
           }
         }

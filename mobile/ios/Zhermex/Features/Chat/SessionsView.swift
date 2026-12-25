@@ -171,6 +171,7 @@ struct SessionsView: View {
       .foregroundStyle(palette.text)
       .frame(width: 36, height: 36)
       .contentShape(Circle())
+      .accessibilityHidden(true)
   }
 
   private func floatingNewChatButton(palette: ZhermexPalette) -> some View {
