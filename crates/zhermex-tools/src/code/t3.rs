@@ -9,6 +9,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use uuid::Uuid;
 use zhermex_core::code::{
     CodeWorker, WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult, WorkerSkillInfo,
+    WorkerThreadState,
 };
 use zhermex_core::{Result, ZhermexError};
 
@@ -632,6 +633,61 @@ impl CodeWorker for T3CodeWorker {
             instance,
         ))
     }
+
+    async fn thread_state(&self, thread_id: &str) -> WorkerThreadState {
+        let trimmed = thread_id.trim();
+        if trimmed.is_empty() {
+            return WorkerThreadState::Unknown;
+        }
+        let path = format!(
+            "/api/orchestration/threads/{}",
+            percent_encode_component(trimmed)
+        );
+        match self.get_json(&path).await {
+            Ok(body) => classify_thread_snapshot(&body),
+            Err(err) => {
+                tracing::debug!(thread_id = %trimmed, error = %err, "T3 thread state lookup failed");
+                WorkerThreadState::Unknown
+            }
+        }
+    }
+}
+
+fn classify_thread_snapshot(body: &Value) -> WorkerThreadState {
+    let Some(runs) = body
+        .get("projection")
+        .and_then(|p| p.get("runs"))
+        .and_then(Value::as_array)
+    else {
+        return WorkerThreadState::Unknown;
+    };
+    if runs.is_empty() {
+        // A freshly created thread may not have projected its first run yet.
+        return WorkerThreadState::Active;
+    }
+    let all_terminal = runs.iter().all(|run| {
+        matches!(
+            run.get("status").and_then(Value::as_str),
+            Some("completed" | "interrupted" | "failed" | "cancelled" | "rolled_back")
+        )
+    });
+    if !all_terminal {
+        return WorkerThreadState::Active;
+    }
+    let pending_request = body
+        .get("projection")
+        .and_then(|p| p.get("runtimeRequests"))
+        .and_then(Value::as_array)
+        .is_some_and(|requests| {
+            requests
+                .iter()
+                .any(|req| req.get("status").and_then(Value::as_str) == Some("pending"))
+        });
+    if pending_request {
+        WorkerThreadState::Active
+    } else {
+        WorkerThreadState::Settled
+    }
 }
 
 fn normalize_cwd(path: &str) -> &str {
@@ -922,5 +978,103 @@ mod tests {
         );
         let agy_names: Vec<&str> = agy_skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(agy_names, vec!["commit-release", "swarm"]);
+    }
+
+    #[test]
+    fn classifies_thread_snapshot_settled_active_and_unknown() {
+        let settled = json!({
+            "projection": {
+                "runs": [
+                    { "status": "completed" },
+                    { "status": "failed" },
+                    { "status": "cancelled" },
+                    { "status": "interrupted" },
+                    { "status": "rolled_back" }
+                ],
+                "runtimeRequests": [
+                    { "status": "resolved" },
+                    { "status": "expired" },
+                    { "status": "cancelled" }
+                ]
+            }
+        });
+        assert_eq!(
+            classify_thread_snapshot(&settled),
+            WorkerThreadState::Settled
+        );
+
+        for active_status in ["preparing", "queued", "starting", "running", "waiting"] {
+            let payload = json!({
+                "projection": {
+                    "runs": [{ "status": "completed" }, { "status": active_status }],
+                    "runtimeRequests": []
+                }
+            });
+            assert_eq!(
+                classify_thread_snapshot(&payload),
+                WorkerThreadState::Active,
+                "status {active_status} should stay active"
+            );
+        }
+
+        let pending_approval = json!({
+            "projection": {
+                "runs": [{ "status": "completed" }],
+                "runtimeRequests": [{ "status": "pending" }]
+            }
+        });
+        assert_eq!(
+            classify_thread_snapshot(&pending_approval),
+            WorkerThreadState::Active
+        );
+        assert_eq!(
+            classify_thread_snapshot(&json!({ "projection": { "runs": [] } })),
+            WorkerThreadState::Active
+        );
+        assert_eq!(
+            classify_thread_snapshot(&json!({})),
+            WorkerThreadState::Unknown
+        );
+        assert_eq!(
+            classify_thread_snapshot(&json!({ "projection": { "runs": "nope" } })),
+            WorkerThreadState::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn thread_state_is_unknown_on_missing_thread_or_http_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            request
+        });
+
+        let worker = T3CodeWorker::new(
+            format!("http://{addr}"),
+            String::new(),
+            None,
+            "tok".to_string(),
+        );
+        assert_eq!(
+            worker.thread_state("thr/missing 1").await,
+            WorkerThreadState::Unknown
+        );
+        let request = server.await.unwrap();
+        assert!(
+            request.starts_with("GET /api/orchestration/threads/thr%2Fmissing%201 "),
+            "unexpected request: {request}"
+        );
     }
 }

@@ -311,13 +311,14 @@ pub trait CodeWorker: Send + Sync {
         _project: Option<&str>,
         _provider_instance: Option<&str>,
     ) -> Result<Vec<WorkerSkillInfo>>;
+    async fn thread_state(&self, _thread_id: &str) -> WorkerThreadState;
 }
 ```
 
 ### Orchestration Code native (`CodeEngine`)
 - **`CodeTracker`** : implémenté par `GitHubCodeTracker` via `reqwest` natif (GraphQL + REST GitHub, zéro dépendance `gh` CLI).
-- **`CodeWorker`** : implémenté par `T3CodeWorker` (HTTP descriptor/projects/ws-ticket + Effect RPC WebSocket v2 via `tokio-tungstenite`, y compris `server.refreshProviders` / `server.getConfig` pour lister les skills chargées).
-- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue`, `launch_thread`, `list_thread_launches`, `list_skills` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
+- **`CodeWorker`** : implémenté par `T3CodeWorker` (HTTP descriptor/projects/ws-ticket + Effect RPC WebSocket v2 via `tokio-tungstenite`, y compris `server.refreshProviders` / `server.getConfig` pour lister les skills chargées, et `GET /api/orchestration/threads/<id>` pour classifier un thread `Active | Settled | Unknown` d'après `projection.runs[].status` et les `runtimeRequests` en attente).
+- **`CodeEngine`** (`crates/zhermex-tools/src/code/`) : moteur partagé exposant les primitives atomiques `scan_repos`, `evaluate_issue`, `launch_issue`, `launch_thread`, `list_thread_launches`, `list_skills` et `run_cycle`, réutilisées à l'identique par `CronKind::Code`, la CLI `zhermex code`, l'outil natif `code_issues` et l'API REST `/api/v1/code/*`. `list_thread_launches` réconcilie jusqu'à 20 threads `launched` par appel (statut T3 `Settled` → ligne persistée `settled` et masquée par défaut ; `Active`/`Unknown` restent `launched`). Les issues « Dependency Dashboard » de Renovate (`is_renovate_dependency_dashboard`) sont exclues sans condition lors de l'évaluation.
 - **`CronKind::Code`** : s'exécute in-process à 0 token LLM avec diagnostics via `tracing` uniquement, ouvre une session cron simplifiée lorsqu'une action a lieu et reste silencieux (`on_output`) lorsqu'il n'y a rien à lancer.
 
 ---
@@ -362,7 +363,7 @@ pub trait CodeWorker: Send + Sync {
 - **`crons`** : `id`, `name`, `enabled`, `schedule`, `timezone`, `kind` (`prompt` | `script` | `code`), `payload_json`, `notify_policy`, `notifier_name`, `notify_group`, `hide_from_sessions`, `next_run_at`, `last_run_at`, `last_status`.
 - **`cron_runs`** : `id`, `cron_id`, `run_id`, `session_id`, `status` (`ok` | `skipped_preflight` | `error`), `exit_code`, `output_excerpt`, `started_at`, `finished_at`.
 - **`code_issue_launches`** : `id`, `repo`, `issue_number`, `issue_title`, `issue_url`, `status`, `tier`, `model`, `t3_project`, `environment_id`, `thread_id`, `error`, `launched_at`, `last_human_comment_at`, `launch_count`, `updated_at` (`UNIQUE(repo, issue_number)` — historique de lancement et persistance `environment_id` + `thread_id` + `launch_count`, sans snapshot complet des issues).
-- **`code_thread_launches`** : `id`, `repo`, `t3_project`, `title`, `prompt`, `status`, `tier`, `model`, `base_ref`, `environment_id`, `thread_id`, `error`, `launched_at`, `updated_at` (historique des threads T3 libres lancés hors issue GitHub).
+- **`code_thread_launches`** : `id`, `repo`, `t3_project`, `title`, `prompt`, `status` (`launched` | `failed` | `settled`), `tier`, `model`, `base_ref`, `environment_id`, `thread_id`, `error`, `launched_at`, `updated_at` (historique des threads T3 libres lancés hors issue GitHub ; `settled` est persisté quand T3 classe tous les runs en état terminal sans demande en attente, avec `updated_at` = date de détection).
 - **`secrets`** : `name`, `description`, `nonce`, `ciphertext`, `created_at`, `updated_at` (coffre AEAD `AES-256-GCM` intégré lorsque `tools.secrets.provider: builtin`, chiffré par `ZHERMEX_SECRETS_KEY` avec AAD lié au nom ; ou délégué à OpenBao KV v2 via `SecretProvider`).
 - **`content_revisions`** : `id`, `kind` (`memory` | `skill`), `target` (cible mémoire ou slug complet de skill), `action` (`created` | `updated` | `deleted` | `restored`), `actor` (`api` | `tool` | `restore`), `source` (`manual` | `requested` | `proactive` | `restore`), `session_id`, `run_id`, `snapshot_json` (fichiers encodés base64, y compris fichiers annexes et contenu supprimé), `size_bytes`, `files_count`, `created_at`. Rétention intégrée : les 50 révisions les plus récentes par `(kind, target)` sont conservées. Remplace l'ancien dossier plat `skills/.backups/`.
 

@@ -573,6 +573,15 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          {
+            "name": "include_settled",
+            "in": "query",
+            "description": "Include settled threads hidden by default",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
