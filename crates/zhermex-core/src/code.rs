@@ -163,6 +163,18 @@ pub struct WorkerLaunchResult {
     pub session_url: Option<String>,
 }
 
+/// Normalized lifecycle state of a worker thread, used to prune finished launches.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerThreadState {
+    /// At least one run is non-terminal or a runtime request is pending.
+    Active,
+    /// Every run is terminal and no runtime request is pending.
+    Settled,
+    /// Worker unreachable, thread missing, or unexpected payload; never hide the row.
+    Unknown,
+}
+
 /// Connectivity diagnostic for a `CodeTracker` backend.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct TrackerConnectionStatus {
@@ -233,6 +245,11 @@ pub trait CodeWorker: Send + Sync {
         _provider_instance: Option<&str>,
     ) -> Result<Vec<WorkerSkillInfo>> {
         Ok(Vec::new())
+    }
+
+    /// Reads the normalized state of a previously launched worker thread.
+    async fn thread_state(&self, _thread_id: &str) -> WorkerThreadState {
+        WorkerThreadState::Unknown
     }
 }
 

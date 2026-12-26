@@ -6,15 +6,19 @@ use regex::Regex;
 use zhermex_core::code::{
     CodeCycleReport, CodeIssueStatus, CodeLaunchOutcome, CodeThreadLaunch, CodeThreadLaunchOutcome,
     CodeTier, CodeTracker, CodeWorker, EvaluatedIssue, TierPreference, TrackedIssue, TrackedOpenPr,
-    TrackedRepoSnapshot, WorkerLaunchRequest, WorkerSkillInfo,
+    TrackedRepoSnapshot, WorkerLaunchRequest, WorkerSkillInfo, WorkerThreadState,
 };
 use zhermex_core::config::{CodeRepoConfig, ProfileCodeConfig};
 use zhermex_core::{Result, ZhermexError};
 use zhermex_storage::{
-    CodeIssueLaunchRecord, InsertCodeThreadLaunchInput, ProfileStore, UpsertCodeLaunchInput,
+    CodeIssueLaunchRecord, CodeThreadLaunchRecord, InsertCodeThreadLaunchInput, ProfileStore,
+    UpsertCodeLaunchInput,
 };
 
 use super::prompt::build_issue_prompt;
+
+/// Caps per-request T3 lookups so listing threads stays cheap on large histories.
+const MAX_RECONCILE_THREADS: usize = 20;
 
 static CLOSING_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)").expect("valid regex")
@@ -455,13 +459,27 @@ impl CodeEngine {
         }
     }
 
-    /// Lists persisted free coding thread launches with computed worker URLs.
-    pub fn list_thread_launches(
+    /// Lists persisted free coding thread launches, reconciling T3 state for launched rows.
+    /// Settled rows are hidden unless `include_settled` is true.
+    pub async fn list_thread_launches(
         &self,
         repo_filter: Option<&str>,
         limit: Option<usize>,
+        include_settled: bool,
     ) -> Result<Vec<CodeThreadLaunch>> {
-        let records = self.store.list_code_thread_launches(repo_filter, limit)?;
+        let fetch_limit = limit.unwrap_or(50).clamp(1, 200);
+        let records = self.store.list_code_thread_launches(
+            repo_filter,
+            Some(fetch_limit),
+            include_settled,
+        )?;
+        let any_settled = self.reconcile_thread_launches(&records).await?;
+        let records = if any_settled {
+            self.store
+                .list_code_thread_launches(repo_filter, Some(fetch_limit), include_settled)?
+        } else {
+            records
+        };
         Ok(records
             .into_iter()
             .map(|r| {
@@ -496,6 +514,36 @@ impl CodeEngine {
                 }
             })
             .collect())
+    }
+
+    async fn reconcile_thread_launches(&self, records: &[CodeThreadLaunchRecord]) -> Result<bool> {
+        let candidates: Vec<(String, String)> = records
+            .iter()
+            .filter(|r| r.status == "launched")
+            .filter_map(|r| {
+                let thread_id = r.thread_id.as_deref()?.trim();
+                (!thread_id.is_empty()).then(|| (r.id.clone(), thread_id.to_string()))
+            })
+            .take(MAX_RECONCILE_THREADS)
+            .collect();
+        if candidates.is_empty() {
+            return Ok(false);
+        }
+        let states = futures::future::join_all(
+            candidates
+                .iter()
+                .map(|(_, thread_id)| self.worker.thread_state(thread_id)),
+        )
+        .await;
+        let mut any_settled = false;
+        for ((id, _), state) in candidates.iter().zip(states) {
+            if state == WorkerThreadState::Settled
+                && self.store.mark_code_thread_launch_settled(id)?
+            {
+                any_settled = true;
+            }
+        }
+        Ok(any_settled)
     }
 
     /// Lists worker skills loaded for an optional repo/tier, degrading to empty on worker error.
@@ -1071,6 +1119,8 @@ mod tests {
     struct MockWorker {
         calls: Mutex<Vec<WorkerLaunchRequest>>,
         fail_title_contains: Mutex<HashSet<String>>,
+        thread_states: Mutex<HashMap<String, WorkerThreadState>>,
+        state_queries: Mutex<Vec<String>>,
     }
 
     impl MockWorker {
@@ -1078,6 +1128,8 @@ mod tests {
             Self {
                 calls: Mutex::new(Vec::new()),
                 fail_title_contains: Mutex::new(HashSet::new()),
+                thread_states: Mutex::new(HashMap::new()),
+                state_queries: Mutex::new(Vec::new()),
             }
         }
 
@@ -1089,8 +1141,20 @@ mod tests {
             self
         }
 
+        fn with_thread_state(self, thread_id: &str, state: WorkerThreadState) -> Self {
+            self.thread_states
+                .lock()
+                .unwrap()
+                .insert(thread_id.to_string(), state);
+            self
+        }
+
         fn call_count(&self) -> usize {
             self.calls.lock().unwrap().len()
+        }
+
+        fn state_queries(&self) -> Vec<String> {
+            self.state_queries.lock().unwrap().clone()
         }
     }
 
@@ -1133,6 +1197,19 @@ mod tests {
             Some(format!(
                 "https://app.t3.codes/threads/{environment_id}/{thread_id}"
             ))
+        }
+
+        async fn thread_state(&self, thread_id: &str) -> WorkerThreadState {
+            self.state_queries
+                .lock()
+                .unwrap()
+                .push(thread_id.to_string());
+            self.thread_states
+                .lock()
+                .unwrap()
+                .get(thread_id)
+                .copied()
+                .unwrap_or(WorkerThreadState::Unknown)
         }
     }
 
@@ -1858,7 +1935,13 @@ mod tests {
             "$commit-release $update-deps prépare la release 1.18.0"
         );
         assert_eq!(worker.call_count(), 0);
-        assert!(engine.list_thread_launches(None, None).unwrap().is_empty());
+        assert!(
+            engine
+                .list_thread_launches(None, None, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // Live launch preserves prompt with $skill verbatim and persists in code_thread_launches
         let raw_prompt = "$commit-release prépare la release 1.18.0\n  ligne 2";
@@ -1886,10 +1969,86 @@ mod tests {
         assert_eq!(worker.calls.lock().unwrap()[0].prompt, raw_prompt);
 
         let listed = engine
-            .list_thread_launches(Some("Zareix/zhermex"), None)
+            .list_thread_launches(Some("Zareix/zhermex"), None, false)
+            .await
             .unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].title, "Prepare release 1.18.0");
         assert_eq!(listed[0].thread_url, live.thread_url);
+    }
+
+    #[tokio::test]
+    async fn list_threads_reconciles_settled_launches_and_hides_them_by_default() {
+        let dir = tempdir().unwrap();
+        let store = ProfileStore::open(&dir.path().join("state.db")).unwrap();
+        let worker = Arc::new(
+            MockWorker::new()
+                .with_thread_state("thr-running", WorkerThreadState::Active)
+                .with_thread_state("thr-done", WorkerThreadState::Settled)
+                .with_thread_state("thr-unknown", WorkerThreadState::Unknown),
+        );
+        let engine = CodeEngine::new(
+            Arc::new(MockTracker::new()),
+            worker.clone(),
+            store.clone(),
+            code_config(&[("acme/app", "app")]),
+        );
+        let insert = |title: &str, status: &str, thread_id: Option<&str>| {
+            store
+                .insert_code_thread_launch(InsertCodeThreadLaunchInput {
+                    repo: "acme/app".to_string(),
+                    t3_project: "app".to_string(),
+                    title: title.to_string(),
+                    prompt: "do it".to_string(),
+                    status: status.to_string(),
+                    tier: "low".to_string(),
+                    model: "opencode:deepseek".to_string(),
+                    base_ref: "origin/main".to_string(),
+                    environment_id: thread_id.map(|_| "env-1".to_string()),
+                    thread_id: thread_id.map(ToString::to_string),
+                    error: (status == "failed").then(|| "boom".to_string()),
+                    launched_at: None,
+                })
+                .unwrap()
+        };
+        insert("Running", "launched", Some("thr-running"));
+        insert("Done", "launched", Some("thr-done"));
+        insert("Unknown", "launched", Some("thr-unknown"));
+        insert("Failed", "failed", Some("thr-failed"));
+
+        let listed = engine
+            .list_thread_launches(Some("acme/app"), None, false)
+            .await
+            .unwrap();
+        let titles: Vec<&str> = listed.iter().map(|t| t.title.as_str()).collect();
+        assert!(titles.contains(&"Running"));
+        assert!(titles.contains(&"Unknown"));
+        assert!(titles.contains(&"Failed"));
+        assert!(!titles.contains(&"Done"));
+
+        let mut queries = worker.state_queries();
+        queries.sort();
+        assert_eq!(queries, vec!["thr-done", "thr-running", "thr-unknown"]);
+
+        let all = engine
+            .list_thread_launches(Some("acme/app"), None, true)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 4);
+        let done = all.iter().find(|t| t.title == "Done").unwrap();
+        assert_eq!(done.status, "settled");
+        // Already-settled rows are persisted and never re-queried.
+        let queries_after = worker.state_queries();
+        assert_eq!(queries_after.len(), 5);
+        let mut follow_up: Vec<String> = queries_after[3..].to_vec();
+        follow_up.sort();
+        assert_eq!(follow_up, vec!["thr-running", "thr-unknown"]);
+        let stored = store
+            .list_code_thread_launches(Some("acme/app"), None, true)
+            .unwrap();
+        assert_eq!(
+            stored.iter().find(|r| r.title == "Done").unwrap().status,
+            "settled"
+        );
     }
 }

@@ -148,6 +148,8 @@ pub struct ListCodeThreadsQuery {
     pub repo: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub include_settled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -354,7 +356,8 @@ pub async fn launch_code_thread(
     path = "/api/v1/code/threads",
     params(
         ("repo" = Option<String>, Query, description = "Optional repository filter (owner/name)"),
-        ("limit" = Option<usize>, Query, description = "Maximum entries to return (default 50, max 200)")
+        ("limit" = Option<usize>, Query, description = "Maximum entries to return (default 50, max 200)"),
+        ("include_settled" = Option<bool>, Query, description = "Include settled threads hidden by default")
     ),
     responses(
         (status = 200, body = Vec<CodeThreadLaunch>),
@@ -372,7 +375,9 @@ pub async fn list_code_threads(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let threads = engine.list_thread_launches(repo_filter, query.limit)?;
+    let threads = engine
+        .list_thread_launches(repo_filter, query.limit, query.include_settled)
+        .await?;
     Ok(Json(threads))
 }
 

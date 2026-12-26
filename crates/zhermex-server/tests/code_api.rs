@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -8,7 +9,7 @@ use tower::ServiceExt;
 use zhermex_core::code::{
     CodeTracker, CodeWorker, TrackedIssue, TrackedOpenPr, TrackedRepoSnapshot,
     TrackerConnectionStatus, WorkerConnectionStatus, WorkerLaunchRequest, WorkerLaunchResult,
-    WorkerSkillInfo,
+    WorkerSkillInfo, WorkerThreadState,
 };
 use zhermex_core::config::CodeRepoConfig;
 use zhermex_core::{HomeLayout, Result, ZhermexError};
@@ -42,6 +43,7 @@ impl CodeTracker for FakeTracker {
 struct FakeWorker {
     launched: Arc<Mutex<Vec<WorkerLaunchRequest>>>,
     skills: Arc<Mutex<std::result::Result<Vec<WorkerSkillInfo>, String>>>,
+    states: Arc<Mutex<HashMap<String, WorkerThreadState>>>,
 }
 
 #[async_trait]
@@ -84,6 +86,15 @@ impl CodeWorker for FakeWorker {
             Ok(list) => Ok(list),
             Err(msg) => Err(ZhermexError::Tool(msg)),
         }
+    }
+
+    async fn thread_state(&self, thread_id: &str) -> WorkerThreadState {
+        self.states
+            .lock()
+            .unwrap()
+            .get(thread_id)
+            .copied()
+            .unwrap_or(WorkerThreadState::Unknown)
     }
 }
 
@@ -143,9 +154,11 @@ async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
             description: "Update workspace dependencies".to_string(),
         },
     ])));
+    let states = Arc::new(Mutex::new(HashMap::new()));
     let worker = Arc::new(FakeWorker {
         launched: launched.clone(),
         skills: skills.clone(),
+        states: states.clone(),
     });
 
     let state = AppState::init(home.clone())
@@ -589,6 +602,51 @@ async fn code_api_endpoints_visibility_launch_run_and_cron_work() {
         threads_arr[0]["thread_url"],
         "https://app.t3.codes/threads/env-42/thr-99"
     );
+
+    // A thread settled on T3 disappears from the default list but persists in DB.
+    states
+        .lock()
+        .unwrap()
+        .insert("thr-99".to_string(), WorkerThreadState::Settled);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/code/threads?repo=Zareix/zhermex")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let threads_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(threads_json.as_array().unwrap().len(), 0);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/code/threads?repo=Zareix/zhermex&include_settled=true")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let threads_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let threads_arr = threads_json.as_array().unwrap();
+    assert_eq!(threads_arr.len(), 1);
+    assert_eq!(threads_arr[0]["status"], "settled");
 
     // GET /api/v1/code/skills?repo=Zareix/zhermex -> returns skills list
     let res = app

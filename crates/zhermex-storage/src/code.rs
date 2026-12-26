@@ -55,7 +55,7 @@ pub struct CodeThreadLaunchRecord {
     pub t3_project: String,
     pub title: String,
     pub prompt: String,
-    /// `"launched"` or `"failed"`.
+    /// `"launched"`, `"failed"`, or `"settled"`.
     pub status: String,
     /// `"low"` or `"high"`.
     pub tier: String,
@@ -258,24 +258,32 @@ impl ProfileStore {
     }
 
     /// Lists persisted free coding thread launches, most recent first.
+    /// Settled rows are excluded unless `include_settled` is true.
     pub fn list_code_thread_launches(
         &self,
         repo: Option<&str>,
         limit: Option<usize>,
+        include_settled: bool,
     ) -> Result<Vec<CodeThreadLaunchRecord>> {
         let conn = self.conn.lock().expect("state db mutex poisoned");
         let limit = limit.unwrap_or(50).clamp(1, 200) as i64;
+        let settled_clause = if include_settled {
+            ""
+        } else {
+            " AND status != 'settled'"
+        };
         let mut out = Vec::new();
         if let Some(repo_filter) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+            let sql = format!(
+                "SELECT id, repo, t3_project, title, prompt, status, tier, model,
+                        base_ref, environment_id, thread_id, error, launched_at, updated_at
+                 FROM code_thread_launches
+                 WHERE LOWER(repo) = LOWER(?1){settled_clause}
+                 ORDER BY launched_at DESC, id DESC
+                 LIMIT ?2"
+            );
             let mut stmt = conn
-                .prepare(
-                    "SELECT id, repo, t3_project, title, prompt, status, tier, model,
-                            base_ref, environment_id, thread_id, error, launched_at, updated_at
-                     FROM code_thread_launches
-                     WHERE LOWER(repo) = LOWER(?1)
-                     ORDER BY launched_at DESC, id DESC
-                     LIMIT ?2",
-                )
+                .prepare(&sql)
                 .map_err(|e| ZhermexError::Storage(e.to_string()))?;
             let rows = stmt
                 .query_map(params![repo_filter, limit], map_thread_launch_row)
@@ -284,14 +292,16 @@ impl ProfileStore {
                 out.push(row.map_err(|e| ZhermexError::Storage(e.to_string()))?);
             }
         } else {
+            let sql = format!(
+                "SELECT id, repo, t3_project, title, prompt, status, tier, model,
+                        base_ref, environment_id, thread_id, error, launched_at, updated_at
+                 FROM code_thread_launches
+                 WHERE 1 = 1{settled_clause}
+                 ORDER BY launched_at DESC, id DESC
+                 LIMIT ?1"
+            );
             let mut stmt = conn
-                .prepare(
-                    "SELECT id, repo, t3_project, title, prompt, status, tier, model,
-                            base_ref, environment_id, thread_id, error, launched_at, updated_at
-                     FROM code_thread_launches
-                     ORDER BY launched_at DESC, id DESC
-                     LIMIT ?1",
-                )
+                .prepare(&sql)
                 .map_err(|e| ZhermexError::Storage(e.to_string()))?;
             let rows = stmt
                 .query_map(params![limit], map_thread_launch_row)
@@ -301,6 +311,21 @@ impl ProfileStore {
             }
         }
         Ok(out)
+    }
+
+    /// Marks a previously launched thread row as settled, refreshing `updated_at`.
+    pub fn mark_code_thread_launch_settled(&self, id: &str) -> Result<bool> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        let changed = conn
+            .execute(
+                "UPDATE code_thread_launches
+                 SET status = 'settled', updated_at = ?1
+                 WHERE id = ?2 AND status = 'launched'",
+                params![now, id],
+            )
+            .map_err(|e| ZhermexError::Storage(e.to_string()))?;
+        Ok(changed > 0)
     }
 }
 
@@ -450,13 +475,13 @@ mod tests {
             })
             .unwrap();
 
-        let all = store.list_code_thread_launches(None, None).unwrap();
+        let all = store.list_code_thread_launches(None, None, false).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id, second.id);
         assert_eq!(all[1].id, first.id);
 
         let filtered = store
-            .list_code_thread_launches(Some("zareix/zhermex"), None)
+            .list_code_thread_launches(Some("zareix/zhermex"), None, false)
             .unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, first.id);
@@ -464,5 +489,16 @@ mod tests {
             filtered[0].prompt,
             "$commit-release prépare la release 1.18.0"
         );
+
+        assert!(store.mark_code_thread_launch_settled(&first.id).unwrap());
+        assert!(!store.mark_code_thread_launch_settled(&first.id).unwrap());
+        let active = store.list_code_thread_launches(None, None, false).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, second.id);
+        let all = store.list_code_thread_launches(None, None, true).unwrap();
+        assert_eq!(all.len(), 2);
+        let settled = all.iter().find(|r| r.id == first.id).unwrap();
+        assert_eq!(settled.status, "settled");
+        assert_ne!(settled.updated_at, first.updated_at);
     }
 }
